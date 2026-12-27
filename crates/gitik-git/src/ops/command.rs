@@ -1,0 +1,399 @@
+use super::*;
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+
+#[derive(PartialEq, Eq, Clone)]
+pub(super) struct Cmd {
+    args: Vec<OsString>,
+    pub input: Vec<u8>,
+    pub env: Vec<(String, OsString)>,
+    pub online: bool,
+}
+impl Cmd {
+    pub fn new(args: &[&str]) -> Self {
+        Self {
+            args: args.iter().map(Into::into).collect(),
+            input: Vec::new(),
+            env: Vec::new(),
+            online: false,
+        }
+    }
+    pub fn arg(mut self, value: impl AsRef<OsStr>) -> Self {
+        // Rust canonicalizes to the extended Win32 namespace. Git for Windows
+        // treats the prefix as part of a repository name passed on argv.
+        #[cfg(windows)]
+        if let Some(path) = value
+            .as_ref()
+            .to_str()
+            .and_then(|p| p.strip_prefix(r"\\?\"))
+        {
+            if let Some(unc) = path.strip_prefix(r"UNC\") {
+                self.args.push(format!(r"\\{unc}").into());
+            } else {
+                self.args.push(path.into());
+            }
+            return self;
+        }
+        self.args.push(value.as_ref().to_owned());
+        self
+    }
+    pub fn input(mut self, bytes: &[u8]) -> Self {
+        self.input = bytes.into();
+        self
+    }
+    pub fn env(mut self, key: &str, value: impl AsRef<OsStr>) -> Self {
+        self.env.push((key.to_owned(), value.as_ref().to_owned()));
+        self
+    }
+    pub fn online(mut self) -> Self {
+        self.online = true;
+        self
+    }
+    pub fn program(&self) -> &str {
+        self.args.first().and_then(|s| s.to_str()).unwrap_or("Git")
+    }
+    pub fn last(&self) -> &str {
+        self.args.last().and_then(|s| s.to_str()).unwrap_or("")
+    }
+}
+pub(super) struct Git {
+    pub root: PathBuf,
+}
+
+fn drain(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
+    let mut reader = reader;
+    let mut output = Vec::new();
+    reader.by_ref().take(limit + 1).read_to_end(&mut output)?;
+    // Keep consuming a verbose hook even after truncating its diagnostics.
+    std::io::copy(&mut reader, &mut std::io::sink())?;
+    Ok(output)
+}
+
+impl Git {
+    pub fn new(root: &Path) -> Result<Self> {
+        let root = fs::canonicalize(root).context("Cannot open the chosen folder")?;
+        ensure!(root.is_dir(), "Choose a folder.");
+        Ok(Self { root })
+    }
+    pub fn destination(path: &Path) -> Result<(Self, PathBuf)> {
+        let full = std::path::absolute(path)?;
+        let parent = Self::new(full.parent().context("Choose a subfolder")?)?;
+        let target = parent
+            .root
+            .join(full.file_name().context("Invalid destination")?);
+        Ok((parent, target))
+    }
+    fn run(&self, cmd: &Cmd, reading: bool) -> Result<Output> {
+        let mut process = Command::new(crate::git_path());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            process.creation_flags(0x08000000);
+        }
+        for (key, _) in std::env::vars_os() {
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            if name.starts_with("GIT_")
+                && !matches!(
+                    name.as_str(),
+                    "GIT_CONFIG_GLOBAL"
+                        | "GIT_CONFIG_SYSTEM"
+                        | "GIT_CONFIG_NOSYSTEM"
+                        | "GIT_EXEC_PATH"
+                        | "GIT_ASKPASS"
+                        | "GIT_SSH"
+                        | "GIT_SSH_COMMAND"
+                        | "GIT_SSH_VARIANT"
+                )
+            {
+                process.env_remove(key);
+            }
+        }
+        process
+            .current_dir(&self.root)
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", "false")
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args([
+                "--no-pager",
+                "-c",
+                "color.ui=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "merge.autoStash=false",
+                "-c",
+                "rebase.autoStash=false",
+                "-c",
+                "rebase.updateRefs=false",
+            ]);
+        if reading {
+            process.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        if !cmd.online {
+            process
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_LFS_SKIP_SMUDGE", "1");
+        }
+        for (key, value) in &cmd.env {
+            process.env(key, value);
+        }
+        let mut child = process
+            .args(&cmd.args)
+            .stdin(if cmd.input.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Could not launch Git")?;
+        let writer = child.stdin.take();
+        let stdout = child.stdout.take().context("Missing Git output")?;
+        let stderr = child
+            .stderr
+            .take()
+            .context("Missing Git diagnostic channel")?;
+        let max: u64 = if reading {
+            64 * 1024 * 1024
+        } else {
+            128 * 1024
+        };
+        thread::scope(|scope| -> Result<Output> {
+            let input = writer.map(|mut stdin| scope.spawn(move || stdin.write_all(&cmd.input)));
+            let errors = scope.spawn(move || drain(stderr, 128 * 1024));
+            let stdout = drain(stdout, max);
+            let status = child.wait()?;
+            let stdout = stdout?;
+            let stderr = errors
+                .join()
+                .map_err(|_| anyhow::anyhow!("Git diagnostics interrupted"))??;
+            ensure!(
+                !reading || stdout.len() as u64 <= max,
+                "Git metadata exceeded the safety limit. No partial result was accepted."
+            );
+            let output = Output {
+                status,
+                stdout,
+                stderr,
+            };
+            if let Some(writer) = input {
+                let result = writer
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Git input writer failed"))?;
+                if output.status.success() {
+                    result?
+                }
+            }
+            Ok(output)
+        })
+    }
+    pub fn read_cmd(&self, cmd: &Cmd) -> Result<Vec<u8>> {
+        let output = self.run(cmd, true)?;
+        check(cmd, &output)?;
+        Ok(output.stdout)
+    }
+    pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.read_cmd(&Cmd::new(args))
+    }
+    /// Overlap process startup for independent local reads only. The caller
+    /// waits for every child before preparing a write or returning an error.
+    pub fn read_batch<const N: usize>(&self, queries: [&[&str]; N]) -> Result<[Vec<u8>; N]> {
+        const { assert!(N > 0 && N <= 4) }
+        thread::scope(|scope| {
+            let mut workers = Vec::with_capacity(N - 1);
+            for query in &queries[1..] {
+                workers.push(thread::Builder::new().spawn_scoped(scope, || self.read(query))?);
+            }
+            let mut output = std::array::from_fn(|_| Vec::new());
+            output[0] = self.read(queries[0])?;
+            for (slot, worker) in output[1..].iter_mut().zip(workers) {
+                *slot = worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Git metadata read interrupted"))??;
+            }
+            Ok(output)
+        })
+    }
+    pub fn text(&self, args: &[&str]) -> Result<String> {
+        text(self.read(args)?)
+    }
+    pub fn optional(&self, args: &[&str]) -> Result<Option<String>> {
+        let cmd = Cmd::new(args);
+        let out = self.run(&cmd, true)?;
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+        check(&cmd, &out)?;
+        text(out.stdout).map(Some)
+    }
+    pub fn write(&self, cmd: &Cmd) -> Result<String> {
+        let out = self.run(cmd, false)?;
+        check(cmd, &out)?;
+        Ok(format!("{} completed", cmd.program()))
+    }
+    pub fn commit_oid(&self, name: &str) -> Result<String> {
+        ensure!(
+            !name.is_empty() && !name.starts_with('-') && !name.contains(['\n', '\r', '\0']),
+            "Choose a valid commit or reference."
+        );
+        let cmd = Cmd::new(&[
+            "-c",
+            "core.warnAmbiguousRefs=true",
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{name}^{{commit}}"),
+        ]);
+        let result = self.run(&cmd, true)?;
+        ensure!(
+            !String::from_utf8_lossy(&result.stderr).contains("ambiguous"),
+            "Ambiguous revision. Choose a full reference or unique object ID."
+        );
+        ensure!(
+            result.status.success(),
+            "This commit could not be resolved. Refresh the available references."
+        );
+        text(result.stdout)
+    }
+    pub fn branch_name(&self, name: &str) -> Result<()> {
+        ensure!(
+            !name.is_empty() && !name.starts_with('-') && !name.contains("@{") && name != "HEAD",
+            "Invalid branch name."
+        );
+        self.read(&["check-ref-format", &format!("refs/heads/{name}")])?;
+        Ok(())
+    }
+    pub fn git_dirs(&self) -> Result<(PathBuf, PathBuf)> {
+        let data = self.read(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+            "--show-toplevel",
+        ])?;
+        let paths = data.split(|&c| c == b'\n').collect::<Vec<_>>();
+        ensure!(paths.len() == 4, "Unsafe repository path.");
+        let dir = fs::canonicalize(native_path(paths[0])?)?;
+        let common = fs::canonicalize(native_path(paths[1])?)?;
+        ensure!(
+            fs::canonicalize(native_path(paths[2])?)? == self.root,
+            "Open the worktree root before making changes."
+        );
+        Ok((dir, common))
+    }
+}
+pub(super) fn text(mut bytes: Vec<u8>) -> Result<String> {
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes)
+        .context("Git returned a value that cannot be displayed without data loss")
+}
+pub(super) fn native_path(bytes: &[u8]) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(PathBuf::from(std::str::from_utf8(bytes)?))
+    }
+}
+pub(super) fn empty_or_missing(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => ensure!(
+            meta.is_dir() && !meta.is_symlink() && fs::read_dir(path)?.next().is_none(),
+            "Destination must be a new or empty directory."
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+// Do not expose raw hook/transport diagnostics. They may contain credentials.
+fn check(cmd: &Cmd, out: &Output) -> Result<()> {
+    if out.status.success() {
+        return Ok(());
+    }
+    let error = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    let reason = [
+        (
+            "index.lock",
+            "The index is locked. Wait for other Git processes and retry.",
+        ),
+        (
+            "already checked out",
+            "The branch is in use in another worktree.",
+        ),
+        (
+            "already used by worktree",
+            "The branch is in use in another worktree.",
+        ),
+        (
+            "would be overwritten",
+            "Local files would be overwritten. Commit, stash or move them first.",
+        ),
+        ("not fully merged", "This branch is not fully merged."),
+        (
+            "stale info",
+            "The destination changed. Fetch and review it again.",
+        ),
+        (
+            "non-fast-forward",
+            "The destination diverged. Fetch and review it again.",
+        ),
+        (
+            "could not resolve host",
+            "Could not resolve the remote host.",
+        ),
+        (
+            "authentication failed",
+            "Authentication failed. Check your Git credential helper.",
+        ),
+        (
+            "permission denied",
+            "Permission denied. Check access and credentials.",
+        ),
+        (
+            "host key verification failed",
+            "SSH host key verification failed.",
+        ),
+        ("certificate", "TLS certificate verification failed."),
+        (
+            "failed to sign",
+            "Git could not sign this object. Check your signing configuration.",
+        ),
+        (
+            "identity unknown",
+            "Set a name and email before committing.",
+        ),
+        ("already exists", "That name already exists."),
+        ("conflict", "A conflict requires attention."),
+        ("nothing to commit", "There is nothing to commit."),
+        ("not a git repository", "Not a Git repository."),
+        (
+            "dubious ownership",
+            "Git refused to open a repository with unsafe ownership.",
+        ),
+        ("patch failed", "Patch context changed. Reload the diff."),
+    ]
+    .into_iter()
+    .find_map(|(key, value)| error.contains(key).then_some(value))
+    .unwrap_or(if cmd.online {
+        "Check authentication, connectivity and remote state before retrying."
+    } else {
+        "Check the selected objects, local state, permissions and hooks."
+    });
+    bail!("Git {} failed ({}). {reason}", cmd.program(), out.status)
+}

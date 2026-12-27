@@ -1,0 +1,217 @@
+"""Cross-platform self tests. No application process or personal Git state is used."""
+
+import csv
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+import acceptance
+import fixtures
+import package
+
+
+class Isolated(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="gitik tooling ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        fixtures.ENV.update(fixtures.isolated(self.root / "profile"))
+
+
+class Acceptance(Isolated):
+    def setUp(self):
+        super().setUp()
+        self.folder = self.root / "report"
+        acceptance.initialize(self.folder, "test-build")
+        self.csv = self.folder / "results.csv"
+        self.rows = list(acceptance.read_csv(self.csv, acceptance.FIELDS))
+
+    def summary(self):
+        with self.csv.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(file, acceptance.FIELDS)
+            writer.writeheader()
+            writer.writerows(self.rows)
+        return acceptance.summarize(self.folder)
+
+    def test_empty_run(self):
+        summary = self.summary()
+        self.assertEqual(summary["requirements"], {"not_run": 107})
+        self.assertEqual(summary["variants"], {"not_run": 642})
+        self.assertTrue(summary["incomplete"])
+        with self.assertRaises(FileExistsError):
+            acceptance.initialize(self.folder, "repeat")
+
+    def test_one_id_needs_every_platform(self):
+        (self.folder / "evidence/sample.txt").write_text("Sample", encoding="utf-8")
+        key = self.rows[0]["id"]
+        for row in self.rows:
+            if row["id"] == key:
+                row.update(steps="Run case", actual="Passed", status="pass", evidence="evidence/sample.txt")
+        report = self.summary()
+        self.assertEqual(report["requirements"], {"not_run": 106, "pass": 1})
+        self.assertEqual(report["variants"], {"not_run": 636, "pass": 6})
+        self.assertEqual(len(report["evidence_sha256"]), 1)
+
+    def test_missing_duplicate_exclusion_and_build(self):
+        for patch in ({"build": "other"}, {"status": "n/a"}, {"platform": "invalid"},
+                      {"status": "pass"}, {"source": "unknown"}):
+            row = self.rows[0]
+            self.rows[0] = {**row, **patch}
+            with self.assertRaises(ValueError):
+                self.summary()
+            self.rows[0] = row
+        self.rows.append(self.rows[0])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.summary()
+        self.rows = self.rows[:-2]
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.summary()
+
+    def test_evidence_and_variants(self):
+        (self.folder / "evidence/check.txt").write_text("Sample", encoding="utf-8")
+        row = self.rows[0]
+        row.update(steps="Run case", actual="Passed", status="pass")
+        for path in ("evidence/unknown", "evidence/../results.csv"):
+            row["evidence"] = path
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                self.summary()
+        row["evidence"] = "evidence/check.txt"
+        self.assertEqual(self.summary()["by_id"][row["id"]], "not_run")
+        self.rows.append(dict(row, variant="retry", status="fail", actual="Failed"))
+        self.assertEqual(self.summary()["by_id"][row["id"]], "fail")
+
+    def windows_candidate(self):
+        candidate, ui = self.root / "candidate", self.root / "ui"
+        candidate.mkdir()
+        ui.mkdir()
+        installer = candidate / f"gitik-{package.VERSION}-windows-x64-setup.exe"
+        installer.write_bytes(b"mock installer")
+        digest = package.sha256(installer)
+        manifest = {"platform": "windows-x64", "mode": "native", "version": package.VERSION,
+                    "source_binary_sha256": digest, "files": {installer.name: {
+                        "bytes": installer.stat().st_size, "sha256": digest}}}
+        package.as_json(candidate / "manifest.json", manifest)
+        data = {"binary": digest, "installer": digest, "installation_count": 2, "uninstalled": True,
+                "version": "Gitik " + package.VERSION, "help": "--profile"}
+        installer_log = self.root / "result.json"
+        package.as_json(installer_log, data)
+        frames = []
+        for i, name in enumerate(("trust", "graph", "commit", "files", "diff", "worktree", "commands")):
+            image = ui / f"{i:02d}-{name}.png"
+            image.write_text(name, encoding="utf-8")
+            frames.append({"frame": image.name, "sha256": package.sha256(image), "sampled_colors": 20})
+        package.as_json(ui / "capture.json", {"build": digest, "frames": frames, "extended": False,
+                        "theme": "light", "exit_code": 0, "process_exited": True})
+        for phase in ("before", "after"):
+            package.as_json(ui / f"{phase}.json", {"head": "test"})
+        return candidate, ui, installer_log, data
+
+    def test_bound_windows_variants_preserve_baseline(self):
+        candidate, ui, installer_log, data = self.windows_candidate()
+        report = self.root / "windows"
+        acceptance.windows_report(report, candidate, ui, installer_log)
+        summary = acceptance.summarize(report)
+        self.assertEqual(summary["variants"], {"not_run": 642, "pass": 3})
+        self.assertEqual(summary["requirements"], {"not_run": 107})
+        self.assertFalse((report / "evidence/00-trust.png").exists())
+        package.as_json(installer_log, dict(data, binary="another-build"))
+        with self.assertRaisesRegex(ValueError, "binary mismatch"):
+            acceptance.windows_report(self.root / "mixed", candidate, ui, installer_log)
+
+    def test_restart_evidence_checks_state_and_binary(self):
+        candidate, ui, installer_log, data = self.windows_candidate()
+        review, session = self.root / "review", self.root / "session"
+        review.mkdir()
+        session.mkdir()
+        state = {"marked": ["a" * 64],
+                 "review": ["branch", "main", "test", "", "b" * 64, "true", "true", "1"]}
+        for phase in ("before", "after"):
+            package.as_json(review / f"{phase}.json", {"head": "test"})
+            package.as_json(review / f"review-{phase}.json", state)
+        for frame in ("compare", "before-restart", "after-restart"):
+            (review / f"{frame}.png").write_bytes(b"mock")
+        package.as_json(review / "review.json", {"sha256": data["binary"], "verified": True, "review": state})
+        report = {"sha256": data["binary"], "active": 30, "title_on_restore": "client-09",
+                  "ms_to_title": 100, "restored_app_bytes": 1000,
+                  "cols": ["index", "ms_after_trust", "app_bytes"],
+                  "samples": [[i, 10, 1000] for i in range(30)]}
+        package.as_json(session / "session.json", report)
+
+        def run(name):
+            folder = self.root / name
+            acceptance.windows_report(folder, candidate, ui, installer_log, review=review, session=session)
+            return acceptance.summarize(folder)
+
+        self.assertEqual(run("complete")["variants"], {"not_run": 642, "pass": 5})
+        package.as_json(review / "review-after.json", dict(state, marked=[]))
+        package.as_json(session / "session.json", dict(report, samples=report["samples"][:-1]))
+        with self.assertRaisesRegex(ValueError, "smoke variants failed"):
+            run("broken")
+        self.assertEqual(acceptance.summarize(self.root / "broken")["variants"]["fail"], 2)
+        package.as_json(session / "session.json", dict(report, sha256="another-build"))
+        with self.assertRaisesRegex(ValueError, "session run used another build"):
+            run("mixed")
+
+
+class Fixtures(Isolated):
+    def test_small_graph(self):
+        data = fixtures.manual(self.root)
+        self.assertEqual(len(data["parents"]), 14)
+        with self.assertRaises(FileExistsError):
+            fixtures.manual(self.root)
+
+    def test_load_pairs(self):
+        data = fixtures.GENERATORS["smoke"](self.root)
+        self.assertEqual(data["smoke"]["head"], data["smoke-no-graph"]["head"])
+        self.assertEqual(data["smoke"]["commits"], 400)
+        self.assertEqual(data["smoke"]["branches"], 10)
+        self.assertTrue(data["smoke"]["commit_graph"])
+        self.assertFalse(data["smoke-no-graph"]["commit_graph"])
+
+
+class Packaging(Isolated):
+    def test_portable_archive(self):
+        stage = self.root / "portable"
+        stage.mkdir()
+        files = {"gitik.exe": b"test-only", "THIRD-PARTY-NOTICES.md": b"Sample"}
+        for name, content in files.items():
+            (stage / name).write_bytes(content)
+        package.win(stage, self.root, "test", True)
+        with zipfile.ZipFile(self.root / "test.zip") as archive:
+            self.assertEqual(set(archive.namelist()), {"Gitik/" + name for name in files})
+            for name, content in files.items():
+                self.assertEqual(archive.read("Gitik/" + name), content)
+
+    def test_tamper_and_extra_file(self):
+        folder = self.root / "candidate"
+        folder.mkdir()
+        asset = folder / "archive.zip"
+        asset.write_bytes(b"original")
+        package.as_json(folder / "manifest.json", {"files": {
+            asset.name: {"sha256": package.sha256(asset), "bytes": asset.stat().st_size}}})
+        package.verify(folder)
+        asset.write_bytes(b"modified")
+        with self.assertRaisesRegex(ValueError, "invalid asset"):
+            package.verify(folder)
+        (folder / "extra").touch()
+        with self.assertRaisesRegex(ValueError, "unexpected assets"):
+            package.verify(folder)
+
+    def test_inventory(self):
+        packages = []
+        for name in ("gitik-app", "regular", "test-only"):
+            packages.append({"id": name, "name": name, "version": package.VERSION,
+                             "manifest_path": str(self.root / "Cargo.toml"), "source": None})
+        nodes = [{"id": item["id"], "deps": [], "features": []} for item in packages]
+        nodes[0]["deps"] = [{"pkg": name, "dep_kinds": [{"kind": kind}]}
+                            for name, kind in (("regular", None), ("test-only", "dev"))]
+        data, _ = package.inventory({"packages": packages, "resolve": {"nodes": nodes},
+                                     "workspace_members": ["gitik-app"]}, "fixture-target")
+        self.assertEqual([c["name"] for c in data["components"]], ["regular"])
+        self.assertNotIn(str(self.root), json.dumps(data))
+
+
+if __name__ == "__main__":
+    unittest.main()

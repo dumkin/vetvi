@@ -1,0 +1,155 @@
+name: Gitik checks and local candidates
+on:
+  pull_request:
+  push:
+  schedule:
+    - cron: "24 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      stress:
+        description: "Also generate and verify the 100k and 1M histories"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 scripts/package.py --check-lock
+      - run: cargo install cargo-audit --locked
+      - run: |
+          date -u > audit-time.txt
+          cargo audit --version >> audit-time.txt
+          cargo audit --json > audit.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustsec
+          path: |
+            audit.json
+            audit-time.txt
+
+  native:
+    name: Build and package ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, target: windows-x64 }
+          - { os: macos-15, target: macos-arm64 }
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Native libraries and display servers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential clang pkg-config \
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev \
+            libxcb-xkb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev \
+            libssl-dev libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri xvfb xauth weston \
+            fonts-dejavu-core desktop-file-utils
+          desktop-file-validate packaging/gitik.desktop
+      - if: runner.os == 'macOS'
+        run: |
+          xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun --sdk macosx --find metallib
+      - if: runner.os == 'Windows'
+        run: |
+          ./scripts/prepare-inno.ps1 | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          ./scripts/smoke-ui.ps1 -CheckOnly
+      - name: Verify inputs and test QA tools
+        shell: bash
+        run: |
+          rustc -vV
+          git version
+          python scripts/acceptance.py registry
+          python scripts/package.py --check-lock
+          python scripts/test_tooling.py -v
+          python scripts/fixtures.py demo
+          python scripts/fixtures.py manual
+          python scripts/fixtures.py edge
+          python scripts/fixtures.py wide
+          python scripts/fixtures.py review
+      - if: github.event_name == 'schedule' || inputs.stress
+        name: Large deterministic histories
+        shell: bash
+        run: |
+          python scripts/fixtures.py regular
+          python scripts/fixtures.py million
+          python scripts/fixtures.py session
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p gitik-app
+      - name: Native package and inventory
+        shell: bash
+        run: |
+          python scripts/package.py --output dist/candidate
+          python scripts/package.py --verify dist/candidate
+          git diff --exit-code
+      - name: Validate package inventory against CycloneDX 1.6
+        shell: bash
+        run: |
+          python -m pip install --only-binary=:all: jsonschema==4.26.0
+          curl -fsSL --retry 2 https://cyclonedx.org/schema/bom-1.6.schema.json -o target/bom-1.6.schema.json
+          python scripts/check_inventory.py dist/candidate target/bom-1.6.schema.json
+      - name: Verify the application in the mounted disk image
+        if: runner.os == 'macOS'
+        run: |
+          volume="$RUNNER_TEMP/gitik-volume"
+          hdiutil attach -readonly -nobrowse -mountpoint "$volume" dist/candidate/*.dmg
+          trap 'hdiutil detach "$volume"' EXIT
+          codesign --verify --strict "$volume/Gitik.app"
+          "$volume/Gitik.app/Contents/MacOS/gitik" --version
+          "$volume/Gitik.app/Contents/MacOS/gitik" --help
+      - name: Launch the extracted Linux package on virtual X11 and Wayland
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb --extract dist/candidate/*.deb "$RUNNER_TEMP/gitik"
+          export GITIK_BIN="$RUNNER_TEMP/gitik/usr/bin/gitik"
+          tar -xzOf dist/candidate/*.tar.gz gitik/gitik | cmp - "$GITIK_BIN"
+          "$GITIK_BIN" --help
+          "$GITIK_BIN" --version
+          xvfb-run -a python scripts/launch_linux.py x11
+          xvfb-run -a python scripts/launch_linux.py wayland
+      - name: Install, reinstall and remove the candidate in an isolated folder
+        if: runner.os == 'Windows'
+        run: python scripts/install_windows.py dist/candidate
+      - name: Record incomplete acceptance matrix
+        shell: bash
+        run: |
+          python scripts/acceptance.py init target/acceptance --build "$GITHUB_SHA-${{ matrix.target }}-$GITHUB_RUN_ATTEMPT"
+          python scripts/acceptance.py check target/acceptance > target/acceptance/summary.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ matrix.target }}
+          path: |
+            dist/candidate/
+            target/fixtures/*.json
+            target/acceptance/
+            target/qa/installer-*/result.json
+          retention-days: 7
+          if-no-files-found: warn

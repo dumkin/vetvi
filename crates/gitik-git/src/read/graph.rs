@@ -1,0 +1,396 @@
+use super::process::{Pipe, checked, git};
+use super::{Reference, clean_path, command, display, oid, refs, resolve, resolve_optional};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::HashSet,
+    io::{BufRead, Read},
+    path::Path,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub oid: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+}
+
+const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ci%x00%s";
+const LOG_OPTIONS: [&str; 7] = [
+    "--no-patch",
+    "--no-decorate",
+    "--no-notes",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--encoding=UTF-8",
+    "-z",
+];
+const FIELD_LIMIT: usize = 1024 * 1024;
+
+fn parse_commit(fields: [&[u8]; 5]) -> Result<Commit> {
+    let [hash, parents, author, date, subject] = fields;
+    let id = std::str::from_utf8(hash)?;
+    ensure!(oid(id), "Invalid commit object ID");
+    let parents = std::str::from_utf8(parents)?
+        .split_ascii_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    ensure!(
+        parents.iter().all(|parent| oid(parent)),
+        "Invalid parent object ID"
+    );
+    Ok(Commit {
+        oid: id.to_owned(),
+        parents,
+        author: display(author),
+        date: display(date),
+        subject: display(subject),
+    })
+}
+
+/// A position in one fixed walk. Each page pulls from the same pipe. Dropping
+/// a walk before EOF kills and reaps its process, including a blocked producer.
+pub struct History {
+    pipe: Option<Pipe>,
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        if let Some(pipe) = self.pipe.take() {
+            pipe.retire();
+        }
+    }
+}
+
+impl History {
+    pub fn open(root: &Path, topo: bool) -> Result<Self> {
+        let references = refs(root)?;
+        let head = resolve_optional(root, "HEAD")?;
+        Self::from_refs(root, topo, head.as_deref(), &references)
+    }
+
+    pub fn from_refs(
+        root: &Path,
+        topo: bool,
+        head: Option<&str>,
+        references: &[Reference],
+    ) -> Result<Self> {
+        Self::from_oids(
+            root,
+            topo,
+            head.into_iter().chain(
+                references
+                    .iter()
+                    .filter(|r| r.symbolic.is_none() && r.object_type == "commit")
+                    .map(|r| r.oid.as_str()),
+            ),
+        )
+    }
+
+    pub fn from_oids<'a>(
+        root: &Path,
+        topo: bool,
+        tips: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self> {
+        let mut data = Vec::new();
+        let mut seen = HashSet::new();
+        for tip in tips {
+            ensure!(
+                oid(tip),
+                "Expected a full commit object ID for a history root"
+            );
+            if seen.insert(tip) {
+                data.extend_from_slice(tip.as_bytes());
+                data.push(b'\n');
+            }
+        }
+        if data.is_empty() {
+            return Ok(Self { pipe: None });
+        }
+        let mut cmd = command(root)?;
+        cmd.arg("log")
+            .args(LOG_OPTIONS)
+            .arg(FORMAT)
+            .arg(if topo { "--topo-order" } else { "--date-order" })
+            .args(["--stdin", "--"]);
+        Ok(Self {
+            pipe: Some(Pipe::start(&mut cmd, Some(data))?),
+        })
+    }
+
+    pub(super) fn range(root: &Path, from: &str, to: &str) -> Result<Self> {
+        ensure!(oid(from) && oid(to), "Expected commit object IDs");
+        let mut cmd = command(root)?;
+        cmd.arg("log")
+            .args(LOG_OPTIONS)
+            .arg(FORMAT)
+            .arg("--date-order")
+            .arg(format!("{from}..{to}"))
+            .arg("--");
+        Ok(Self {
+            pipe: Some(Pipe::start(&mut cmd, None)?),
+        })
+    }
+
+    pub fn finished(&self) -> bool {
+        self.pipe.is_none()
+    }
+    pub fn cancel(&mut self) {
+        self.pipe = None
+    }
+    pub fn page(&mut self, limit: usize) -> Result<Vec<Commit>> {
+        let Some(pipe) = &mut self.pipe else {
+            return Ok(vec![]);
+        };
+        let mut rows = Vec::with_capacity(limit.min(1024));
+        let mut data = Vec::new();
+        for _ in 0..limit {
+            data.clear();
+            let mut lengths = [0; 5];
+            for (i, end) in lengths.iter_mut().enumerate() {
+                let n = pipe
+                    .output()?
+                    .by_ref()
+                    .take(FIELD_LIMIT as u64 + 1)
+                    .read_until(0, &mut data)?;
+                if n == 0 {
+                    pipe.finish(&[0])?;
+                    self.pipe = None;
+                    ensure!(i == 0, "Truncated Git history");
+                    return Ok(rows);
+                }
+                ensure!(
+                    data.last() == Some(&0),
+                    "Truncated or oversized Git log field"
+                );
+                *end = data.len();
+            }
+            let [a, b, c, d, e] = lengths;
+            rows.push(parse_commit([
+                &data[..a - 1],
+                &data[a..b - 1],
+                &data[b..c - 1],
+                &data[c..d - 1],
+                &data[d..e - 1],
+            ])?);
+        }
+        Ok(rows)
+    }
+}
+
+/// One-off reads. Use [History::page] for consecutive interactive pages.
+pub fn history(root: &Path, topo: bool, mut skip: usize, limit: usize) -> Result<Vec<Commit>> {
+    let mut walk = History::open(root, topo)?;
+    while skip != 0 {
+        let page = walk.page(skip.min(512))?;
+        if page.is_empty() {
+            return Ok(vec![]);
+        }
+        skip -= page.len();
+    }
+    walk.page(limit)
+}
+
+#[derive(Clone, Debug)]
+pub struct Details {
+    pub commit: Commit,
+    pub body: String,
+    pub author_email: String,
+    pub authored: String,
+    pub committer: String,
+    pub committer_email: String,
+    pub committed: String,
+}
+
+pub fn details(root: &Path, revision: &str) -> Result<Details> {
+    Ok(read_details(root, revision, false)?.0)
+}
+
+/// The initial inspector needs both the commit message and the change list.
+/// Ask Git for them together for the overwhelmingly common first-parent case.
+pub(super) fn read_details(
+    root: &Path,
+    revision: &str,
+    include_files: bool,
+) -> Result<(Details, Vec<super::Change>)> {
+    let id = if oid(revision) {
+        revision.to_owned()
+    } else {
+        resolve(root, revision)?
+    };
+    let mut cmd = command(root)?;
+    cmd.arg("log").args(
+        LOG_OPTIONS
+            .into_iter()
+            .filter(|&arg| !include_files || arg != "--no-patch"),
+    );
+    if include_files {
+        cmd.args([
+            "--raw",
+            "--no-abbrev",
+            "--find-renames",
+            "--find-copies",
+            "--diff-merges=first-parent",
+            "--root",
+            "--ignore-submodules=dirty",
+        ]);
+    }
+    cmd.args([
+        "-1",
+        "--format=%H%x00%P%x00%an%x00%ci%x00%s%x00%ae%x00%ai%x00%cn%x00%ce%x00%b",
+        &id,
+        "--",
+    ]);
+    let data = checked(&mut cmd)?;
+    let f = data.splitn(11, |&b| b == 0).collect::<Vec<_>>();
+    ensure!(f.len() >= 10, "No commit details returned");
+    let commit = parse_commit([f[0], f[1], f[2], f[3], f[4]])?;
+    let body = String::from_utf8_lossy(f[9]).trim_end().to_owned();
+    let raw = f.get(10).copied().unwrap_or_default();
+    let files = super::reviews::parse_changes(raw.strip_prefix(b"\n").unwrap_or(raw))?;
+    Ok((
+        Details {
+            committed: commit.date.clone(),
+            commit,
+            body,
+            author_email: display(f[5]),
+            authored: display(f[6]),
+            committer: display(f[7]),
+            committer_email: display(f[8]),
+        },
+        files,
+    ))
+}
+
+pub fn search(root: &Path, query: &str, limit: usize) -> Result<Vec<Commit>> {
+    let refs = refs(root)?;
+    let head = resolve_optional(root, "HEAD")?;
+    let mut walk = History::from_refs(root, false, head.as_deref(), &refs)?;
+    let query = query.to_lowercase();
+    let names: HashSet<_> = refs
+        .iter()
+        .filter(|r| r.full_name.to_lowercase().contains(&query))
+        .map(|r| &r.oid)
+        .collect();
+    let mut found = vec![];
+    while !walk.finished() && found.len() < limit {
+        let rows = walk.page(256)?;
+        found.extend(
+            rows.into_iter()
+                .filter(|c| {
+                    c.oid.starts_with(&query)
+                        || names.contains(&c.oid)
+                        || c.subject.to_lowercase().contains(&query)
+                        || c.author.to_lowercase().contains(&query)
+                })
+                .take(limit - found.len()),
+        );
+    }
+    Ok(found)
+}
+
+pub fn file_history(root: &Path, revision: &str, path: &str, limit: usize) -> Result<Vec<Commit>> {
+    file_history_bytes(root, revision, path.as_bytes(), limit)
+}
+pub fn file_history_bytes(
+    root: &Path,
+    revision: &str,
+    path: &[u8],
+    limit: usize,
+) -> Result<Vec<Commit>> {
+    let id = resolve(root, revision)?;
+    let mut cmd = command(root)?;
+    cmd.arg("log")
+        .args(LOG_OPTIONS)
+        .args([FORMAT, "--follow", "--find-renames", &id, "--"])
+        .arg(clean_path(path)?);
+    History {
+        pipe: Some(Pipe::start(&mut cmd, None)?),
+    }
+    .page(limit)
+}
+
+pub fn blame(root: &Path, revision: &str, path: &str, line: usize) -> Result<Commit> {
+    blame_bytes(root, revision, path.as_bytes(), line)
+}
+pub fn blame_bytes(root: &Path, revision: &str, path: &[u8], line: usize) -> Result<Commit> {
+    ensure!(line != 0, "Line numbers start at 1");
+    let id = resolve(root, revision)?;
+    let mut cmd = command(root)?;
+    cmd.args([
+        "blame",
+        "--line-porcelain",
+        "--no-textconv",
+        "-L",
+        &format!("{line},{line}"),
+        &id,
+        "--",
+    ])
+    .arg(clean_path(path)?);
+    let data = checked(&mut cmd)?;
+    let id = std::str::from_utf8(
+        data.split(|&b| b == b' ')
+            .next()
+            .context("Missing blame result")?,
+    )?;
+    ensure!(oid(id), "Invalid blame result");
+    Ok(details(root, id)?.commit)
+}
+
+pub fn file_at(root: &Path, revision: &str, path: &str) -> Result<Vec<u8>> {
+    file_at_bytes(root, revision, path.as_bytes())
+}
+pub fn file_at_bytes(root: &Path, revision: &str, path: &[u8]) -> Result<Vec<u8>> {
+    let id = resolve(root, revision)?;
+    let mut spec = std::ffi::OsString::from(format!("{id}:"));
+    spec.push(clean_path(path)?);
+    let out = super::process::capture(
+        command(root)?.args(["cat-file", "blob"]).arg(spec),
+        None,
+        16 * 1024 * 1024,
+        &[0],
+    )?;
+    ensure!(!out.truncated, "File exceeds the 16 MiB full-file limit");
+    Ok(out.bytes)
+}
+
+/// Resolve all best common ancestors; an empty answer means unrelated or shallow.
+pub fn merge_bases(root: &Path, a: &str, b: &str) -> Result<Vec<String>> {
+    let from = resolve(root, a)?;
+    let to = resolve(root, b)?;
+    bases_for_ids(root, &from, &to)
+}
+pub(super) fn bases_for_ids(root: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    let data = super::process::capture(
+        command(root)?.args(["merge-base", "--all", from, to]),
+        None,
+        1024 * 1024,
+        &[0, 1],
+    )?;
+    ensure!(!data.truncated, "Too many merge bases");
+    Ok(std::str::from_utf8(&data.bytes)?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+pub fn counts(root: &Path, a: &str, b: &str) -> Result<(usize, usize)> {
+    let from = resolve(root, a)?;
+    let to = resolve(root, b)?;
+    let bytes = git(
+        root,
+        [
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{from}...{to}"),
+            "--",
+        ],
+    )?;
+    let mut fields = std::str::from_utf8(&bytes)?.split_ascii_whitespace();
+    Ok((
+        fields.next().context("Missing left count")?.parse()?,
+        fields.next().context("Missing right count")?.parse()?,
+    ))
+}
