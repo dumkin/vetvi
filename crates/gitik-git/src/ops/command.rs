@@ -156,6 +156,7 @@ impl Git {
             .stderr(Stdio::piped())
             .spawn()
             .context("Could not launch Git")?;
+        let mut trace = crate::activity::Span::begin(&process);
         let writer = child.stdin.take();
         let stdout = child.stdout.take().context("Missing Git output")?;
         let stderr = child
@@ -172,6 +173,7 @@ impl Git {
             let errors = scope.spawn(move || drain(stderr, 128 * 1024));
             let stdout = drain(stdout, max);
             let status = child.wait()?;
+            trace.finish(status.code());
             let stdout = stdout?;
             let stderr = errors
                 .join()

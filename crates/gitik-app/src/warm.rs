@@ -351,6 +351,9 @@ fn decode(data: &[u8]) -> Result<Page> {
             parents,
             oid: reader.oid()?,
             author: reader.text()?,
+            // A local preview never persists or requests author identities.
+            // The verified Git walk supplies the in-memory avatar keys.
+            avatar_key: None,
             date: reader.text()?,
             subject: reader.text()?,
         });
@@ -368,6 +371,7 @@ mod tests {
             oid: format!("{n:040x}"),
             parents: vec![format!("{:040x}", n + 1), format!("{:040x}", n + 2)],
             author: "Author".into(),
+            avatar_key: None,
             date: "2026-12-27 11:00:00 +0000".into(),
             subject: format!("Merge ветка {n}"),
         }
@@ -389,6 +393,16 @@ mod tests {
             worktree: None,
             symbolic: None,
         }
+    }
+
+    #[test]
+    fn avatar_identifiers_are_excluded_from_previews() -> Result<()> {
+        let mut row = commit(7);
+        row.avatar_key = Some([0xa7; 32]);
+        let data = encode(&[], &[row])?;
+        assert!(!data.windows(32).any(|w| w == [0xa7; 32]));
+        assert!(decode(&data)?.1[0].avatar_key.is_none());
+        Ok(())
     }
 
     #[test]

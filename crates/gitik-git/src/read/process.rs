@@ -133,6 +133,7 @@ pub(super) struct Pipe {
     input: Option<JoinHandle<std::io::Result<()>>>,
     diagnostic: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
     reaped: bool,
+    trace: crate::activity::Span,
 }
 
 impl Pipe {
@@ -140,6 +141,7 @@ impl Pipe {
         if input.is_some() {
             command.stdin(Stdio::piped());
         }
+        let trace = crate::activity::Span::begin(command);
         let mut child = command.spawn().context("Could not start Git")?;
         let output = BufReader::new(child.stdout.take().context("No Git output stream")?);
         let mut err = child.stderr.take().context("No Git error stream")?;
@@ -163,6 +165,7 @@ impl Pipe {
             diagnostic,
             output: Some(output),
             reaped: false,
+            trace,
         })
     }
     pub fn output(&mut self) -> Result<&mut BufReader<ChildStdout>> {
@@ -201,6 +204,7 @@ impl Pipe {
     }
     pub fn finish(&mut self, allowed: &[i32]) -> Result<i32> {
         let status = self.child.wait()?;
+        self.trace.finish(status.code());
         self.reaped = true;
         let err = self
             .diagnostic

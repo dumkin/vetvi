@@ -50,13 +50,14 @@ pub(super) struct Snapshot {
     pub dirty: Vec<PathBuf>,
     pub untracked: Vec<PathBuf>,
     pub unmerged: bool,
+    pub evidence: Option<undo::Evidence>,
     digest: [u8; 32],
 }
 fn feed(h: &mut Sha256, b: &[u8]) {
     h.update(b.len().to_le_bytes());
     h.update(b)
 }
-fn hash_file(h: &mut Sha256, path: &Path) -> Result<()> {
+pub(super) fn hash_file(h: &mut Sha256, path: &Path) -> Result<()> {
     feed(h, path.as_os_str().as_encoded_bytes());
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => h.update([0]),
@@ -111,6 +112,7 @@ impl Snapshot {
             dirty: Vec::new(),
             untracked: Vec::new(),
             unmerged: false,
+            evidence: None,
             digest: [0; 32],
         };
         let [raw, refs, config, index] = git.read_batch([
@@ -126,10 +128,11 @@ impl Snapshot {
             ],
             &[
                 "for-each-ref",
-                "--format=%(refname)%00%(objectname)%00%(worktreepath)",
+                "--exclude=refs/gitik/undo",
+                "--format=%(refname)%00%(objectname)%00%(worktreepath)%00",
             ],
             &["config", "--null", "--list"],
-            &["ls-files", "--stage", "-z"],
+            &["ls-files", "--stage", "-v", "-z"],
         ])?;
         feed(&mut h, &raw);
         for record in raw.split(|&c| c == 0).filter(|r| !r.is_empty()) {
@@ -164,6 +167,9 @@ impl Snapshot {
             } else {
                 ensure!(record[0] == b'#', "Unsupported Git status record.");
             }
+        }
+        if undo::tracked(op) {
+            s.evidence = undo::evidence(git, &s, &raw, &refs, &config, &index).ok();
         }
         drop(raw);
         for bytes in [refs, config] {
@@ -200,6 +206,8 @@ impl Snapshot {
                 | Operation::Switch(_)
                 | Operation::Merge(_)
                 | Operation::Pull(_)
+                | Operation::PullRebase(_)
+                | Operation::PullMerge(_)
                 | Operation::Rebase(_)
                 | Operation::InteractiveRebase { .. }
                 | Operation::Abort
@@ -411,6 +419,11 @@ fn check_names(root: &Path, paths: &[PathBuf], selected: &[&Path]) -> Result<()>
         }
     }
     Ok(())
+}
+
+pub(super) fn check_index_tree(git: &Git, target: &str) -> Result<()> {
+    let files = list_paths(&git.read(&["ls-tree", "-r", "-z", "--name-only", target])?)?;
+    check_names(&git.root, &files, &[])
 }
 
 pub(super) fn incoming(git: &Git, target: &str) -> Result<()> {

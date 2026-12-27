@@ -1,3 +1,6 @@
+mod history;
+mod navigation;
+mod panels;
 use super::*;
 use gitik_core::graph::{Lane, Node};
 use gpui_kit::component::tooltip::Tooltip;
@@ -142,77 +145,6 @@ fn date(s: &str) -> String {
         s.into()
     }
 }
-#[derive(Clone, Default)]
-struct Route(Vec<(usize, usize, Lane)>);
-impl Route {
-    // Follow the unambiguous chain in either direction to a split or join.
-    // At a junction draw each incident edge, never a matching color alone.
-    fn at(t: &Tab, row: usize) -> Self {
-        let mut edges = Vec::new();
-        let mut i = row;
-        for _ in 0..1024 {
-            let Some(commit) = t.commits.get(i) else {
-                break;
-            };
-            for (id, &lane) in commit.parents.iter().zip(&t.graph.nodes[i].parents) {
-                let end = t.graph.positions.get(id).copied().unwrap_or(usize::MAX);
-                edges.push((i, end, lane));
-            }
-            let [id] = commit.parents.as_slice() else {
-                break;
-            };
-            if t.graph.children.get(id).is_none_or(|x| x.len() != 1) {
-                break;
-            }
-            let Some(&next) = t.graph.positions.get(id) else {
-                break;
-            };
-            if next <= i || t.commits[next].parents.len() != 1 {
-                break;
-            }
-            i = next;
-        }
-        i = row;
-        for _ in 0..1024 {
-            let Some(commit) = t.commits.get(i) else {
-                break;
-            };
-            let Some(children) = t.graph.children.get(&commit.oid) else {
-                break;
-            };
-            for &child in children {
-                edges.push((child, i, t.graph.nodes[i].lane));
-            }
-            let [child] = children.as_slice() else { break };
-            if *child >= i || t.commits[*child].parents.len() != 1 {
-                break;
-            }
-            i = *child;
-        }
-        Self(edges)
-    }
-    fn row(&self, i: usize) -> Vec<Lane> {
-        self.0
-            .iter()
-            .filter(|&&(a, b, _)| a <= i && i <= b)
-            .map(|&(_, _, lane)| lane)
-            .collect()
-    }
-}
-fn middle_label(name: &str, limit: usize) -> String {
-    let count = name.chars().count();
-    if count <= limit {
-        return name.to_owned();
-    }
-    let left = limit / 3;
-    format!(
-        "{}…{}",
-        name.chars().take(left).collect::<String>(),
-        name.chars()
-            .skip(count - limit + left + 1)
-            .collect::<String>()
-    )
-}
 fn display_path(path: &Path) -> String {
     let s = path.to_string_lossy();
     if cfg!(windows) {
@@ -224,137 +156,6 @@ fn display_path(path: &Path) -> String {
         }
     }
     s.into_owned()
-}
-
-fn graph_cell(
-    n: Node,
-    through: Vec<Lane>,
-    screen: (usize, f32, f32),
-    avatar: String,
-    c: Paint,
-    sel: bool,
-    route: Option<Vec<Lane>>,
-) -> Div {
-    let (start, width, spacing) = screen;
-    let x = move |slot: usize| 16. + (slot as f32 - start as f32) * spacing;
-    let pos = x(n.lane.slot);
-    let color = c.color(n.lane.color);
-    let stroke_color = move |lane: Lane| {
-        let color = c.color(lane.color);
-        if route.as_ref().is_some_and(|v| !v.contains(&lane)) {
-            tint(c.bg, color, 38)
-        } else {
-            color
-        }
-    };
-    let off = pos < 0. || pos > width - 9.;
-    let merge = n.parents.len() > 1;
-    let dot = if off {
-        17.
-    } else if merge {
-        11.
-    } else {
-        20.
-    };
-    let mid = if off {
-        pos.clamp(10., width - 10.)
-    } else {
-        pos
-    };
-    let initials = if off {
-        if pos < 0. { "‹" } else { "›" }.to_owned()
-    } else if merge {
-        String::new()
-    } else {
-        avatar
-    };
-    let bg = if sel { c.select } else { c.bg };
-    let root = n.parents.is_empty();
-    let ink = canvas(
-        move |_, _, _| {},
-        move |b, _, w, _| {
-            let h: f32 = b.size.height.into();
-            let cy = h / 2.;
-            let p = |x: f32, y: f32| b.origin + point(px(x), px(y));
-            let draw = |l: Lane, top: f32, bottom: f32, w: &mut Window| {
-                let pos = x(l.slot);
-                if pos < 0. || pos > width {
-                    return;
-                }
-                w.paint_quad(gpui::fill(
-                    Bounds::new(p(pos - 1., top), size(px(2.), px(bottom - top))),
-                    rgb(stroke_color(l)),
-                ));
-            };
-            for l in &through {
-                draw(*l, -0.5, h + 0.5, w);
-            }
-            if n.incoming {
-                draw(n.lane, -0.5, cy, w);
-            }
-            for l in &n.parents {
-                if l.slot == n.lane.slot {
-                    draw(*l, cy, h + 0.5, w);
-                    continue;
-                }
-                let dest = x(l.slot);
-                if (pos < 0. && dest < 0.) || (pos > width && dest > width) {
-                    continue;
-                }
-                let end = dest.clamp(-20., width + 20.);
-                let dir = (end - pos).signum();
-                let r = 7.;
-                for (thick, stroke) in [(4., bg), (2., stroke_color(*l))] {
-                    let mut path = PathBuilder::stroke(px(thick));
-                    path.move_to(p(pos.clamp(-20., width + 20.), cy));
-                    path.line_to(p(end - r * dir, cy));
-                    path.curve_to(p(end, cy + r), p(end, cy));
-                    path.line_to(p(end, h + 0.5));
-                    if let Ok(path) = path.build() {
-                        w.paint_path(path, rgb(stroke));
-                    }
-                }
-            }
-        },
-    );
-    line()
-        .relative()
-        .overflow_hidden()
-        .w(px(width))
-        .h_full()
-        .child(
-            div()
-                .absolute()
-                .left(px(mid))
-                .right_0()
-                .top(px(3.))
-                .bottom(px(3.))
-                .border_r_2()
-                .border_color(rgb(color))
-                .bg(rgb(tint(bg, color, if sel { 39 } else { 10 }))),
-        )
-        .child(ink.size_full())
-        .child(
-            line()
-                .absolute()
-                .left(px(mid - dot / 2.))
-                .size(px(dot))
-                .justify_center()
-                .rounded_full()
-                .border_2()
-                .border_color(rgb(color))
-                .bg(rgb(if merge || sel {
-                    color
-                } else if root {
-                    c.bg
-                } else {
-                    tint(c.bg, color, 19)
-                }))
-                .text_color(rgb(if sel { c.bg } else { c.txt }))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(if off { 13. } else { 9. }))
-                .child(initials),
-        )
 }
 
 #[derive(Clone)]
@@ -539,16 +340,39 @@ impl Gitik {
                     .child(icon("chevron-down")),
             )
             .child(fill());
+        let labels = width > 1370. && self.prefs.toolbar;
         for (ico, label, cmd) in [
+            ("undo-2", "Undo", "Undo"),
+            ("redo-2", "Redo", "Redo"),
             ("refresh-cw", "Fetch", "Fetch"),
             ("arrow-down-to-line", "Pull", "Pull"),
             ("arrow-up-from-line", "Push", "Before push"),
             ("git-branch-plus", "Branch", "Create branch"),
             ("archive", "Stash", "Stash"),
             ("git-compare", "Compare", "Compare"),
-            ("clock", "History", "History"),
+            ("activity", "Logs", "Activity logs"),
         ] {
-            let mut b = tool(ico, if width > 1210. { label } else { "" }, cmd, c, cx);
+            if cmd == "Pull" {
+                bar = bar.child(self.pull_button(labels, c, cx));
+                continue;
+            }
+            let mut b = tool(ico, if labels { label } else { "" }, cmd, c, cx);
+            let tip = if matches!(cmd, "Undo" | "Redo") {
+                let item = self.t.undo_status.as_ref().and_then(|v| {
+                    if cmd == "Undo" {
+                        v.undo.as_deref()
+                    } else {
+                        v.redo.as_deref()
+                    }
+                });
+                if item.is_none() {
+                    b = b.text_color(rgb(c.muted));
+                }
+                format!("{cmd} · {}", item.unwrap_or("No recorded action"))
+            } else {
+                cmd.to_string()
+            };
+            b = b.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
             if label == "Push"
                 && let Some(stat) = &self.t.status
                 && stat.ahead > 0
@@ -562,7 +386,7 @@ impl Gitik {
             .child(
                 tool(
                     "search",
-                    if width > 1210. { "Commands" } else { "" },
+                    if labels { "Commands" } else { "" },
                     "Commands",
                     c,
                     cx,
@@ -605,430 +429,9 @@ impl Gitik {
                     .child(tool("panel-right", "", "Toggle inspector", c, cx))
                     .child(tool("settings-2", "", "Settings", c, cx)),
             )
-            .when(!self.t.key.is_empty(), |v| v.child(bar))
-    }
-    fn sidebar(&self, c: Paint, width: f32, cx: &Context<Self>) -> Div {
-        let area = uniform_list(
-            "nav-list",
-            self.t.explorer.rows.len(),
-            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                let branch = s.t.branch();
-                range
-                    .filter_map(|pos| {
-                        use explorer::Entry::*;
-                        let action = s.t.nav_action(pos)?;
-                        let mut el = button(("nav", pos), action, c, cx)
-                            .rounded_none()
-                            .w_full()
-                            .h(px(s.density + 2.));
-                        if s.t.focus == Focus::Refs && s.t.explorer.row == pos {
-                            el = el.bg(rgb(c.select));
-                        }
-                        Some(match s.t.explorer.rows.get(pos)? {
-                            Group(group, ico, count) => el
-                                .border_t_1()
-                                .border_color(rgb(c.edge))
-                                .text_color(rgb(c.muted))
-                                .child(icon(if s.t.collapsed.contains(*group) {
-                                    "chevron-right"
-                                } else {
-                                    "chevron-down"
-                                }))
-                                .child(icon(ico))
-                                .child(title(&group.to_uppercase(), c))
-                                .child(fill())
-                                .child(mono(count.to_string())),
-                            Remote(name) => el
-                                .pl(px(20.))
-                                .child(icon(if s.t.collapsed.contains(&format!("remote/{name}")) {
-                                    "chevron-right"
-                                } else {
-                                    "chevron-down"
-                                }))
-                                .child(txt(name.clone())),
-                            Worktree(i) => {
-                                el.child(txt(s.t.worktrees.get(*i)?.path.display().to_string()))
-                            }
-                            Stash(i) => el.child(txt(s.t.stashes.get(*i)?.subject.clone())),
-                            Module(i) => el.child(txt(s.t.modules.get(*i)?.path.clone())),
-                            Ref(i) => {
-                                let i = *i;
-                                let r = s.t.refs.get(i)?;
-                                let active = r.kind == RefKind::Local && r.name == branch;
-                                let label = if r.kind == RefKind::Remote {
-                                    r.name.split_once('/').map_or(r.name.as_str(), |(_, v)| v)
-                                } else {
-                                    &r.name
-                                };
-                                el = el
-                                    .pl(px(if r.kind == RefKind::Remote { 42. } else { 17. }))
-                                    .when(active, |v| {
-                                        v.bg(rgb(tint(c.panel, c.accent, 16)))
-                                            .text_color(rgb(c.accent))
-                                    })
-                                    .when(
-                                        s.t.selected_ref == Some(i)
-                                            || s.t.focus == Focus::Refs && s.t.explorer.row == pos,
-                                        |v| v.bg(rgb(c.select)),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |s, _, w, cx| {
-                                            s.action(Action::Ref(i), w, cx);
-                                            s.run("Actions", w, cx);
-                                        }),
-                                    )
-                                    .child(icon(if active {
-                                        "check"
-                                    } else if r.kind == RefKind::Tag {
-                                        "tag"
-                                    } else {
-                                        "git-branch"
-                                    }))
-                                    .child(txt(label.to_owned()).flex_1());
-                                if active && let Some(st) = &s.t.status {
-                                    if st.behind > 0 {
-                                        el = el.child(mono(format!("↓{}", st.behind)));
-                                    }
-                                    if st.ahead > 0 {
-                                        el = el.child(mono(format!("↑{}", st.ahead)));
-                                    }
-                                }
-                                if s.t.hidden.contains(&r.full_name) {
-                                    el = el.child(icon("eye-off"));
-                                }
-                                draggable(el, r, c, cx)
-                            }
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.t.explorer.scroll)
-        .size_full();
-        let area = div().flex_1().min_h_0().child(area);
-        let n = self
-            .t
-            .status
-            .as_ref()
-            .map(|s| s.files.len().to_string())
-            .unwrap_or_default();
-        col()
-            .w(px(width))
-            .flex_shrink_0()
-            .bg(rgb(c.panel))
-            .border_r_1()
-            .border_color(rgb(if self.t.focus == Focus::Refs {
-                c.link
-            } else {
-                c.edge
-            }))
-            .child(
-                div().p(px(12.)).child(
-                    tool("list-filter", "Filter branches", "Find branch", c, cx)
-                        .w_full()
-                        .text_color(rgb(c.muted))
-                        .bg(rgb(c.bg))
-                        .border_1()
-                        .border_color(rgb(c.edge))
-                        .child(fill())
-                        .child(mono("B")),
-                ),
-            )
-            .child(
-                tool("folder", "Working tree", "Working tree", c, cx)
-                    .when(self.t.working, |v| v.bg(rgb(c.select)))
-                    .child(fill())
-                    .child(mono(n).text_color(rgb(c.gold))),
-            )
-            .child(
-                tool("git-graph", "Commit graph", "Commit graph", c, cx)
-                    .when(!self.t.working, |v| v.bg(rgb(c.select))),
-            )
-            .child(area)
-            .child(tool("list-clock", "Reflog", "Reflog", c, cx))
-    }
-    fn graph_view(&mut self, c: Paint, width: f32, cx: &Context<Self>) -> Div {
-        let labels = if width < 590. {
-            110.
-        } else {
-            (width * 0.176).clamp(138., 202.)
-        };
-        let spacing = if self.density < 27. { 19. } else { 22. };
-        let graph = (width * 0.23).clamp(95., 375.);
-        self.lanes = ((graph - 6.) / spacing).floor() as usize;
-        let show_date = width > 702.;
-        let show_sha = width > 562.;
-        let header = line()
-            .h(px(32.))
-            .bg(rgb(c.panel))
-            .border_b_1()
-            .border_color(rgb(c.edge))
-            .child(title("BRANCH / TAG", c).pl(px(9.)).w(px(labels)))
-            .child(
-                button(
-                    "order",
-                    Action::Run(if self.t.topo {
-                        "Date order"
-                    } else {
-                        "Topology"
-                    }),
-                    c,
-                    cx,
-                )
-                .w(px(graph))
-                .justify_between()
-                .when(graph > 130., |v| v.child(title("GRAPH", c)))
-                .child(title(
-                    if self.t.topo {
-                        "TOPOLOGY"
-                    } else {
-                        "DATE ORDER"
-                    },
-                    c,
-                ))
-                .child(icon("chevron-down")),
-            )
-            .child(title("COMMIT MESSAGE", c).pl(px(9.)).flex_1())
-            .child(tool("search", "", "Find commit", c, cx))
-            .when(show_date, |v| v.child(title("DATE", c).w(px(106.))))
-            .when(show_sha, |v| v.child(title("SHA", c).w(px(78.))));
-        let mut container = col().flex_1().overflow_hidden().child(header);
-        if self.t.pin.is_some() || self.t.solo.is_some() || !self.t.hidden.is_empty() {
-            container = container.child(
-                line()
-                    .bg(rgb(c.panel))
-                    .when_some(self.t.pin.clone(), |v, id| {
-                        v.child(btn("Base", "Pin base", c, cx).child(mono(short(&id).to_owned())))
-                            .child(btn("Compare to selection", "Quick compare", c, cx))
-                    })
-                    .when(self.t.solo.is_some() || !self.t.hidden.is_empty(), |v| {
-                        v.child(btn("Filtered · Show all", "Show all", c, cx))
-                    }),
-            );
-        }
-        if self.t.commits.is_empty() {
-            return container.child(div().p_4().text_color(rgb(c.muted)).child(
-                if self.t.loading {
-                    "Reading history…"
-                } else {
-                    "No commits to display"
-                },
-            ));
-        }
-        let len = self.t.commits.len();
-        let list = uniform_list(
-            "history",
-            len + usize::from(self.t.more),
-            cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
-                if range.end + 45 >= s.t.commits.len() && s.t.more && !s.t.loading {
-                    s.next_page(w, cx);
-                }
-                let route =
-                    s.t.highlight
-                        .as_ref()
-                        .and_then(|id| s.t.graph.positions.get(id).copied())
-                        .or(s.t.hover_node)
-                        .map(|row| Route::at(&s.t, row));
-                range
-                    .map(|i| {
-                        let Some(commit) = s.t.commits.get(i) else {
-                            return button("more", Action::Page, c, cx)
-                                .h(px(s.density))
-                                .child("Load more commits…");
-                        };
-                        let selected = s.t.row == i && !s.t.working;
-                        let node = &s.t.graph.nodes[i];
-                        let hue = c.color(node.lane.color);
-                        let mut tag = line()
-                            .w(px(labels))
-                            .h_full()
-                            .justify_end()
-                            .pr(px(6.))
-                            .overflow_hidden();
-                        if let Some(indices) = s.t.labels.get(&commit.oid)
-                            && let Some(&first) = indices.first()
-                        {
-                            let first =
-                                s.t.selected_ref
-                                    .filter(|v| indices.contains(v))
-                                    .unwrap_or(first);
-                            let r = &s.t.refs[first];
-                            let local = r.kind == RefKind::Local;
-                            let current = local && r.name == s.t.branch();
-                            let same = local
-                                && r.upstream.as_ref().is_some_and(|u| {
-                                    indices.iter().any(|&j| {
-                                        s.t.refs[j].kind == RefKind::Remote
-                                            && s.t.refs[j].name == *u
-                                    })
-                                });
-                            let extra = indices.len() - 1 - usize::from(same);
-                            tag = tag.child(draggable(
-                                button(("label", i), Action::Ref(first), c, cx)
-                                    .h(px(21.))
-                                    .px(px(5.))
-                                    .flex_shrink(1.)
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .bg(rgb(tint(c.bg, hue, 17)))
-                                    .text_color(rgb(hue))
-                                    .when(current, |v| v.child(icon("check")))
-                                    .tooltip({
-                                        let full = r.full_name.clone();
-                                        move |w, cx| Tooltip::new(full.clone()).build(w, cx)
-                                    })
-                                    .child(txt(middle_label(
-                                        &r.name,
-                                        ((labels - 46.) / 6.9).max(8.) as usize,
-                                    )))
-                                    .child(icon(if local {
-                                        "monitor"
-                                    } else if r.kind == RefKind::Remote {
-                                        "cloud"
-                                    } else {
-                                        "tag"
-                                    }))
-                                    .when(same, |v| v.child(icon("cloud"))),
-                                r,
-                                c,
-                                cx,
-                            ));
-                            if extra > 0 {
-                                tag = tag.child(
-                                    button(("labels", i), Action::Run("Branch labels"), c, cx)
-                                        .px(px(3.))
-                                        .child(format!("+{extra}"))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |s, _, w, cx| {
-                                                s.select(i, false, w, cx)
-                                            }),
-                                        ),
-                                );
-                            }
-                        }
-                        let graph = graph_cell(
-                            node.clone(),
-                            s.t.graph.passing(i, s.t.offset, s.lanes + 1),
-                            (s.t.offset, graph, spacing),
-                            abbr(&commit.author),
-                            c,
-                            selected,
-                            route.as_ref().map(|r| r.row(i)),
-                        )
-                        .id(("node", i))
-                        .on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                            let old = s.t.hover_node;
-                            if *over {
-                                s.t.hover_node = Some(i);
-                            } else if old == Some(i) {
-                                s.t.hover_node = None;
-                            }
-                            if old != s.t.hover_node {
-                                cx.notify();
-                            }
-                        }))
-                        .tooltip({
-                            let text = format!(
-                                "{}\n{}\n{}    {}\nParents    {}",
-                                commit.subject,
-                                commit.oid,
-                                commit.author,
-                                commit.date,
-                                commit.parents.join("  ")
-                            );
-                            move |w, cx| Tooltip::new(text.clone()).build(w, cx)
-                        });
-                        line()
-                            .id(("commit", i))
-                            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
-                                let d = e.delta.pixel_delta(px(20.));
-                                if d.x.abs() > px(0.) || e.modifiers.shift {
-                                    let delta = if d.x.abs() > px(0.) { d.x } else { d.y };
-                                    let offset = if delta > px(0.) { -1 } else { 1 };
-                                    s.t.offset =
-                                        s.t.offset
-                                            .saturating_add_signed(offset)
-                                            .min(s.t.graph.width().saturating_sub(s.lanes));
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            }))
-                            .role(Role::ListItem)
-                            .aria_label(format!(
-                                "{} {} {}",
-                                short(&commit.oid),
-                                commit.subject,
-                                commit.author
-                            ))
-                            .w_full()
-                            .h(px(s.density))
-                            .cursor_pointer()
-                            .when(selected, |v| {
-                                v.bg(rgb(c.select)).font_weight(FontWeight::MEDIUM)
-                            })
-                            .when(!selected, |v| {
-                                v.hover(move |e| e.bg(rgb(tint(c.bg, c.hover, 66))))
-                            })
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.focus.focus(w, cx);
-                                s.select(i, false, w, cx);
-                                if s.t.graph.nodes[i].lane.slot < s.t.offset
-                                    || s.t.graph.nodes[i].lane.slot >= s.t.offset + s.lanes
-                                {
-                                    s.center();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |s, _, w, cx| {
-                                    s.select(i, false, w, cx);
-                                    s.run("Actions", w, cx);
-                                }),
-                            )
-                            .child(tag)
-                            .child(graph)
-                            .child(txt(commit.subject.clone()).pl(px(9.)).pr(px(8.)).flex_1())
-                            .when(show_date, |v| {
-                                v.child(
-                                    txt(date(&commit.date))
-                                        .text_size(px(12.))
-                                        .text_color(rgb(if selected { c.txt } else { c.muted }))
-                                        .w(px(106.)),
-                                )
-                            })
-                            .when(show_sha, |v| {
-                                v.child(
-                                    mono(short(&commit.oid).to_owned())
-                                        .w(px(78.))
-                                        .text_color(rgb(if selected { c.txt } else { c.muted })),
-                                )
-                            })
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.t.list)
-        .size_full();
-        container = container.child(list);
-        if self.t.graph.width() > self.lanes {
-            container = container.child(
-                line()
-                    .h(px(23.))
-                    .pl(px(labels))
-                    .child(btn("‹", "Pan left", c, cx))
-                    .child(mono(format!(
-                        "{}–{} / {}",
-                        self.t.offset + 1,
-                        self.t.offset + self.lanes,
-                        self.t.graph.width()
-                    )))
-                    .child(btn("›", "Pan right", c, cx))
-                    .child(btn("Center   G", "Center", c, cx)),
-            );
-        }
-        container
+            .when(!self.t.key.is_empty() && self.settings.is_none(), |v| {
+                v.child(bar)
+            })
     }
     fn inspector(&self, c: Paint, width: f32, cx: &Context<Self>) -> Div {
         let t = &self.t;
@@ -1110,7 +513,87 @@ impl Gitik {
                 .p_3()
                 .border_b_1()
                 .border_color(rgb(c.edge));
-            if let Some(d) = &t.detail {
+            if matches!(t.request, Some(Review::Selection { .. })) {
+                let rows = t.selected_rows();
+                let n = rows.len();
+                let base = t
+                    .commits
+                    .get(rows.end.saturating_sub(1))
+                    .and_then(|v| v.parents.first())
+                    .map(|s| short(s))
+                    .unwrap_or("Root");
+                let tip = t
+                    .commits
+                    .get(rows.start)
+                    .map(|v| short(&v.oid))
+                    .unwrap_or_default();
+                let h = (n as f32 * 28.).min(134.);
+                details = details
+                    .child(
+                        txt(format!("{n} commits selected"))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(16.)),
+                    )
+                    .child(mono(format!("{base} → {tip}")).text_color(rgb(c.link)))
+                    .child(
+                        txt("Net diff from the first parent of the bottom row")
+                            .text_size(px(11.))
+                            .text_color(rgb(c.muted)),
+                    )
+                    .child(
+                        div().h(px(h)).child(
+                            uniform_list(
+                                "selection",
+                                n,
+                                cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                                    range
+                                        .filter_map(|j| {
+                                            let row = rows.start + j;
+                                            let v = s.t.commits.get(row)?;
+                                            Some(
+                                                button(
+                                                    ("range", row),
+                                                    Action::Go(v.oid.clone()),
+                                                    c,
+                                                    cx,
+                                                )
+                                                .w_full()
+                                                .justify_between()
+                                                .child(txt(v.subject.clone()).flex_1())
+                                                .child(
+                                                    mono(short(&v.oid).to_owned())
+                                                        .text_color(rgb(c.muted)),
+                                                ),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                }),
+                            )
+                            .size_full(),
+                        ),
+                    );
+            } else if let Some(d) = &t.detail {
+                if let Some((index, stash)) = t
+                    .stashes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.oid == d.commit.oid)
+                {
+                    details = details.child(
+                        line()
+                            .gap_1()
+                            .child(icon("archive"))
+                            .child(txt(stash.name.clone()).text_color(rgb(c.accent)))
+                            .child(fill())
+                            .child(
+                                button("apply-stash", Action::Stash(index, false), c, cx)
+                                    .child("Apply"),
+                            )
+                            .child(
+                                button("pop-stash", Action::Stash(index, true), c, cx).child("Pop"),
+                            ),
+                    );
+                }
                 let p = d.commit.parents.first().map(|v| short(v)).unwrap_or("Root");
                 details = details
                     .child(
@@ -1155,11 +638,20 @@ impl Gitik {
                                     .bg(rgb(c.select))
                                     .text_color(rgb(c.link))
                                     .justify_center()
-                                    .child(abbr(&d.commit.author)),
+                                    .overflow_hidden()
+                                    .child(
+                                        if let Some(avatar) =
+                                            self.avatars.cached(d.commit.avatar_key)
+                                        {
+                                            img(avatar).size_full().into_any_element()
+                                        } else {
+                                            txt(abbr(&d.commit.author)).into_any_element()
+                                        },
+                                    ),
                             )
                             .child(
                                 col().child(txt(d.commit.author.clone())).child(
-                                    txt(format!("Authored   {}", date(&d.authored)))
+                                    txt(format!("Authored   {}", self.format_date(&d.authored)))
                                         .text_size(px(12.))
                                         .text_color(rgb(c.muted)),
                                 ),
@@ -1170,7 +662,7 @@ impl Gitik {
                         txt(format!(
                             "Committed by {}   {}",
                             d.committer,
-                            date(&d.committed)
+                            self.format_date(&d.committed)
                         ))
                         .text_color(rgb(c.muted)),
                     );
@@ -2057,7 +1549,20 @@ impl Gitik {
             .flex()
             .justify_center()
             .items_center()
-            .child(div().absolute().inset_0().bg(rgba(0x05081091)).occlude())
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(0x05081091))
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.cancel(w, cx);
+                        }),
+                    ),
+            )
             .child(box_ui.occlude())
     }
 }
@@ -2097,7 +1602,9 @@ impl Render for Gitik {
         } else {
             0.
         };
-        if self.t.key.is_empty() {
+        if let Some(panel) = &self.settings {
+            root = root.child(self.preferences_view(panel, c, cx));
+        } else if self.t.key.is_empty() {
             root = root.child(self.home_view(c, cx));
         } else {
             let mut main = div().flex().flex_1().min_h_0().overflow_hidden();
@@ -2144,7 +1651,19 @@ impl Render for Gitik {
                     .child(tool("x", "", "Dismiss", c, cx)),
             );
         }
-        let status = if self.preview && !self.t.loading {
+        let status = if self.settings.is_some() {
+            "Settings    ·    Ctrl+F   Search     Tab   Section     Esc   Back".to_owned()
+        } else if let Some(edit) = &self.edit_branch {
+            format!(
+                "Branch at {}   ·   {}   ·   Tab   Toggle     Enter   Create     Esc   Cancel",
+                short(&edit.oid),
+                if edit.switch {
+                    "Switch after creation"
+                } else {
+                    "Create only"
+                }
+            )
+        } else if self.preview && !self.t.loading {
             "Verification failed · read only".into()
         } else if self.preview && !self.t.commits.is_empty() {
             "Saved history · verifying…".into()
@@ -2166,8 +1685,11 @@ impl Render for Gitik {
         root=root.child(line().h(px(26.)).gap_3().px_3().text_size(px(12.)).bg(rgb(c.panel)).border_t_1().border_color(rgb(c.edge))
     .child(icon("git-branch")).child(txt(self.t.branch()).text_color(rgb(c.accent)).max_w(px(190.)))
     .child(mono(short(&self.t.oid()).to_owned())).child(txt(status).text_color(rgb(c.link))).child(fill())
-    .when(width>1120.,|v|v.child(txt(if self.t.viewing{"[ ]   Hunks       N P   Files       Space   Reviewed       Esc   Back"}else if self.t.working{"S   Stage       U   Unstage       C   Commit"}else{"← →   Parents / children       V   Pin base       =   Compare       W   Working tree"}).text_color(rgb(c.muted))))
+    .when(width>1120. && self.edit_branch.is_none() && self.settings.is_none(),|v|v.child(txt(if self.t.viewing{"[ ]   Hunks       N P   Files       Space   Reviewed       Esc   Back"}else if self.t.working{"S   Stage       U   Unstage       C   Commit"}else{"← →   Parents / children       V   Pin base       =   Compare       W   Working tree"}).text_color(rgb(c.muted))))
     .child(tool("keyboard","Shortcuts  ?","Shortcuts",c,cx)));
+        if let Some(log) = &self.activity {
+            root = root.child(self.activity_view(log, c, cx));
+        }
         if let Some(m) = &self.menu {
             root = root.child(self.modal(m, c, w, cx));
         }

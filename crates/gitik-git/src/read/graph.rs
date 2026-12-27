@@ -1,6 +1,7 @@
 use super::process::{Pipe, checked, git};
 use super::{Reference, clean_path, command, display, oid, refs, resolve, resolve_optional};
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     io::{BufRead, Read},
@@ -12,11 +13,13 @@ pub struct Commit {
     pub oid: String,
     pub parents: Vec<String>,
     pub author: String,
+    /// In-memory identifier for opt-in avatars. Never persist this value.
+    pub avatar_key: Option<[u8; 32]>,
     pub date: String,
     pub subject: String,
 }
 
-const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ci%x00%s";
+const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ci%x00%s%x00%ae";
 const LOG_OPTIONS: [&str; 7] = [
     "--no-patch",
     "--no-decorate",
@@ -28,8 +31,39 @@ const LOG_OPTIONS: [&str; 7] = [
 ];
 const FIELD_LIMIT: usize = 1024 * 1024;
 
-fn parse_commit(fields: [&[u8]; 5]) -> Result<Commit> {
-    let [hash, parents, author, date, subject] = fields;
+#[test]
+fn gravatar_keys_use_trimmed_lowercase_email() {
+    let expected: [u8; 32] = Sha256::digest(b"myemailaddress@example.com").into();
+    assert_eq!(avatar_key(b"  MyEmailAddress@example.COM "), Some(expected));
+    for email in [
+        b"".as_slice(),
+        b"bad@",
+        b"no-mail",
+        b"a@b@c",
+        b"@x",
+        b"x @y",
+        &[0xff],
+    ] {
+        assert!(avatar_key(email).is_none());
+    }
+}
+
+fn avatar_key(bytes: &[u8]) -> Option<[u8; 32]> {
+    let email = std::str::from_utf8(bytes).ok()?.trim();
+    let (user, host) = email.split_once('@')?;
+    if email.len() > 320
+        || user.is_empty()
+        || host.is_empty()
+        || host.contains('@')
+        || email.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some(Sha256::digest(email.to_lowercase().as_bytes()).into())
+}
+
+fn parse_commit(fields: [&[u8]; 6]) -> Result<Commit> {
+    let [hash, parents, author, date, subject, email] = fields;
     let id = std::str::from_utf8(hash)?;
     ensure!(oid(id), "Invalid commit object ID");
     let parents = std::str::from_utf8(parents)?
@@ -44,6 +78,7 @@ fn parse_commit(fields: [&[u8]; 5]) -> Result<Commit> {
         oid: id.to_owned(),
         parents,
         author: display(author),
+        avatar_key: avatar_key(email),
         date: display(date),
         subject: display(subject),
     })
@@ -53,6 +88,9 @@ fn parse_commit(fields: [&[u8]; 5]) -> Result<Commit> {
 /// a walk before EOF kills and reaps its process, including a blocked producer.
 pub struct History {
     pipe: Option<Pipe>,
+    stashes: HashSet<String>,
+    auxiliary: HashSet<String>,
+    explicit: HashSet<String>,
 }
 
 impl Drop for History {
@@ -88,6 +126,23 @@ impl History {
         )
     }
 
+    /// Treat stash snapshots as one row attached to their base. Git emits
+    /// children before parents in both supported orderings. Suppress the
+    /// implementation commits for the index and untracked tree across pages.
+    pub fn with_stashes(
+        root: &Path,
+        topo: bool,
+        tips: &[String],
+        stashes: &[String],
+    ) -> Result<Self> {
+        let mut walk = Self::from_oids(root, topo, tips.iter().map(String::as_str))?;
+        if !stashes.is_empty() {
+            walk.stashes.extend(stashes.iter().cloned());
+            walk.explicit.extend(tips.iter().cloned());
+        }
+        Ok(walk)
+    }
+
     pub fn from_oids<'a>(
         root: &Path,
         topo: bool,
@@ -106,7 +161,12 @@ impl History {
             }
         }
         if data.is_empty() {
-            return Ok(Self { pipe: None });
+            return Ok(Self {
+                pipe: None,
+                stashes: HashSet::new(),
+                auxiliary: HashSet::new(),
+                explicit: HashSet::new(),
+            });
         }
         let mut cmd = command(root)?;
         cmd.arg("log")
@@ -115,6 +175,9 @@ impl History {
             .arg(if topo { "--topo-order" } else { "--date-order" })
             .args(["--stdin", "--"]);
         Ok(Self {
+            stashes: HashSet::new(),
+            auxiliary: HashSet::new(),
+            explicit: HashSet::new(),
             pipe: Some(Pipe::start(&mut cmd, Some(data))?),
         })
     }
@@ -129,6 +192,9 @@ impl History {
             .arg(format!("{from}..{to}"))
             .arg("--");
         Ok(Self {
+            stashes: HashSet::new(),
+            auxiliary: HashSet::new(),
+            explicit: HashSet::new(),
             pipe: Some(Pipe::start(&mut cmd, None)?),
         })
     }
@@ -145,9 +211,9 @@ impl History {
         };
         let mut rows = Vec::with_capacity(limit.min(1024));
         let mut data = Vec::new();
-        for _ in 0..limit {
+        while rows.len() < limit {
             data.clear();
-            let mut lengths = [0; 5];
+            let mut lengths = [0; 6];
             for (i, end) in lengths.iter_mut().enumerate() {
                 let n = pipe
                     .output()?
@@ -166,14 +232,23 @@ impl History {
                 );
                 *end = data.len();
             }
-            let [a, b, c, d, e] = lengths;
-            rows.push(parse_commit([
+            let [a, b, c, d, e, f] = lengths;
+            let mut row = parse_commit([
                 &data[..a - 1],
                 &data[a..b - 1],
                 &data[b..c - 1],
                 &data[c..d - 1],
                 &data[d..e - 1],
-            ])?);
+                &data[e..f - 1],
+            ])?;
+            if self.stashes.contains(&row.oid) {
+                self.auxiliary.extend(row.parents.iter().skip(1).cloned());
+                row.parents.truncate(1);
+            }
+            if self.auxiliary.contains(&row.oid) && !self.explicit.contains(&row.oid) {
+                continue;
+            }
+            rows.push(row);
         }
         Ok(rows)
     }
@@ -245,7 +320,7 @@ pub(super) fn read_details(
     let data = checked(&mut cmd)?;
     let f = data.splitn(11, |&b| b == 0).collect::<Vec<_>>();
     ensure!(f.len() >= 10, "No commit details returned");
-    let commit = parse_commit([f[0], f[1], f[2], f[3], f[4]])?;
+    let commit = parse_commit([f[0], f[1], f[2], f[3], f[4], f[5]])?;
     let body = String::from_utf8_lossy(f[9]).trim_end().to_owned();
     let raw = f.get(10).copied().unwrap_or_default();
     let files = super::reviews::parse_changes(raw.strip_prefix(b"\n").unwrap_or(raw))?;
@@ -306,6 +381,9 @@ pub fn file_history_bytes(
         .args([FORMAT, "--follow", "--find-renames", &id, "--"])
         .arg(clean_path(path)?);
     History {
+        stashes: HashSet::new(),
+        auxiliary: HashSet::new(),
+        explicit: HashSet::new(),
         pipe: Some(Pipe::start(&mut cmd, None)?),
     }
     .page(limit)

@@ -1,5 +1,5 @@
 use super::*;
-pub const SHORTCUTS: &str = "Ctrl / Cmd   O  Open     P  Repositories     B  Branches     K  Commands\nCtrl+Tab   Recent tab      Ctrl+W   Close tab      F5   Refresh\nTab / F6   Next panel      Shift+F6   Previous panel      Esc   Back\n↑ ↓ or K J   Navigate      ←   Parent      →   Child      Alt+↓   Choose parent\nH   HEAD      W   Working tree      G   Center node      /   Search\nShift+←/→   Pan lanes      V   Pin base      =   Compare      Enter   Open\nSpace   Review file      N P   Next / previous file      [ ]   Hunk\nShift+↑/↓   Select lines      S   Stage      U   Unstage      C   Commit editor\nCtrl+Enter   Commit / confirm      Shift+F10   Actions      Ctrl+C   Copy\nInteractive rebase     Alt+↑/↓   Reorder     P E F D R S   Action";
+pub const SHORTCUTS: &str = "Ctrl / Cmd   ,   Settings      Z   Undo      Y / Shift+Z   Redo\nShift + click or ↑/↓   Select a commit range     Alt+Shift+C   Columns\nCtrl / Cmd   O  Open     P  Repositories     B  Branches     K  Commands\nCtrl+Tab   Recent tab      Ctrl+W   Close tab      F5   Refresh\nTab / F6   Next panel      Shift+F6   Previous panel      Esc   Back\n↑ ↓ or K J   Navigate      ←   Parent      →   Child      Alt+↓   Choose parent\nH   HEAD      W   Working tree      G   Center node      /   Search\nShift+←/→   Pan lanes      V   Pin base      =   Compare      Enter   Open\nSpace   Review file      N P   Next / previous file      [ ]   Hunk\nShift+↑/↓   Select lines      S   Stage      U   Unstage      C   Commit editor\nCtrl+Enter   Commit / confirm      Shift+F10   Actions      Ctrl+C   Copy\nInteractive rebase     Alt+↑/↓   Reorder     P E F D R S   Action";
 impl Gitik {
     fn cycle_tabs(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.writing || self.tabs.is_empty() {
@@ -123,25 +123,7 @@ impl Gitik {
                 .files_scroll
                 .scroll_to_item(ex.pos, ScrollStrategy::Nearest);
         } else {
-            let row = self.t.explorer.row;
-            if let Some(Action::Group(key)) = self.t.nav_action(row)
-                && open == self.t.collapsed.contains(&key)
-            {
-                self.action(Action::Group(key), w, cx);
-                return;
-            }
-            let ex = &mut self.t.explorer;
-            if open {
-                ex.row = (row + 1).min(ex.rows.len().saturating_sub(1));
-            } else if let Some(i) = (0..row).rev().find(|i| {
-                matches!(
-                    ex.rows[*i],
-                    explorer::Entry::Group(..) | explorer::Entry::Remote(_)
-                )
-            }) {
-                ex.row = i;
-            }
-            ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
+            self.nav_arrow(open, w, cx);
         }
     }
     pub fn hunk(&mut self, forward: bool) {
@@ -175,6 +157,9 @@ impl Gitik {
             || self.edit.read(cx).is_composing()
             || self.draft.read(cx).is_composing()
         {
+            return;
+        }
+        if self.menu.is_none() && (self.special_key(e, w, cx) || self.column_key(e, w, cx)) {
             return;
         }
         if self.bind_key(e, w, cx) {
@@ -286,6 +271,9 @@ impl Gitik {
         }
         if ctrl {
             match k {
+                "," => self.run("Settings", w, cx),
+                "z" if !shift => self.run("Undo", w, cx),
+                "y" | "z" => self.run("Redo", w, cx),
                 "k" => self.run("Commands", w, cx),
                 "b" => self.run("Find branch", w, cx),
                 "p" => self.run("Repositories", w, cx),
@@ -347,10 +335,10 @@ impl Gitik {
                 }
                 "f6" | "tab" => self.advance_focus(shift),
                 "f10" if shift && self.t.focus == Focus::Refs => {
-                    if let Some(a @ Action::Ref(_)) = self.t.nav_action(self.t.explorer.row) {
-                        self.action(a, w, cx);
-                        self.run("Actions", w, cx);
-                    }
+                    self.nav_menu(self.t.explorer.row, w, cx)
+                }
+                "space" if self.t.focus == Focus::Refs => {
+                    self.visibility_command("Hide branch", w, cx)
                 }
                 "f10" if shift => self.run(
                     if matches!(self.t.focus, Focus::Files | Focus::Diff) {
@@ -476,7 +464,7 @@ impl Gitik {
                     match self.t.focus {
                         Focus::Graph => {
                             let i = next(self.t.row, self.t.commits.len());
-                            self.select(i, false, w, cx);
+                            self.select(i, shift, w, cx);
                             if i + 80 > self.t.commits.len() {
                                 self.next_page(w, cx)
                             }

@@ -6,7 +6,10 @@ use branches::{branches, stash_oid};
 mod history;
 mod index;
 mod network;
+mod remote_settings;
+pub use remote_settings::remote_settings;
 mod safety;
+mod undo;
 
 use anyhow::{Context, Result, bail, ensure};
 use command::{Cmd, Git};
@@ -19,6 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub use history::{RebaseAction, RebaseStep, editor_entry, operation_in_progress, rebase_steps};
 pub use index::{ChangeChunk, ChangeKind, change_chunks, conflict_bytes};
 pub use safety::path_collisions;
+pub use undo::{UndoStatus, undo_status};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
@@ -36,6 +40,8 @@ pub enum ResetMode {
 
 #[derive(Clone)]
 pub enum Operation {
+    Undo,
+    Redo,
     Init {
         branch: String,
     },
@@ -85,6 +91,10 @@ pub enum Operation {
         start: String,
     },
     RemoveWorktree(PathBuf),
+    SetWorktreeLock {
+        path: PathBuf,
+        locked: bool,
+    },
     Stash {
         message: String,
         untracked: bool,
@@ -97,8 +107,11 @@ pub enum Operation {
     },
     DropStash(usize),
     Fetch(String),
+    FetchAll,
     Prune(String),
     Pull(String),
+    PullRebase(String),
+    PullMerge(String),
     Push {
         remote: String,
         branch: String,
@@ -120,6 +133,12 @@ pub enum Operation {
     AddRemote {
         name: String,
         url: String,
+    },
+    ConfigureRemote {
+        name: String,
+        fetch: String,
+        push: Option<String>,
+        create: bool,
     },
     RenameRemote {
         old: String,
@@ -184,6 +203,8 @@ impl Operation {
     pub fn kind(&self) -> &'static str {
         use Operation::*;
         match self {
+            Undo => "Undo",
+            Redo => "Redo",
             Init { .. } => "Initialize repository",
             Clone { .. } => "Clone repository",
             Stage(_) => "Stage files",
@@ -214,18 +235,25 @@ impl Operation {
             DeleteTag(_) => "Delete local tag",
             AddWorktree { .. } => "Add worktree",
             RemoveWorktree(_) => "Remove worktree",
+            SetWorktreeLock { locked: true, .. } => "Lock worktree",
+            SetWorktreeLock { .. } => "Unlock worktree",
             Stash { .. } => "Stash changes",
             ApplyStash { pop: true, .. } => "Pop stash",
             ApplyStash { .. } => "Apply stash",
             DropStash(_) => "Drop stash",
             Fetch(_) => "Fetch",
+            FetchAll => "Fetch all remotes",
             Prune(_) => "Prune remote branches",
             Pull(_) => "Pull",
+            PullRebase(_) => "Pull with rebase",
+            PullMerge(_) => "Pull with merge",
             Push { .. } => "Push branch",
             PushTag { .. } => "Push tag",
             PushWithLease { .. } => "Push with lease",
             DeleteRemoteBranch { .. } => "Delete remote branch",
             AddRemote { .. } => "Add remote",
+            ConfigureRemote { create: true, .. } => "Add remote",
+            ConfigureRemote { .. } => "Edit remote",
             RenameRemote { .. } => "Rename remote",
             SetRemoteUrl { push: true, .. } => "Change push URL",
             SetRemoteUrl { .. } => "Change remote URL",
@@ -335,6 +363,7 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         );
     }
     match op {
+        Undo | Redo => undo::preview(git, op, s),
         Init { .. } | Clone { .. } => bail!("Not a repository operation"),
         Stage(_)
         | Unstage(_)
@@ -357,13 +386,17 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         | Skip
         | Abort => history::prepare(git, op, s),
         Fetch(_)
+        | FetchAll
         | Prune(_)
         | Pull(_)
+        | PullRebase(_)
+        | PullMerge(_)
         | Push { .. }
         | PushTag { .. }
         | PushWithLease { .. }
         | DeleteRemoteBranch { .. }
         | AddRemote { .. }
+        | ConfigureRemote { .. }
         | RenameRemote { .. }
         | SetRemoteUrl { .. }
         | RemoveRemote(_)
@@ -390,11 +423,12 @@ pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
     };
     let summary = if let Some(s) = &before {
         format!(
-            "{}\n{}\n{}  {}",
+            "{}\n{}\n{}  {}{}",
             prepared.description,
             git.root.display(),
             s.branch.as_deref().unwrap_or("Detached HEAD"),
-            s.head.as_deref().unwrap_or("No commits yet")
+            s.head.as_deref().unwrap_or("No commits yet"),
+            undo::warning(&git, &op, s).unwrap_or_default()
         )
     } else {
         format!("{}\n{}", prepared.description, key.display())
@@ -443,6 +477,11 @@ pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
         .lock()
         .map_err(|_| anyhow::anyhow!("Previous write interrupted. Restart Gitik."))?;
     let git = &plan.git;
+    let _writer = plan
+        .before
+        .as_ref()
+        .map(|s| undo::writer(&s.common))
+        .transpose()?;
     let current = if let Some(before) = &plan.before {
         let now = Snapshot::read(git, &plan.op)
             .context("Could not verify repository state. Refresh and retry.")?;
@@ -458,18 +497,26 @@ pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
         current == plan.prepared,
         "The operation changed since preview. Refresh and review again."
     );
+    if matches!(plan.op, Operation::Undo | Operation::Redo) {
+        return undo::restore(&plan);
+    }
+    let capture = plan
+        .before
+        .as_ref()
+        .and_then(|s| undo::begin(git, &plan.op, s));
     let result = run_steps(&plan);
-    if plan.before.is_some() {
-        let status = git.read(&[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--no-ahead-behind",
-            "-z",
-            "--no-renames",
-            "-uno",
-        ]);
+    if let Some(before) = &plan.before {
         if let Err(error) = result {
+            if matches!(
+                plan.op,
+                Operation::Push { .. }
+                    | Operation::PushWithLease { .. }
+                    | Operation::PushTag { .. }
+                    | Operation::DeleteRemoteBranch { .. }
+            ) {
+                // A lost transport response cannot prove that nothing was published.
+                let _ = undo::barrier(&before.git_dir);
+            }
             if let Ok(Some(active)) = operation_in_progress(&git.root) {
                 bail!(
                     "{error}\n{active} in progress. Review the current worktree before continuing."
@@ -477,15 +524,43 @@ pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
             }
             return Err(error);
         }
-        let state = status
-            .context("Git reported success, but verification failed. Refresh before retrying.")?;
-        let tip = state
-            .split(|&c| c == 0)
-            .find_map(|v| v.strip_prefix(b"# branch.oid "))
-            .and_then(|oid| std::str::from_utf8(oid).ok())
-            .unwrap_or("unknown");
-        if let Some(before) = &plan.before
-            && let Some(active) = history::detect(&before.git_dir)?
+        let mut note = String::new();
+        let tip = if let Some(start) = capture {
+            let now = Snapshot::read(git, &Operation::Undo).context(
+                "Git reported success, but verification failed. Refresh before retrying.",
+            )?;
+            if undo::finish(git, &plan.op, before, start, &now).is_err() {
+                let _ = undo::barrier(&before.git_dir);
+                note.push_str("\nUndo unavailable. The final state could not be recorded safely.");
+            }
+            now.head.unwrap_or_else(|| "unborn".into())
+        } else {
+            if undo::barrier(&before.git_dir).is_err() {
+                note.push_str("\nUndo history could not be updated.");
+            } else if undo::tracked(&plan.op) {
+                note.push_str("\nUndo is unavailable for this working tree state.");
+            }
+            let state = git
+                .read(&[
+                    "status",
+                    "--porcelain=v2",
+                    "--branch",
+                    "--no-ahead-behind",
+                    "-z",
+                    "--no-renames",
+                    "-uno",
+                ])
+                .context(
+                    "Git reported success, but verification failed. Refresh before retrying.",
+                )?;
+            state
+                .split(|&c| c == 0)
+                .find_map(|v| v.strip_prefix(b"# branch.oid "))
+                .and_then(|oid| std::str::from_utf8(oid).ok())
+                .unwrap_or("unknown")
+                .to_owned()
+        };
+        if let Some(active) = history::detect(&before.git_dir)?
             && matches!(
                 plan.op,
                 Operation::Rebase(_)
@@ -498,7 +573,7 @@ pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
                 "{active} paused. Review this step before continuing.\nHEAD {tip}"
             ));
         }
-        return Ok(format!("{}\nHEAD {}", result?, tip));
+        return Ok(format!("{}\nHEAD {tip}{note}", result?));
     }
     result
 }
@@ -516,7 +591,11 @@ fn run_steps(plan: &Plan) -> Result<String> {
             Operation::InteractiveRebase { steps, .. } if cmd.program() == "rebase" => {
                 history::interactive(git, cmd, steps)
             }
-            Operation::Pull(remote) if i == 1 => {
+            Operation::Pull(remote)
+            | Operation::PullRebase(remote)
+            | Operation::PullMerge(remote)
+                if i == 1 =>
+            {
                 network::integrate(git, plan.before.as_ref().unwrap(), remote, cmd)
             }
             Operation::ApplyStash { index, .. } if i == 1 => {

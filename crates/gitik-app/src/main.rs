@@ -1,15 +1,20 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod avatars;
 mod bindings;
+mod columns;
 mod commands;
 mod explorer;
 mod instance;
 mod keys;
+mod navigation;
+mod preferences;
 mod profile;
 mod resume;
 mod session;
 mod view;
 mod warm;
 mod watch;
+mod workspace;
 use anyhow::{Context as ErrorContext, Result};
 use commands::Action;
 use commands::Menu;
@@ -51,6 +56,9 @@ struct FileItem {
 }
 #[derive(Default)]
 struct Tab {
+    nav: navigation::Nav,
+    undo_status: Option<ops::UndoStatus>,
+    selection: Option<usize>,
     path: PathBuf,
     key: String,
     repo: Option<read::Repo>,
@@ -189,6 +197,9 @@ impl Tab {
             return "Working tree".into();
         }
         match &self.request {
+            Some(Review::Selection { .. }) => {
+                format!("{} commits selected", self.selected_rows().len())
+            }
             Some(Review::Trees { from, to }) => format!("Trees   {} → {}", brief(from), brief(to)),
             Some(Review::Branch { base, tip, .. }) => {
                 format!("Branch   {} … {}", brief(base), brief(tip))
@@ -236,6 +247,13 @@ fn field(hint: &str, value: String, w: &mut Window, cx: &mut Context<Gitik>) -> 
 }
 struct Gitik {
     db: Profile,
+    columns: columns::Columns,
+    avatars: avatars::Avatars,
+    prefs: preferences::Preferences,
+    settings: Option<preferences::Panel>,
+    activity: Option<preferences::Activity>,
+    pull_picker: Option<usize>,
+    edit_branch: Option<workspace::BranchEdit>,
     t: Tab,
     parked: HashMap<PathBuf, Tab>,
     tabs: Vec<PathBuf>,
@@ -319,9 +337,23 @@ impl Gitik {
             Some(w),
             cx,
         );
-        let tabs = db.paths(true);
+        let prefs = preferences::Preferences::load(&db);
+        let tabs = if prefs.restore {
+            db.paths(true)
+        } else {
+            Vec::new()
+        };
         let start = initial.or_else(|| tabs.first().cloned());
         let mut app = Self {
+            columns: columns::Columns::load(&db.get("history_columns")),
+            avatars: avatars::Avatars::new(db.get("gravatar") == "yes"),
+            settings: None,
+            activity: None,
+            pull_picker: None,
+            edit_branch: None,
+            ignore: prefs.ignore,
+            sign: prefs.sign,
+            prefs,
             custom: bindings::parse(&db.get("keymap")),
             binding_error: String::new(),
             split_auto: db.get("split").is_empty(),
@@ -358,10 +390,8 @@ impl Gitik {
             plan: None,
             pending: None,
             destination: PathBuf::new(),
-            ignore: false,
             dark,
             lanes: 6,
-            sign: false,
             amend: false,
             nav_visible: true,
             info_visible: true,
@@ -418,7 +448,7 @@ impl Gitik {
                 while let Ok(request) = owner.requests.recv().await {
                     loop {
                         match this.update_in(cx, |s, w, cx| {
-                            if s.menu.is_some() || s.busy || s.writing {
+                            if s.menu.is_some() || s.edit_branch.is_some() || s.busy || s.writing {
                                 return false;
                             }
                             w.activate_window();

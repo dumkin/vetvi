@@ -53,7 +53,12 @@ impl Gitik {
         self.ui_seq += 1;
         self.busy = false;
         self.preview = false;
-        self.sign = false;
+        self.sign = self.prefs.sign;
+        self.edit_branch = None;
+        self.settings = None;
+        self.activity = None;
+        self.pull_picker = None;
+        self.columns.dismiss();
         self.amend = false;
         self.dismiss(w, cx);
         if !self.t.key.is_empty() {
@@ -133,13 +138,18 @@ impl Gitik {
                     resume: resume::Bookmark::decode(&self.db.get(&format!("resume/{key}"))),
                     topo: self.db.get(&format!("order/{key}")) == "topo",
                     target: (!saved.is_empty()).then_some(saved),
-                    collapsed: ["Tags", "Worktrees", "Stashes", "Submodules"]
+                    collapsed: ["Tags", "Stashes", "Submodules"]
                         .into_iter()
                         .map(str::to_owned)
                         .collect(),
                     ..Default::default()
                 }
             });
+        if self.t.commits.is_empty() && self.t.target.is_none() {
+            self.t.nav.retarget = true;
+        }
+        self.t
+            .restore_navigation(&self.db.get(&format!("navigation/{key}")));
         let draft = self.db.get(&format!("draft/{key}"));
         self.draft.update(cx, |v, cx| v.set_value(draft, w, cx));
         w.set_window_title(&format!("{} — Gitik", name(&path)));
@@ -168,7 +178,14 @@ impl Gitik {
             self.t.viewing = false;
             self.t.focus = Focus::Files;
         }
+        if self.edit_branch.take().is_some() {
+            self.focus.focus(w, cx);
+            self.message = "Repository changed. Choose the starting commit again.".into();
+        }
         self.t.loading = true;
+        self.t.undo_status = None;
+        self.t.nav.loaded = 0;
+        self.t.nav.status.clear();
         self.busy = false;
         self.t.retire = None;
         self.t.stream = None;
@@ -188,6 +205,7 @@ impl Gitik {
                 move || warm.load(&cache_key, topo),
                 move |s, r, _, _| {
                     if s.t.topo != topo
+                        || s.t.nav.loaded & 1 != 0
                         || s.t.solo.is_some()
                         || !s.t.hidden.is_empty()
                         || !s.t.loading
@@ -250,16 +268,26 @@ impl Gitik {
       Ok(mut refs)=>{
         let branch=s.t.branch();
         refs.sort_by_key(|r|match r.kind{RefKind::Local if r.name==branch=>0,RefKind::Local=>1,RefKind::Remote=>2,RefKind::Tag=>3});
-        s.t.labels.clear();s.t.selected_ref=None;
-        for (i,r) in refs.iter().enumerate(){if !s.t.hidden.contains(&r.full_name){s.t.labels.entry(r.oid.clone()).or_default().push(i);}}
-        s.t.refs=refs;s.t.rebuild_nav();s.start_graph(w,cx);
+        s.t.selected_ref=None;
+        s.t.refs=refs;s.nav_loaded(1,w,cx);
       }
       Err(e)=>{s.t.loading=false;s.message=e.to_string();}
     });
     if !bare{s.read_status(w,cx);}
     let path=s.t.path.clone();
-    s.worker(w,cx,move||Ok((read::worktrees(&path)?,read::stashes(&path)?,read::remotes(&path)?,read::operation(&path)?)),|s,r,_,_|match r{
-     Ok((wt,stash,remotes,active))=>{s.t.worktrees=wt;s.t.stashes=stash;s.t.remotes=remotes;s.t.ongoing=active;s.t.rebuild_nav();}
+    s.worker(w,cx,move||read::worktrees(&path),|s,r,w,cx|{
+        s.t.worktrees=r.unwrap_or_else(|e|{s.message=format!("Worktrees: {e}");vec![]});
+        s.group_tabs();
+        s.nav_loaded(2,w,cx);
+    });
+    let path=s.t.path.clone();
+    s.worker(w,cx,move||read::stashes(&path),|s,r,w,cx|{
+        s.t.stashes=r.unwrap_or_else(|e|{s.message=format!("Stashes: {e}");vec![]});
+        s.nav_loaded(4,w,cx);
+    });
+    let path=s.t.path.clone();
+    s.worker(w,cx,move||Ok((read::remotes(&path)?,read::operation(&path)?,ops::undo_status(&path).ok())),|s,r,_,_|match r{
+     Ok((remotes,active,undo))=>{s.t.remotes=remotes;s.t.ongoing=active;s.t.undo_status=undo;s.t.rebuild_nav();}
      Err(e)=>s.message=format!("Repository metadata: {e}"),
     });
     if !bare&&s.t.path.join(".gitmodules").is_file(){let p=s.t.path.clone();s.worker(w,cx,move||read::submodules(&p),|s,r,_,_|if let Ok(m)=r{s.t.modules=m;s.t.rebuild_nav();});}
@@ -318,33 +346,38 @@ impl Gitik {
     }
     pub fn start_graph(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.t.loading = true;
-        if self.t.target.is_none() && !self.t.oid().is_empty() {
+        self.t.nav.generation += 1;
+        let generation = self.t.nav.generation;
+        self.t.stream = None;
+        self.t.retire = None;
+        self.t.more = false;
+        if !std::mem::take(&mut self.t.nav.retarget)
+            && self.t.target.is_none()
+            && !self.t.oid().is_empty()
+        {
             self.t.target = Some(self.t.oid());
         }
         let p = self.t.path.clone();
         let topo = self.t.topo;
-        let solo = self.t.solo.clone();
-        let head = self.t.head();
-        let refs = self
+        let page_size = self.prefs.page;
+        let roots = self.t.history_roots();
+        let stashes = self
             .t
-            .refs
-            .iter()
-            .filter(|r| !self.t.hidden.contains(&r.full_name))
-            .cloned()
+            .visible_stashes()
+            .map(|v| v.oid.clone())
             .collect::<Vec<_>>();
         self.worker(
             w,
             cx,
             move || {
-                let mut h = if let Some(id) = &solo {
-                    read::History::from_oids(&p, topo, [id.as_str()])?
-                } else {
-                    read::History::from_refs(&p, topo, head.as_deref(), &refs)?
-                };
-                let batch = h.page(300)?;
+                let mut h = read::History::with_stashes(&p, topo, &roots, &stashes)?;
+                let batch = h.page(page_size)?;
                 Ok((h, batch))
             },
-            |s, r, w, cx| {
+            move |s, r, w, cx| {
+                if generation != s.t.nav.generation {
+                    return;
+                }
                 s.t.loading = false;
                 match r {
                     Ok((stream, batch)) => {
@@ -362,10 +395,19 @@ impl Gitik {
                             })
                             .detach();
                         }
+                        s.t.selection = None;
+                        if matches!(s.t.request, Some(Review::Selection { .. })) {
+                            s.t.request = None;
+                            s.t.viewing = false;
+                        }
                         s.t.graph = Graph::default();
                         s.t.commits.clear();
                         s.t.row = 0;
+                        let sidebar = s.t.focus == Focus::Refs;
                         s.append(stream, batch, w, cx, true);
+                        if sidebar {
+                            s.t.focus = Focus::Refs;
+                        }
                     }
                     Err(e) => s.message = format!("History: {e:#}"),
                 }
@@ -377,31 +419,17 @@ impl Gitik {
             return;
         }
         self.t.retire = None;
+        let generation = self.t.nav.generation;
         let stream = self.t.stream.take();
         let replay = if stream.is_none() {
-            let roots = if let Some(oid) = &self.t.solo {
-                vec![oid.clone()]
-            } else {
-                self.t
-                    .head()
-                    .into_iter()
-                    .chain(
-                        self.t
-                            .refs
-                            .iter()
-                            .filter(|r| {
-                                r.symbolic.is_none()
-                                    && r.object_type == "commit"
-                                    && !self.t.hidden.contains(&r.full_name)
-                            })
-                            .map(|r| r.oid.clone()),
-                    )
-                    .collect()
-            };
             Some((
                 self.t.path.clone(),
                 self.t.topo,
-                roots,
+                self.t.history_roots(),
+                self.t
+                    .visible_stashes()
+                    .map(|v| v.oid.clone())
+                    .collect::<Vec<_>>(),
                 self.t.commits.len(),
                 self.t.commits.last().map(|c| c.oid.clone()),
             ))
@@ -416,10 +444,9 @@ impl Gitik {
                 let mut h = if let Some(walk) = stream {
                     walk
                 } else {
-                    let (path, topo, tips, mut skip, anchor) =
+                    let (path, topo, tips, stashes, mut skip, anchor) =
                         replay.context("History has expired")?;
-                    let mut walk =
-                        read::History::from_oids(&path, topo, tips.iter().map(String::as_str))?;
+                    let mut walk = read::History::with_stashes(&path, topo, &tips, &stashes)?;
                     while skip > 0 {
                         let n = skip.min(2048);
                         let page = walk.page(n)?;
@@ -437,7 +464,10 @@ impl Gitik {
                 let batch = h.page(2048)?;
                 Ok((h, batch))
             },
-            |s, r, w, cx| {
+            move |s, r, w, cx| {
+                if generation != s.t.nav.generation {
+                    return;
+                }
                 s.t.loading = false;
                 match r {
                     Ok((stream, batch)) => s.append(stream, batch, w, cx, false),
@@ -476,8 +506,12 @@ impl Gitik {
             self.t.commits.push(commit);
         }
         if self.t.commits.is_empty() {
+            self.t.target = None;
             if self.t.repo.as_ref().is_some_and(|v| !v.bare) {
                 self.working(w, cx);
+            }
+            if self.t.solo.is_some() || !self.t.hidden.is_empty() {
+                self.message = "No visible commits. Use Show all to restore the graph.".into();
             }
             return;
         }
@@ -498,7 +532,7 @@ impl Gitik {
                     self.t.row = i;
                     self.t.list.scroll_to_item(i, ScrollStrategy::Nearest);
                 } else {
-                    self.select(i, true, w, cx);
+                    self.select_centered(i, true, w, cx);
                 }
                 return;
             }
@@ -510,7 +544,15 @@ impl Gitik {
             self.message = format!("{} is outside this history", short(&id));
         }
         if first && !self.t.working {
-            self.select(0, false, w, cx);
+            let row = if self.t.solo.is_none() {
+                self.t
+                    .head()
+                    .and_then(|id| self.t.graph.positions.get(&id).copied())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            self.select(row, false, w, cx);
         }
     }
     pub fn jump(&mut self, oid: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -525,7 +567,7 @@ impl Gitik {
     }
     pub fn seek(&mut self, oid: String, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.t.graph.positions.get(&oid).copied() {
-            self.select(i, true, w, cx);
+            self.select_centered(i, true, w, cx);
         } else if self.t.more || self.t.loading {
             self.t.working = false;
             self.t.viewing = false;
@@ -546,7 +588,13 @@ impl Gitik {
                 .min(self.t.graph.width().saturating_sub(self.lanes));
         }
     }
-    pub fn select(&mut self, row: usize, center: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_centered(
+        &mut self,
+        row: usize,
+        center: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(c) = self.t.commits.get(row) else {
             return;
         };
@@ -588,6 +636,7 @@ impl Gitik {
         self.t.collision = false;
         self.t.viewing = false;
         self.t.working = true;
+        self.t.selection = None;
         self.t.focus = Focus::Files;
         self.info_visible = true;
         self.t.comparison = None;
@@ -647,6 +696,9 @@ impl Gitik {
         self.t.patch_file = None;
         self.t.file = 0;
         self.t.marks.clear();
+        if !matches!(req, Review::Selection { .. }) {
+            self.t.selection = None;
+        }
         self.t.request = Some(req.clone());
         self.t.review_loading = true;
         let path = self.t.path.clone();

@@ -17,6 +17,9 @@ param(
     [ValidateRange(1000, 60000)][int]$OpenDelay = 4500,
     [ValidateSet('auto','dark','light')][string]$Theme = 'auto',
     [switch]$Extended,
+    [switch]$Workspace,
+    # Writes only in the new, isolated recovery fixture. Does not open the demo.
+    [switch]$Recovery,
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -60,10 +63,10 @@ public static class GitikSmoke {
         if (!PostMessage(hwnd, up ? 0x101u : 0x100u, (IntPtr)code, (IntPtr)info))
             throw new InvalidOperationException("Unable to post a Gitik key event.");
     }
-    public static void FilterInteractiveRebase(IntPtr hwnd, uint pid) {
+    public static void Filter(IntPtr hwnd, uint pid, string text) {
         // WM_CHAR goes to the focused filter inside this window. It does
         // not depend on the installed keyboard layout or the menu order.
-        foreach (char c in "interactive") {
+        foreach (char c in text) {
             Check(hwnd, pid);
             if (!PostMessage(hwnd, 0x102u, (IntPtr)c, (IntPtr)1))
                 throw new InvalidOperationException("Cannot filter Gitik actions.");
@@ -114,6 +117,11 @@ $isolated = (New-Item -ItemType Directory -Path (Join-Path $out 'home')).FullNam
 $helper = Join-Path $PSScriptRoot 'ui_fixture.py'
 python -B $helper before $out --theme $Theme.ToLowerInvariant()
 if ($LASTEXITCODE -ne 0) { throw 'The demo fixture or test profile failed validation' }
+if ($Recovery) {
+    $repo = Join-Path $out 'recovery'
+    python -B $helper recovery $out
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the private recovery fixture' }
+}
 $start = [Diagnostics.ProcessStartInfo]::new($exe)
 $start.UseShellExecute = $false
 $start.RedirectStandardError = $true
@@ -157,7 +165,7 @@ function Write-GitikClientArea([string]$Name) {
     if (-not [GitikSmoke]::GetClientRect($window, [ref]$rect)) { throw 'Cannot measure Gitik window' }
     $image = [Drawing.Bitmap]::new($rect.right, $rect.bottom, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
     try {
-        $deadline = $watch.ElapsedMilliseconds + 25000
+        $deadline = $watch.ElapsedMilliseconds + $(if ($Recovery) { 60000 } else { 25000 })
         do {
             $graphics = [Drawing.Graphics]::FromImage($image)
             try {
@@ -170,7 +178,7 @@ function Write-GitikClientArea([string]$Name) {
             # The modal backdrop dims the tab strip. Wait for it before
             # pressing Escape so a slow Git plan cannot open on the next view.
             $luma = $image.GetPixel(3, 3).GetBrightness()
-            $pending = $Name -eq '05b-stage-preview' -and $luma -gt 0.75 * $events[-1].corner_luma
+            $pending = $Name -in @('05b-stage-preview','undone-preview','redone-preview') -and $luma -gt 0.75 * $events[-1].corner_luma
             if ($Name -eq '01-graph' -and $Theme -eq 'dark') {
                 $pending = !(Test-GitikDemoFrame $image graph)
             } elseif ($Name -in @('04-diff','05a-unstaged') -and $Theme -eq 'dark' -and $Width -ge 1300) {
@@ -214,7 +222,62 @@ try {
     Save-GitikFrame '00-trust'
     Invoke-GitikKey 13 -Ctrl
     Start-Sleep -Milliseconds $OpenDelay
+    if ($Recovery) {
+        Save-GitikFrame '01-initial'
+        Invoke-GitikKey 75 -Ctrl
+        [GitikSmoke]::Filter($window, $app.Id, 'Create branch')
+        Start-Sleep -Milliseconds $Delay
+        Invoke-GitikKey 13
+        [GitikSmoke]::Filter($window, $app.Id, 'test/recovery')
+        Start-Sleep -Milliseconds $Delay
+        Save-GitikFrame '02-input'
+        Invoke-GitikKey 13
+        foreach ($phase in @('created','undone','redone')) {
+            if ($phase -ne 'created') {
+                if ($phase -eq 'undone') { Invoke-GitikKey 90 -Ctrl } else { Invoke-GitikKey 89 -Ctrl }
+                Start-Sleep -Milliseconds $OpenDelay
+                Save-GitikFrame "$phase-preview"
+                Invoke-GitikKey 13 -Ctrl
+            }
+            $expected = if ($phase -eq 'undone') { 'ref: refs/heads/main' } else { 'ref: refs/heads/test/recovery' }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ((Get-Content -LiteralPath "$repo\.git\HEAD" -Raw).Trim() -ne $expected) {
+                if ($timer.Elapsed.TotalSeconds -gt 90) {
+                    Save-GitikFrame "$phase-error"
+                    throw "Recovery step failed at $phase"
+                }
+                Start-Sleep -Milliseconds 250
+            }
+            Start-Sleep -Milliseconds $OpenDelay
+            Save-GitikFrame $phase
+            python -B $helper $phase $out
+            if ($LASTEXITCODE -ne 0) { throw "Recovery verification failed at $phase" }
+        }
+        return
+    }
     Save-GitikFrame '01-graph'
+    if ($Workspace) {
+        Invoke-GitikKey 40 -Shift
+        Invoke-GitikKey 40 -Shift
+        Start-Sleep -Milliseconds $OpenDelay
+        Save-GitikFrame '01a-range'
+        Invoke-GitikKey 27
+        Invoke-GitikKey 72
+        foreach ($command in @('Create branch','Pull mode','Activity logs','Settings')) {
+            Invoke-GitikKey 75 -Ctrl
+            [GitikSmoke]::Filter($window, $app.Id, $command)
+            Start-Sleep -Milliseconds $Delay
+            Invoke-GitikKey 13
+            Save-GitikFrame ('01b-' + $command.Replace(' ', '-'))
+            if ($command -eq 'Settings') {
+                Invoke-GitikKey 9
+                Save-GitikFrame '01c-appearance'
+                Invoke-GitikKey 9
+                Save-GitikFrame '01d-history'
+            }
+            Invoke-GitikKey 27
+        }
+    }
     Invoke-GitikKey 40
     Invoke-GitikKey 40
     Start-Sleep -Milliseconds $OpenDelay
@@ -251,7 +314,7 @@ try {
         # Choose origin/feat/review (two commits behind HEAD) as rebase base.
         1..4 | ForEach-Object { Invoke-GitikKey 40 }
         Invoke-GitikKey 121 -Shift
-        [GitikSmoke]::FilterInteractiveRebase($window, $app.Id)
+        [GitikSmoke]::Filter($window, $app.Id, 'interactive')
         Start-Sleep -Milliseconds $Delay
         Save-GitikFrame '05c-actions'
         Invoke-GitikKey 13

@@ -14,7 +14,9 @@ pub enum Action {
     Parent(usize),
     Bind(&'static str),
     Group(String),
+    Nav(navigation::Command),
     Folder(String),
+    InspectStash(String),
     Stash(usize, bool),
     Plan(Op),
     Indexed(String, String),
@@ -45,6 +47,11 @@ pub enum Menu {
 }
 pub const COMMANDS: &[&str] = &[
     "Open repository",
+    "Undo",
+    "Redo",
+    "Activity logs",
+    "Pull mode",
+    "Fetch all",
     "Repositories",
     "Pin repository",
     "Forget repository",
@@ -73,6 +80,7 @@ pub const COMMANDS: &[&str] = &[
     "Fetch",
     "Pull",
     "Create branch",
+    "Create branch at revision",
     "Switch",
     "Rename branch",
     "Delete branch",
@@ -115,6 +123,11 @@ pub const COMMANDS: &[&str] = &[
     "Stash keeping index",
     "Add worktree",
     "Worktrees",
+    "Refresh worktrees",
+    "Worktree from existing branch",
+    "Lock worktree",
+    "Unlock worktree",
+    "Stop solo",
     "Remove worktree",
     "Create tag",
     "Annotated tag",
@@ -122,6 +135,7 @@ pub const COMMANDS: &[&str] = &[
     "Delete tag",
     "Push tag",
     "Add remote",
+    "Edit remote",
     "Change remote URL",
     "Rename remote",
     "Remove remote",
@@ -194,6 +208,8 @@ impl Gitik {
     }
     pub fn dialog(&mut self, m: Menu, w: &mut Window, cx: &mut Context<Self>) {
         self.ui_seq += 1;
+        self.pull_picker = None;
+        self.edit_branch = None;
         self.menu = Some(m);
         self.pick = 0;
         self.palette_scroll = Default::default();
@@ -419,7 +435,7 @@ impl Gitik {
                 );
                 return Ok(());
             }
-            "Create branch" => Op::CreateBranch {
+            "Create branch" | "Create branch at revision" => Op::CreateBranch {
                 name: a0,
                 start: a1,
                 switch: true,
@@ -455,7 +471,7 @@ impl Gitik {
             },
             "Fetch" => Op::Fetch(a0),
             "Prune" => Op::Prune(a0),
-            "Pull" => Op::Pull(a0),
+            "Pull" => self.prefs.pull.operation(a0),
             "Push" => Op::Push {
                 remote: a0,
                 branch: a1,
@@ -470,7 +486,18 @@ impl Gitik {
                 branch: a1,
                 expected: a2,
             },
-            "Add remote" => Op::AddRemote { name: a0, url: a1 },
+            "Add remote" | "Edit remote" => {
+                anyhow::ensure!(
+                    k == "Add remote" || self.t.nav.editing.as_ref() == Some(&a0),
+                    "Use Rename remote to change the remote name."
+                );
+                Op::ConfigureRemote {
+                    name: a0,
+                    fetch: a1,
+                    push: (!a2.is_empty()).then_some(a2),
+                    create: k == "Add remote",
+                }
+            }
             "Remove remote" => Op::RemoveRemote(a0),
             "Rename remote" => Op::RenameRemote { old: a0, new: a1 },
             "Change remote URL" => Op::SetRemoteUrl {
@@ -578,6 +605,15 @@ impl Gitik {
         }
     }
     fn prepare(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        self.plan_action(op, false, w, cx);
+    }
+    pub(super) fn plan_action(
+        &mut self,
+        op: Op,
+        inline: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy || self.writing {
             return;
         }
@@ -603,6 +639,16 @@ impl Gitik {
             self.message = "Open a repository first".into();
             return;
         }
+        let selected_stash = match &op {
+            Op::ApplyStash { index, .. } | Op::DropStash(index) => {
+                let Some(stash) = self.t.stashes.get(*index) else {
+                    self.message = "Stash list changed. Refresh and select the stash again.".into();
+                    return;
+                };
+                Some((*index, stash.oid.clone()))
+            }
+            _ => None,
+        };
         self.busy = true;
         self.message = "Checking operation…".into();
         let pending = op.clone();
@@ -610,7 +656,19 @@ impl Gitik {
         self.worker(
             w,
             cx,
-            move || ops::plan(&path, op),
+            move || {
+                let plan = ops::plan(&path, op)?;
+                // Execution also rechecks the plan. The selection may predate the preview.
+                if let Some((index, oid)) = selected_stash {
+                    anyhow::ensure!(
+                        read::stashes(&path)?
+                            .get(index)
+                            .is_some_and(|s| s.oid == oid),
+                        "Stash list changed. Refresh and select the stash again."
+                    );
+                }
+                Ok(plan)
+            },
             move |s, r, w, cx| {
                 s.busy = false;
                 if req != s.ui_seq {
@@ -623,6 +681,11 @@ impl Gitik {
                         s.pending = Some(pending);
                         let typed = plan.confirm_name.is_some();
                         s.plan = Some(plan);
+                        if inline && !typed && matches!(s.pending, Some(Op::CreateBranch { .. })) {
+                            s.edit_branch = None;
+                            s.execute(String::new(), w, cx);
+                            return;
+                        }
                         s.dialog(Menu::Confirm, w, cx);
                         if typed {
                             s.inputs(
@@ -718,6 +781,30 @@ impl Gitik {
                         if matches!(op, Some(Op::Init { .. })) {
                             s.open(s.destination.clone(), w, cx);
                             return;
+                        }
+                        if matches!(
+                            op,
+                            Some(
+                                Op::Undo
+                                    | Op::Redo
+                                    | Op::Switch(_)
+                                    | Op::CreateBranch { switch: true, .. }
+                                    | Op::Commit { .. }
+                                    | Op::Reset { .. }
+                                    | Op::Pull(_)
+                                    | Op::PullRebase(_)
+                                    | Op::PullMerge(_)
+                                    | Op::Merge(_)
+                                    | Op::Rebase(_)
+                                    | Op::InteractiveRebase { .. }
+                                    | Op::DropStash(_)
+                                    | Op::ApplyStash { pop: true, .. }
+                            )
+                        ) {
+                            s.t.nav.retarget = true;
+                            s.t.target = None;
+                            s.t.resume = None;
+                            s.t.viewing = false;
                         }
                         s.t.picked.clear();
                         if s.t.working {
@@ -872,6 +959,15 @@ impl Gitik {
     }
     pub fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
         match a {
+            Action::InspectStash(oid) => {
+                if !self.t.nav_visible(&format!("Stashes/{oid}")) {
+                    self.message =
+                        "This stash is hidden. Use the eye or Show all to inspect it.".into();
+                    return;
+                }
+                self.info_visible = true;
+                self.jump(oid, w, cx);
+            }
             Action::Review(req) => self.review(req, w, cx),
             Action::Bind(label) => {
                 self.binding_error.clear();
@@ -897,23 +993,24 @@ impl Gitik {
                 self.message = "Copied".into();
             }
             Action::Group(name) => {
-                if !self.t.collapsed.remove(&name) {
-                    self.t.collapsed.insert(name);
+                let opening_trees = name == "Worktrees" && self.t.collapsed.contains("Worktrees");
+                self.toggle_group(name);
+                if opening_trees {
+                    self.scan_trees(None, w, cx)
                 }
-                self.t.rebuild_nav();
             }
+            Action::Nav(command) => self.navigate(command, w, cx),
             Action::Folder(key) => self.t.folder(key, self.tree),
             Action::Go(oid) => self.jump(oid, w, cx),
             Action::Ref(i) => {
+                self.t.reveal_reference(i);
                 if let Some(r) = self.t.refs.get(i) {
-                    self.jump(r.oid.clone(), w, cx);
-                    self.t.selected_ref = Some(i);
                     if let Some(pos) = self
                         .t
                         .explorer
                         .rows
                         .iter()
-                        .position(|r| matches!(r,explorer::Entry::Ref(j) if *j==i))
+                        .position(|r| matches!(r.kind,explorer::Kind::Ref(j) if j==i))
                     {
                         self.t.explorer.row = pos;
                         self.t
@@ -921,6 +1018,18 @@ impl Gitik {
                             .scroll
                             .scroll_to_item(pos, ScrollStrategy::Nearest);
                     }
+                    if r.object_type != "commit" {
+                        self.message = format!("{} points to a {} object.", r.name, r.object_type);
+                        return;
+                    }
+                    if !self.t.visible_ref(r) {
+                        self.nav_visible = true;
+                        self.t.focus = Focus::Refs;
+                        self.message = format!("{} is hidden. Press Space to show it.", r.name);
+                        return;
+                    }
+                    self.jump(r.oid.clone(), w, cx);
+                    self.t.selected_ref = Some(i);
                 }
             }
             Action::File(i) => self.open_file(i, w, cx),
@@ -1108,6 +1217,7 @@ impl Gitik {
             ),
             "Refresh" => self.refresh(w, cx),
             "Commands" => self.menu_commands("Commands", COMMANDS, w, cx),
+            "Actions" if self.t.focus == Focus::Refs => self.nav_menu(self.t.explorer.row, w, cx),
             "Actions" => self.menu_commands(
                 "Commit & branch actions",
                 &[
@@ -1159,31 +1269,29 @@ impl Gitik {
                 w,
                 cx,
             ),
-            "Settings" => self.menu_commands(
-                k,
-                &[
-                    "Dark",
-                    "Light",
-                    "Compact",
-                    "Standard",
-                    "Comfortable",
-                    "Larger text",
-                    "Smaller text",
-                    "Toggle sidebar",
-                    "Toggle inspector",
-                    "Wider sidebar",
-                    "Narrower sidebar",
-                    "Wider inspector",
-                    "Narrower inspector",
-                    "Reset layout",
-                    "Toggle split",
-                    "Toggle tree",
-                    "Assign shortcut",
-                    "Shortcuts",
-                ],
-                w,
-                cx,
-            ),
+            "Settings" => self.open_preferences(w, cx),
+            "Activity logs" => self.open_activity(w, cx),
+            "Undo" => self.prepare(Op::Undo, w, cx),
+            "Redo" => self.prepare(Op::Redo, w, cx),
+            "Fetch all" => self.prepare(Op::FetchAll, w, cx),
+            "Pull mode" => {
+                self.pull_picker = self
+                    .pull_picker
+                    .is_none()
+                    .then_some(self.prefs.pull.index());
+                self.focus.focus(w, cx);
+            }
+            "Pull" => {
+                let source = self
+                    .t
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.upstream.as_ref())
+                    .and_then(|u| u.split_once('/'))
+                    .map(|(r, _)| r.to_owned())
+                    .unwrap_or(remote);
+                self.prepare(self.prefs.pull.operation(source), w, cx);
+            }
             "Dark" | "Light" => {
                 self.dark = k == "Dark";
                 self.save("theme", k.to_lowercase());
@@ -1344,20 +1452,7 @@ impl Gitik {
                 );
                 self.refresh(w, cx);
             }
-            "Solo" | "Hide branch" | "Show all" => {
-                if k == "Show all" {
-                    self.t.solo = None;
-                    self.t.hidden.clear();
-                } else if k == "Solo" {
-                    self.t.solo = Some(oid);
-                } else if let Some(r) = self.t.selected() {
-                    self.t.hidden.insert(r.full_name.clone());
-                } else {
-                    self.message = "Choose a branch label first".into();
-                    return;
-                }
-                self.refresh(w, cx);
-            }
+            "Solo" | "Hide branch" | "Show all" | "Stop solo" => self.visibility_command(k, w, cx),
             "Center" => self.center(),
             "Pan left" => self.t.offset = self.t.offset.saturating_sub(1),
             "Pan right" => {
@@ -1370,10 +1465,18 @@ impl Gitik {
                     .refs
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| k == "Find branch" || r.oid == oid)
+                    .filter(|(_, r)| {
+                        r.symbolic.is_none()
+                            && (k == "Find branch" || r.oid == oid && self.t.visible_ref(r))
+                    })
                     .map(|(i, r)| {
+                        let state = if self.t.visible_ref(r) {
+                            ""
+                        } else {
+                            " · hidden"
+                        };
                         (
-                            format!("{}    {}    {:?}", r.name, short(&r.oid), r.kind),
+                            format!("{}    {}    {:?}{state}", r.name, short(&r.oid), r.kind),
                             Action::Ref(i),
                         )
                     })
@@ -1543,7 +1646,8 @@ impl Gitik {
                 w,
                 cx,
             ),
-            "Create branch" => prompt(
+            "Create branch" => self.start_branch(w, cx),
+            "Create branch at revision" => prompt(
                 self,
                 vec![
                     ("New branch (switch after creation)", blank),
@@ -1573,26 +1677,16 @@ impl Gitik {
                 self,
                 vec![
                     ("New folder", blank.clone()),
-                    ("New branch", blank),
-                    ("Start at", target),
+                    ("Branch (empty for detached HEAD)", blank),
+                    ("Start at (empty for existing branch)", target),
                 ],
             ),
-            "Remove worktree" => prompt(self, vec![("Worktree folder", blank)]),
-            "Worktrees" => self.list(
-                k,
-                self.t
-                    .worktrees
-                    .iter()
-                    .map(|r| {
-                        (
-                            r.path.display().to_string(),
-                            Action::Worktree(r.path.clone()),
-                        )
-                    })
-                    .collect(),
-                w,
-                cx,
-            ),
+            "Remove worktree" | "Lock worktree" | "Unlock worktree" => {
+                self.worktree_picker(k, w, cx)
+            }
+            "Worktrees" => self.tree_overview(w, cx),
+            "Refresh worktrees" => self.scan_trees(None, w, cx),
+            "Worktree from existing branch" => self.existing_worktree(w, cx),
             "Stash" | "Stash including untracked" | "Stash keeping index" => {
                 prompt(self, vec![("Message", format!("WIP on {branch}"))])
             }
@@ -1624,7 +1718,7 @@ impl Gitik {
                 w,
                 cx,
             ),
-            "Fetch" | "Pull" | "Prune" | "Remove remote" | "Unshallow" | "Download LFS files" => {
+            "Fetch" | "Prune" | "Remove remote" | "Unshallow" | "Download LFS files" => {
                 prompt(self, vec![("Remote", remote)])
             }
             "Deepen" => prompt(
@@ -1642,20 +1736,23 @@ impl Gitik {
                         .unwrap_or_default(),
                 )],
             ),
-            "Add remote" | "Change remote URL" => prompt(
-                self,
-                vec![
-                    (
-                        "Name",
-                        if k == "Add remote" {
-                            blank.clone()
-                        } else {
-                            remote
-                        },
-                    ),
-                    ("URL", blank),
-                ],
+            "Add remote" => self.prompt_remote(None, w, cx),
+            "Edit remote" => self.list(
+                "Edit remote",
+                self.t
+                    .remotes
+                    .iter()
+                    .map(|name| {
+                        (
+                            name.clone(),
+                            Action::Nav(navigation::Command::EditRemote(name.clone())),
+                        )
+                    })
+                    .collect(),
+                w,
+                cx,
             ),
+            "Change remote URL" => prompt(self, vec![("Name", remote), ("URL", blank)]),
             "Rename remote" => prompt(self, vec![("Remote", remote), ("New name", blank)]),
             "Repository identity" => prompt(self, vec![("Name", blank.clone()), ("Email", blank)]),
             "Push" | "Push with lease" | "Delete remote branch" => {

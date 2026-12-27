@@ -1,0 +1,1077 @@
+use super::*;
+use explorer::Kind;
+
+#[derive(Default)]
+pub struct Nav {
+    pub loaded: u8,
+    pub retarget: bool,
+    pub generation: u64,
+    pub status: HashMap<PathBuf, String>,
+    shown: HashSet<String>,
+    pub editing: Option<String>,
+    scan: u64,
+}
+#[derive(Clone)]
+pub enum Command {
+    Toggle(String),
+    Solo(String),
+    Pin(String),
+    Menu(usize),
+    EditRemote(String),
+    CreateTree,
+    Check(PathBuf),
+}
+pub fn tree_key(path: &Path) -> String {
+    format!("Worktrees/{}", hex(path.as_os_str().as_encoded_bytes()))
+}
+pub fn ref_key(r: &Reference) -> String {
+    let section = match r.kind {
+        RefKind::Local => "Local",
+        RefKind::Remote => "Remote",
+        RefKind::Tag => "Tags",
+    };
+    format!("{section}/{}", r.name)
+}
+fn inside(key: &str, group: &str) -> bool {
+    key == group || key.strip_prefix(group).is_some_and(|p| p.starts_with('/'))
+}
+fn same_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        if left == right {
+            return true;
+        }
+        let normalize = |p: &Path| {
+            p.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .replace('/', "\\")
+                .to_lowercase()
+        };
+        normalize(left) == normalize(right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+impl Tab {
+    pub fn nav_visible(&self, key: &str) -> bool {
+        if let Some(solo) = &self.solo {
+            return inside(key, solo);
+        }
+        self.unhidden(key)
+    }
+    fn unhidden(&self, mut key: &str) -> bool {
+        loop {
+            if self.hidden.contains(key) {
+                return false;
+            }
+            if self.nav.shown.contains(key) {
+                return true;
+            }
+            let Some((parent, _)) = key.rsplit_once('/') else {
+                return true;
+            };
+            key = parent;
+        }
+    }
+    fn toggle_visibility(&mut self, key: &str) {
+        let visible = self.nav_visible(key);
+        self.solo = None;
+        self.hidden.retain(|k| !inside(k, key));
+        self.nav.shown.retain(|k| !inside(k, key));
+        if self.unhidden(key) == visible {
+            if visible {
+                self.hidden.insert(key.into());
+            } else {
+                self.nav.shown.insert(key.into());
+            }
+        }
+    }
+    pub fn visible_stashes(&self) -> impl Iterator<Item = &read::Stash> {
+        self.stashes
+            .iter()
+            .filter(|v| self.nav_visible(&format!("Stashes/{}", v.oid)))
+    }
+    pub fn visible_ref(&self, r: &Reference) -> bool {
+        if r.symbolic.is_some() {
+            return false;
+        }
+        if let Some(oid) = self.solo.as_deref().and_then(|s| s.strip_prefix("Commit/")) {
+            return r.oid == oid;
+        }
+        if self.solo.as_deref().is_some_and(|s| inside(s, "Worktrees")) {
+            return r.kind == RefKind::Local
+                && r.worktree
+                    .as_ref()
+                    .is_some_and(|p| self.nav_visible(&tree_key(p)));
+        }
+        self.nav_visible(&ref_key(r))
+    }
+    fn labels_for_graph(&mut self) {
+        self.labels.clear();
+        self.selected_ref = None;
+        for (i, r) in self.refs.iter().enumerate() {
+            if self.visible_ref(r) {
+                self.labels.entry(r.oid.clone()).or_default().push(i);
+            }
+        }
+    }
+    pub fn history_roots(&self) -> Vec<String> {
+        if let Some(oid) = self.solo.as_deref().and_then(|s| s.strip_prefix("Commit/")) {
+            return vec![oid.to_owned()];
+        }
+        let mut roots = Vec::with_capacity(self.refs.len() + 1);
+        if self.solo.is_none() {
+            let current = self.repo.as_ref().and_then(|repo| repo.branch.as_ref());
+            let visible = match current {
+                Some(branch) => self.nav_visible(&format!("Local/{branch}")),
+                None => self
+                    .worktrees
+                    .iter()
+                    .find(|tree| same_path(&tree.path, &self.path))
+                    .is_none_or(|tree| self.nav_visible(&tree_key(&tree.path))),
+            };
+            if visible && let Some(head) = self.head() {
+                roots.push(head)
+            }
+        }
+        roots.extend(
+            self.refs
+                .iter()
+                .filter(|r| r.object_type == "commit" && self.visible_ref(r))
+                .map(|r| r.oid.clone()),
+        );
+        // A checked-out branch already has its own independent reference. It
+        // must not be added again by a worktree when the branch is hidden.
+        for t in &self.worktrees {
+            if (t.branch.is_none() || self.solo.is_some())
+                && !t.prunable
+                && self.nav_visible(&tree_key(&t.path))
+                && let Some(oid) = &t.head
+            {
+                roots.push(oid.clone());
+            }
+        }
+        roots.extend(self.visible_stashes().map(|v| v.oid.clone()));
+        roots
+    }
+    pub fn restore_navigation(&mut self, text: &str) {
+        if !text.starts_with("v1\n") {
+            return;
+        }
+        self.collapsed.clear();
+        self.hidden.clear();
+        self.nav.shown.clear();
+        self.solo = None;
+        for line in text.lines().skip(1) {
+            let Some((kind, key)) = line.split_once(' ') else {
+                continue;
+            };
+            if key.is_empty() {
+                continue;
+            }
+            match kind {
+                "-" => {
+                    self.hidden.insert(key.into());
+                }
+                "+" => {
+                    self.nav.shown.insert(key.into());
+                }
+                ">" => {
+                    self.collapsed.insert(key.into());
+                }
+                "=" => self.solo = Some(key.into()),
+                _ => {}
+            }
+        }
+    }
+    fn navigation_state(&self) -> String {
+        let mut lines = vec![];
+        for (mark, set) in [
+            ("-", &self.hidden),
+            ("+", &self.nav.shown),
+            (">", &self.collapsed),
+        ] {
+            lines.extend(set.iter().map(|key| format!("{mark} {key}")));
+        }
+        if let Some(key) = &self.solo {
+            lines.push(format!("= {key}"))
+        }
+        lines.sort_unstable();
+        format!("v1\n{}", lines.join("\n"))
+    }
+    pub fn solo_caption(&self) -> String {
+        let Some(key) = &self.solo else {
+            return String::new();
+        };
+        if key.starts_with("Worktrees/") {
+            return self
+                .worktrees
+                .iter()
+                .find(|t| tree_key(&t.path) == *key)
+                .map(|t| name(&t.path))
+                .unwrap_or_else(|| "Worktree".into());
+        }
+        if let Some(oid) = key.strip_prefix("Stashes/") {
+            return self
+                .stashes
+                .iter()
+                .find(|s| s.oid == oid)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "Stash".into());
+        }
+        if let Some(oid) = key.strip_prefix("Commit/") {
+            return short(oid).into();
+        }
+        key.split_once('/').map_or(key.as_str(), |v| v.1).into()
+    }
+    pub fn current_tree(&self, tree: &read::Worktree) -> bool {
+        same_path(&self.path, &tree.path)
+    }
+    pub fn tree_state(&self, tree: &read::Worktree) -> String {
+        if tree.prunable {
+            return "Missing".into();
+        }
+        if tree.bare {
+            return "Bare".into();
+        }
+        if self.current_tree(tree) {
+            return self
+                .status
+                .as_ref()
+                .map(summary)
+                .unwrap_or_else(|| "Current".into());
+        }
+        self.nav
+            .status
+            .get(&tree.path)
+            .cloned()
+            .unwrap_or_else(|| "Unchecked".into())
+    }
+    pub fn reveal_reference(&mut self, i: usize) {
+        let Some(r) = self.refs.get(i) else { return };
+        let key = ref_key(r);
+        let n = self.collapsed.len();
+        self.collapsed.retain(|prefix| !inside(&key, prefix));
+        if n != self.collapsed.len() {
+            self.rebuild_nav()
+        }
+    }
+}
+fn summary(status: &read::Status) -> String {
+    let conflicts = status.files.iter().filter(|f| f.conflict).count();
+    if conflicts > 0 {
+        format!("{conflicts} conflicts")
+    } else if !status.files.is_empty() {
+        format!("{} changed", status.files.len())
+    } else if status.filters_disabled {
+        "Filters off".into()
+    } else {
+        "Clean".into()
+    }
+}
+
+impl Gitik {
+    fn persist_navigation(&mut self) {
+        if !self.t.key.is_empty() {
+            self.save(
+                format!("navigation/{}", self.t.key),
+                self.t.navigation_state(),
+            )
+        }
+    }
+    pub fn nav_loaded(&mut self, flag: u8, w: &Window, cx: &mut Context<Self>) {
+        self.t.nav.loaded |= flag;
+        // Entries and graph labels are indices into worker-owned snapshots.
+        // Never leave stale indices renderable while another worker is pending.
+        if flag == 1 {
+            self.t.labels_for_graph();
+        }
+        self.t.rebuild_nav();
+        if self.t.nav.loaded == 7 {
+            self.start_graph(w, cx);
+            if !self.t.collapsed.contains("Worktrees") {
+                self.scan_trees(None, w, cx);
+            }
+        }
+    }
+    pub fn toggle_group(&mut self, key: String) {
+        if !self.t.collapsed.remove(&key) {
+            self.t.collapsed.insert(key.clone());
+        }
+        self.t.focus = Focus::Refs;
+        self.t.rebuild_nav();
+        if let Some(i) = self.t.explorer.rows.iter().position(|r| r.key == key) {
+            self.t.explorer.row = i;
+            self.t
+                .explorer
+                .scroll
+                .scroll_to_item(i, ScrollStrategy::Nearest);
+        }
+        self.persist_navigation();
+    }
+    pub fn nav_arrow(&mut self, open: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let ex = &mut self.t.explorer;
+        let Some(row) = ex.rows.get(ex.row) else {
+            return;
+        };
+        if row.container() && self.t.collapsed.contains(&row.key) == open {
+            let key = row.key.clone();
+            self.action(Action::Group(key), w, cx);
+            return;
+        }
+        if open {
+            if row.container() && ex.rows.get(ex.row + 1).is_some_and(|r| r.depth > row.depth) {
+                ex.row += 1;
+            }
+        } else if let Some(parent) = (0..ex.row).rev().find(|&i| ex.rows[i].depth < row.depth) {
+            ex.row = parent;
+        }
+        ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
+    }
+    fn refresh_filters(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.persist_navigation();
+        self.t.nav.retarget = true;
+        self.t.target = None;
+        self.t.labels_for_graph();
+        self.t.rebuild_nav();
+        // Ref visibility never changes status or repository identity. Leave
+        // the watcher, drafts and linked status queue running during a walk.
+        if self.t.nav.loaded == 7 {
+            self.start_graph(w, cx);
+        }
+    }
+    pub fn visibility_command(&mut self, k: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.writing {
+            self.message = "Wait for the current operation to finish before filtering.".into();
+            return;
+        }
+        let key = if self.t.focus == Focus::Refs {
+            self.t
+                .explorer
+                .rows
+                .get(self.t.explorer.row)
+                .filter(|r| !inside(&r.key, "Submodules"))
+                .map(|r| r.key.clone())
+        } else {
+            self.t.selected().map(ref_key)
+        };
+        match k {
+            "Stop solo" => self.t.solo = None,
+            "Show all" => {
+                self.t.solo = None;
+                self.t.hidden.clear();
+                self.t.nav.shown.clear();
+            }
+            "Solo" => {
+                let Some(key) = key.or_else(|| {
+                    (!self.t.oid().is_empty()).then(|| format!("Commit/{}", self.t.oid()))
+                }) else {
+                    return;
+                };
+                return self.navigate(Command::Solo(key), w, cx);
+            }
+            _ => {
+                if let Some(key) = key {
+                    return self.navigate(Command::Toggle(key), w, cx);
+                } else {
+                    self.message = "Choose a branch, tag, stash or worktree first.".into();
+                    return;
+                }
+            }
+        }
+        self.refresh_filters(w, cx);
+    }
+    pub fn navigate(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Command::Pin(oid) => {
+                self.t.pin = Some(oid);
+            }
+            Command::Menu(i) => self.nav_menu(i, w, cx),
+            Command::EditRemote(remote) => self.prompt_remote(Some(remote), w, cx),
+            Command::CreateTree => self.list(
+                "Add worktree",
+                vec![
+                    (
+                        "Check out an existing local branch…".into(),
+                        Action::Run("Worktree from existing branch"),
+                    ),
+                    (
+                        "Create a branch or detach at a commit…".into(),
+                        Action::Run("Add worktree"),
+                    ),
+                ],
+                w,
+                cx,
+            ),
+            Command::Check(path) => self.scan_trees(Some(path), w, cx),
+            Command::Toggle(key) | Command::Solo(key) if self.busy || self.writing => {
+                self.message =
+                    format!("Wait for the current operation to finish before filtering {key}.");
+            }
+            Command::Toggle(key) => {
+                self.t.toggle_visibility(&key);
+                self.refresh_filters(w, cx);
+            }
+            Command::Solo(key) => {
+                self.t.solo = (self.t.solo.as_deref() != Some(&key)).then_some(key);
+                self.refresh_filters(w, cx);
+            }
+        }
+    }
+    // Run one status process at a time. Switching repository or refreshing
+    // invalidates queued work before the next folder is touched.
+    pub fn scan_trees(&mut self, one: Option<PathBuf>, w: &Window, cx: &mut Context<Self>) {
+        let mut queue = self
+            .t
+            .worktrees
+            .iter()
+            .filter(|tree| {
+                !tree.prunable
+                    && !tree.bare
+                    && !self.t.current_tree(tree)
+                    && one.as_ref().is_none_or(|p| p == &tree.path)
+            })
+            .map(|tree| tree.path.clone())
+            .collect::<Vec<_>>();
+        if one.is_some() && queue.is_empty() {
+            self.read_status(w, cx);
+            return;
+        }
+        if one.is_none() {
+            self.t.nav.scan += 1;
+        }
+        let scan = self.t.nav.scan;
+        queue.reverse();
+        self.scan_next(scan, queue, w, cx);
+    }
+    fn scan_next(
+        &mut self,
+        scan: u64,
+        mut queue: Vec<PathBuf>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = queue.pop() else { return };
+        let Some(repo) = &self.t.repo else { return };
+        let common = repo.common_dir.clone();
+        self.t.nav.status.insert(path.clone(), "Checking…".into());
+        let p = path.clone();
+        self.worker(
+            w,
+            cx,
+            move || {
+                let loc = read::locate(&p)?;
+                anyhow::ensure!(
+                    loc.common_dir == common,
+                    "The folder is no longer part of this repository."
+                );
+                let key = profile::identity(&loc)?;
+                Ok((loc, key))
+            },
+            move |s, r, w, cx| {
+                if s.t.nav.scan != scan {
+                    return;
+                }
+                let (loc, key) = match r {
+                    Ok((loc, key)) if s.db.trusted(&loc.root, &key) => (loc, key),
+                    other => {
+                        let label = if other.is_ok() {
+                            "Open to trust"
+                        } else {
+                            "Unavailable"
+                        };
+                        s.t.nav.status.insert(path, label.into());
+                        s.scan_next(scan, queue, w, cx);
+                        return;
+                    }
+                };
+                s.worker(
+                    w,
+                    cx,
+                    move || {
+                        anyhow::ensure!(
+                            profile::identity(&loc)? == key,
+                            "Worktree identity changed"
+                        );
+                        read::discover_trusted(&loc)?;
+                        read::status(&loc.root)
+                    },
+                    move |s, r, w, cx| {
+                        if s.t.nav.scan != scan {
+                            return;
+                        }
+                        let text = match r {
+                            Ok(status)
+                                if s.t.worktrees.iter().any(|t| {
+                                    t.path == path
+                                        && t.head == status.head
+                                        && t.branch == status.branch
+                                }) =>
+                            {
+                                summary(&status)
+                            }
+                            Ok(_) => "Changed · F5".into(),
+                            Err(_) => "Unavailable".into(),
+                        };
+                        s.t.nav.status.insert(path, text);
+                        s.scan_next(scan, queue, w, cx);
+                    },
+                )
+            },
+        )
+    }
+    pub fn tree_overview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let mut options = self
+            .t
+            .worktrees
+            .iter()
+            .map(|tree| {
+                let branch = tree.branch.as_deref().unwrap_or(if tree.bare {
+                    "Bare"
+                } else {
+                    "Detached HEAD"
+                });
+                let head = tree.head.as_deref().map(short).unwrap_or("—");
+                let state = self.t.tree_state(tree);
+                let lock = if tree.locked { " · locked" } else { "" };
+                let current = if self.t.current_tree(tree) {
+                    "Current · "
+                } else {
+                    ""
+                };
+                let action = if tree.prunable {
+                    Action::Copy(tree.path.display().to_string())
+                } else {
+                    Action::Worktree(tree.path.clone())
+                };
+                (
+                    format!(
+                        "{current}{branch}   {head}   {state}{lock}   {}",
+                        tree.path.display()
+                    ),
+                    action,
+                )
+            })
+            .collect::<Vec<_>>();
+        options.push((
+            "Add worktree from commit…".into(),
+            Action::Run("Add worktree"),
+        ));
+        options.push((
+            "Use existing branch…".into(),
+            Action::Run("Worktree from existing branch"),
+        ));
+        self.list("Worktrees", options, w, cx);
+    }
+    pub fn existing_worktree(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let branch = self.t.branch();
+        let options = self
+            .t
+            .refs
+            .iter()
+            .filter(|r| {
+                r.kind == RefKind::Local
+                    && r.name != branch
+                    && r.worktree.is_none()
+                    && r.symbolic.is_none()
+            })
+            .map(|r| {
+                (
+                    format!("{}   {}", r.name, short(&r.oid)),
+                    existing_prompt(r.name.clone()),
+                )
+            })
+            .collect::<Vec<_>>();
+        if options.is_empty() {
+            self.message =
+                "All local branches are checked out. Create a new branch or a detached worktree."
+                    .into();
+            return;
+        }
+        self.list("Choose an available local branch", options, w, cx)
+    }
+    pub fn prompt_remote(&mut self, name: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = name else {
+            self.t.nav.editing = None;
+            self.action(remote_prompt(String::new(), String::new(), None), w, cx);
+            return;
+        };
+        let path = self.t.path.clone();
+        let candidate = remote.clone();
+        self.ui_seq += 1;
+        let serial = self.ui_seq;
+        self.worker(
+            w,
+            cx,
+            move || ops::remote_settings(&path, &candidate),
+            move |s, r, w, cx| {
+                if s.ui_seq != serial {
+                    return;
+                }
+                match r {
+                    Ok((fetch, push)) => {
+                        s.t.nav.editing = Some(remote.clone());
+                        s.action(remote_prompt(remote, fetch, push), w, cx)
+                    }
+                    Err(e) => s.message = e.to_string(),
+                }
+            },
+        )
+    }
+    pub fn worktree_picker(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        let options = self
+            .t
+            .worktrees
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                self.tree_operation(i, k).map(|op| {
+                    (
+                        format!(
+                            "{}   {}",
+                            t.branch.as_deref().unwrap_or("Detached HEAD"),
+                            t.path.display()
+                        ),
+                        Action::Plan(op),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        if options.is_empty() {
+            self.message = "No eligible linked worktrees for this action.".into()
+        } else {
+            self.list(k, options, w, cx)
+        }
+    }
+    fn tree_operation(&self, i: usize, k: &str) -> Option<Op> {
+        let t = self.t.worktrees.get(i)?;
+        if i == 0 || t.bare || t.prunable {
+            return None;
+        }
+        let path = t.path.clone();
+        match k {
+            "Lock worktree" if !t.locked => Some(Op::SetWorktreeLock { path, locked: true }),
+            "Unlock worktree" if t.locked => Some(Op::SetWorktreeLock {
+                path,
+                locked: false,
+            }),
+            "Remove worktree" if !t.locked && !self.t.current_tree(t) => {
+                Some(Op::RemoveWorktree(path))
+            }
+            _ => None,
+        }
+    }
+}
+fn existing_prompt(branch: String) -> Action {
+    Action::Prompt(
+        "Add worktree",
+        vec![("New folder", String::new()), ("Existing branch", branch)],
+    )
+}
+fn remote_prompt(name: String, fetch: String, push: Option<String>) -> Action {
+    Action::Prompt(
+        if name.is_empty() {
+            "Add remote"
+        } else {
+            "Edit remote"
+        },
+        vec![
+            ("Remote name", name),
+            ("Fetch URL", fetch),
+            ("Push URL (empty uses fetch URL)", push.unwrap_or_default()),
+        ],
+    )
+}
+impl Gitik {
+    pub fn nav_menu(&mut self, pos: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.t.explorer.rows.get(pos).cloned() else {
+            return;
+        };
+        self.t.focus = Focus::Refs;
+        self.t.explorer.row = pos;
+        self.t.selected_ref = match row.kind {
+            Kind::Ref(i) => Some(i),
+            _ => None,
+        };
+        let mut options: Vec<(String, Action)> = vec![];
+        let mut add = |title: &str, a: Action| options.push((title.to_owned(), a));
+        let mut title = "Navigation";
+        let label = &row.label;
+        let head = self.t.head().unwrap_or_else(|| "HEAD".into());
+        match row.kind {
+            Kind::Group(_) | Kind::Folder => {
+                if let Some(action) = self.t.nav_action(pos) {
+                    let verb = if self.t.collapsed.contains(&row.key) {
+                        "Expand"
+                    } else {
+                        "Collapse"
+                    };
+                    add(&format!("{verb} {label}"), action);
+                }
+                match row.key.as_str() {
+                    "Remote" => add("Add remote…", Action::Run("Add remote")),
+                    "Worktrees" => {
+                        add("Open worktree…", Action::Run("Worktrees"));
+                        add("Add worktree from commit…", Action::Run("Add worktree"));
+                        add(
+                            "Use existing branch…",
+                            Action::Run("Worktree from existing branch"),
+                        );
+                        add("Refresh linked statuses", Action::Run("Refresh worktrees"));
+                    }
+                    "Tags" => add("Create tag…", Action::Run("Create tag")),
+                    "Stashes" => add("Stash changes…", Action::Run("Stash")),
+                    "Submodules" => add("Update submodule…", Action::Run("Update submodule")),
+                    "Local" => add("Create branch…", Action::Run("Create branch")),
+                    k if k.starts_with("Local/") => add(
+                        "Create branch in folder…",
+                        Action::Prompt(
+                            "Create branch",
+                            vec![("Branch name", format!("{}/", &k[6..])), ("Start at", head)],
+                        ),
+                    ),
+                    _ => {}
+                }
+            }
+            Kind::Remote => {
+                title = "Remote actions";
+                let remote = row.key.trim_start_matches("Remote/");
+                add(
+                    &format!("Edit {remote}…"),
+                    Action::Nav(Command::EditRemote(remote.into())),
+                );
+                add(
+                    &format!("Fetch {remote}"),
+                    Action::Plan(Op::Fetch(remote.into())),
+                );
+                add(
+                    "Prune stale remote branches",
+                    Action::Plan(Op::Prune(remote.into())),
+                );
+                add(
+                    "Rename remote…",
+                    Action::Prompt(
+                        "Rename remote",
+                        vec![("Remote", remote.into()), ("New name", String::new())],
+                    ),
+                );
+                add(
+                    "Remove remote",
+                    Action::Plan(Op::RemoveRemote(remote.into())),
+                );
+                add("Add remote…", Action::Run("Add remote"));
+            }
+            Kind::Worktree(i) => {
+                title = "Worktree actions";
+                let tree = &self.t.worktrees[i];
+                if !tree.prunable {
+                    add(
+                        &format!("Open   {}", tree.path.display()),
+                        Action::Worktree(tree.path.clone()),
+                    );
+                    if let Some(oid) = &tree.head {
+                        add(
+                            &format!("Locate HEAD   {}", short(oid)),
+                            Action::Go(oid.clone()),
+                        );
+                    }
+                    if !tree.bare {
+                        add(
+                            "Check working tree status",
+                            Action::Nav(Command::Check(tree.path.clone())),
+                        )
+                    }
+                }
+                add(
+                    "Copy worktree path",
+                    Action::Copy(tree.path.to_string_lossy().into_owned()),
+                );
+                add("Add worktree from commit…", Action::Run("Add worktree"));
+                add(
+                    "Use existing branch…",
+                    Action::Run("Worktree from existing branch"),
+                );
+                for k in ["Lock worktree", "Unlock worktree", "Remove worktree"] {
+                    if let Some(op) = self.tree_operation(i, k) {
+                        add(k, Action::Plan(op))
+                    }
+                }
+            }
+            Kind::Stash(i) => {
+                title = "Stash actions";
+                let stash = &self.t.stashes[i];
+                add(
+                    &format!("Inspect {}", stash.name),
+                    Action::InspectStash(stash.oid.clone()),
+                );
+                add("Apply stash", Action::Stash(i, false));
+                add(
+                    "Apply with staged changes",
+                    Action::Plan(Op::ApplyStash {
+                        index: i,
+                        restore_index: true,
+                        pop: false,
+                    }),
+                );
+                add("Pop stash", Action::Stash(i, true));
+                add("Drop stash", Action::Plan(Op::DropStash(i)));
+                add("Copy stash ID", Action::Copy(stash.oid.clone()));
+            }
+            Kind::Module(i) => {
+                title = "Submodule actions";
+                if let Some(action) = self.t.nav_action(pos) {
+                    add("Open submodule", action);
+                }
+                add(
+                    "Update submodule",
+                    Action::Plan(Op::UpdateSubmodule(self.t.modules[i].path.clone().into())),
+                );
+            }
+            Kind::Ref(i) => {
+                title = "Reference actions";
+                let r = &self.t.refs[i];
+                if r.object_type == "commit" {
+                    add(&format!("Locate {}", r.name), Action::Ref(i));
+                    if r.kind == RefKind::Local && self.t.branch() != r.name {
+                        if let Some(path) = &r.worktree {
+                            add("Open linked worktree", Action::Worktree(path.clone()));
+                        } else {
+                            add("Switch to branch", Action::Plan(Op::Switch(r.name.clone())))
+                        }
+                    }
+                    if r.kind == RefKind::Remote
+                        && let Some((remote, branch)) = r.name.split_once('/')
+                    {
+                        add(
+                            "Edit remote…",
+                            Action::Nav(Command::EditRemote(remote.into())),
+                        );
+                        add(
+                            "Create local branch…",
+                            Action::Prompt(
+                                "Create branch",
+                                vec![
+                                    ("Branch name", branch.into()),
+                                    ("Start at", r.full_name.clone()),
+                                ],
+                            ),
+                        );
+                    }
+                    add(
+                        "Compare with HEAD",
+                        Action::Review(Review::Branch {
+                            base: head.clone(),
+                            tip: r.full_name.clone(),
+                            merge_base: None,
+                        }),
+                    );
+                    add(
+                        "Compare trees with HEAD",
+                        Action::Review(Review::Trees {
+                            from: head,
+                            to: r.full_name.clone(),
+                        }),
+                    );
+                    add(
+                        "Pin as comparison base",
+                        Action::Nav(Command::Pin(r.oid.clone())),
+                    );
+                    add(
+                        "Add worktree here…",
+                        Action::Prompt(
+                            "Add worktree",
+                            vec![
+                                ("New folder", String::new()),
+                                ("Branch (empty for detached HEAD)", String::new()),
+                                ("Start at", r.full_name.clone()),
+                            ],
+                        ),
+                    );
+                    if r.kind == RefKind::Local && r.worktree.is_none() {
+                        add(
+                            "Check out branch in new worktree…",
+                            Action::Prompt(
+                                "Add worktree",
+                                vec![
+                                    ("New folder", String::new()),
+                                    ("Existing branch", r.name.clone()),
+                                ],
+                            ),
+                        );
+                    }
+                    for k in ["Create branch", "Merge", "Rebase", "Interactive rebase"] {
+                        add(k, Action::Run(k))
+                    }
+                }
+                match r.kind {
+                    RefKind::Local => {
+                        for k in [
+                            "Rename branch",
+                            "Set upstream",
+                            "Remove upstream",
+                            "Delete branch",
+                        ] {
+                            add(k, Action::Run(k))
+                        }
+                    }
+                    RefKind::Tag => {
+                        add("Push tag…", Action::Run("Push tag"));
+                        add("Delete tag", Action::Run("Delete tag"));
+                    }
+                    RefKind::Remote => {
+                        if let Some((remote, branch)) = r.name.split_once('/') {
+                            add(
+                                "Delete remote branch",
+                                Action::Plan(Op::DeleteRemoteBranch {
+                                    remote: remote.into(),
+                                    branch: branch.into(),
+                                    expected: r.oid.clone(),
+                                }),
+                            );
+                        }
+                    }
+                }
+                add("Copy name", Action::Copy(r.name.clone()));
+                add("Copy object ID", Action::Copy(r.oid.clone()));
+            }
+        }
+        if !inside(&row.key, "Submodules") {
+            let visible = self.t.nav_visible(&row.key);
+            add(
+                if visible {
+                    "Hide in graph"
+                } else {
+                    "Show in graph"
+                },
+                Action::Nav(Command::Toggle(row.key.clone())),
+            );
+            add(
+                if self.t.solo.as_ref() == Some(&row.key) {
+                    "Stop solo"
+                } else {
+                    "Solo in graph"
+                },
+                Action::Nav(Command::Solo(row.key)),
+            );
+            if !self.t.hidden.is_empty() || self.t.solo.is_some() {
+                add("Show all", Action::Run("Show all"))
+            }
+        }
+        self.list(title, options, w, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RefKind, Reference, Tab, read, tree_key};
+    fn reference(name: &str, kind: RefKind, oid: &str) -> Reference {
+        Reference {
+            name: name.into(),
+            kind,
+            full_name: name.into(),
+            raw_name: name.as_bytes().into(),
+            oid: oid.into(),
+            object_oid: oid.into(),
+            object_type: "commit".into(),
+            upstream: None,
+            worktree: None,
+            symbolic: None,
+        }
+    }
+    fn fixture() -> Tab {
+        let mut t = Tab {
+            refs: vec![
+                reference("feature/a", RefKind::Local, "aa"),
+                reference("feature.b", RefKind::Local, "bb"),
+                reference("feature/b", RefKind::Local, "cc"),
+                reference("origin/feature/a", RefKind::Remote, "dd"),
+                reference("release/v1", RefKind::Tag, "ee"),
+            ],
+            remotes: vec!["origin".into(), "upstream".into()],
+            stashes: vec![read::Stash {
+                name: "stash@{0}".into(),
+                oid: "ff".into(),
+                subject: "WIP".into(),
+            }],
+            worktrees: vec![read::Worktree {
+                path: "agent/a".into(),
+                head: Some("ab".into()),
+                branch: None,
+                bare: false,
+                locked: false,
+                prunable: false,
+            }],
+            ..Tab::default()
+        };
+        t.rebuild_nav();
+        t
+    }
+    fn index(t: &Tab, key: &str) -> usize {
+        t.explorer.rows.iter().position(|r| r.key == key).unwrap()
+    }
+    #[test]
+    fn folders_keep_counters_and_selection_as_references_move() {
+        let mut t = fixture();
+        let rows = &t.explorer.rows;
+        assert_eq!(rows[index(&t, "Local/feature")].count, 2);
+        assert_eq!(rows[index(&t, "Remote/origin/feature/a")].depth, 3);
+        assert_eq!(rows[index(&t, "Remote/origin")].count, 1);
+        assert_eq!(rows[index(&t, "Remote/upstream")].count, 0);
+        assert_eq!(
+            rows[index(&t, "Local/feature/a") + 1].key,
+            "Local/feature/b"
+        );
+        t.explorer.row = index(&t, "Local/feature/b");
+        t.refs.reverse();
+        t.rebuild_nav();
+        assert_eq!(t.explorer.row, index(&t, "Local/feature/b"));
+        t.collapsed.insert("Local/feature".into());
+        t.rebuild_nav();
+        assert_eq!(t.explorer.row, index(&t, "Local/feature"));
+        assert_eq!(t.explorer.rows[t.explorer.row].count, 2);
+    }
+    #[test]
+    fn hidden_folder_with_explicit_child_survives_solo_and_restart() {
+        let mut t = fixture();
+        t.toggle_visibility("Local/feature");
+        t.toggle_visibility("Local/feature/b");
+        t.rebuild_nav();
+        assert_eq!(t.explorer.rows[index(&t, "Local/feature")].visible, 1);
+        assert!(!t.nav_visible("Local/feature/a"));
+        assert!(t.nav_visible("Local/feature.b"));
+        t.solo = Some("Remote/origin".into());
+        t.collapsed.insert("Remote".into());
+        let mut reopened = fixture();
+        reopened.restore_navigation(&t.navigation_state());
+        assert!(reopened.collapsed.contains("Remote"));
+        assert_eq!(reopened.history_roots(), ["dd"]);
+        reopened.solo = None;
+        reopened.labels_for_graph();
+        assert!(!reopened.labels.contains_key("aa"));
+        assert!(reopened.labels.contains_key("cc"));
+        reopened.toggle_visibility("Local/feature");
+        assert!(reopened.nav_visible("Local/feature/a"));
+    }
+    #[test]
+    fn stash_worktree_and_tag_solo_never_add_unrelated_heads() {
+        let mut t = fixture();
+        for (key, oid) in [
+            ("Stashes/ff".into(), "ff"),
+            (tree_key(&t.worktrees[0].path), "ab"),
+            ("Tags/release".into(), "ee"),
+        ] {
+            t.solo = Some(key.clone());
+            assert_eq!(t.history_roots(), [oid]);
+            assert_eq!(t.visible_stashes().count(), usize::from(oid == "ff"));
+            t.toggle_visibility(&key);
+            assert!(t.solo.is_none());
+            assert!(!t.history_roots().iter().any(|r| r == oid));
+        }
+        t.toggle_visibility("Local");
+        t.toggle_visibility("Remote");
+        assert!(t.history_roots().is_empty());
+    }
+}

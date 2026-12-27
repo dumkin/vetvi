@@ -10,6 +10,9 @@ This is the first local pre-release. The owner has deferred the license choice u
 - Compare commits, branches and working changes. Review outgoing commits against a locally known destination before pushing.
 - Inspect unified or split patches, search within a patch, check file history and follow a line to its commit.
 - Manage branches, tags, worktrees and stashes. Stage individual changes, edit conflict blocks and review planned Git operations before confirming them.
+- Browse nested refs, filter graph tips, open linked worktrees, jump to stash rows, edit remotes and choose a pull policy.
+- Customize columns, compare a range, create a branch inline, inspect process timings and enable Gravatar in Settings.
+- Preview guarded undo and redo for supported local operations. See [storage and privacy](docs/undo.md).
 - Restore repository tabs and drafts. A cached first page can appear while Gitik verifies the current history.
 
 ### Fixed during development

@@ -1,12 +1,27 @@
 use super::*;
-#[derive(Clone)]
-pub enum Entry {
-    Group(&'static str, &'static str, usize),
-    Remote(String),
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Group(&'static str),
+    Folder,
+    Remote,
     Ref(usize),
     Stash(usize),
     Worktree(usize),
     Module(usize),
+}
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub key: String,
+    pub label: String,
+    pub kind: Kind,
+    pub depth: usize,
+    pub count: usize,
+    pub visible: usize,
+}
+impl Entry {
+    pub fn container(&self) -> bool {
+        matches!(self.kind, Kind::Group(_) | Kind::Folder | Kind::Remote)
+    }
 }
 #[derive(Default)]
 pub struct Explorer {
@@ -42,9 +57,13 @@ impl FileItem {
 }
 impl Tab {
     pub fn rebuild_nav(&mut self) {
-        use Entry::*;
-        let rows = &mut self.explorer.rows;
-        rows.clear();
+        let selected = self
+            .explorer
+            .rows
+            .get(self.explorer.row)
+            .map(|r| r.key.clone());
+        let mut rows = Vec::<Entry>::new();
+        let mut groups = HashMap::<String, usize>::new();
         for (group, ico, kind) in [
             ("Local", "monitor", Some(RefKind::Local)),
             ("Remote", "cloud", Some(RefKind::Remote)),
@@ -53,53 +72,142 @@ impl Tab {
             ("Tags", "tag", Some(RefKind::Tag)),
             ("Submodules", "boxes", None),
         ] {
-            let refs = self
-                .refs
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| Some(r.kind) == kind && r.symbolic.is_none());
-            let count = match group {
-                "Worktrees" => self.worktrees.len(),
-                "Stashes" => self.stashes.len(),
-                "Submodules" => self.modules.len(),
-                _ => refs.clone().count(),
-            };
-            rows.push(Group(group, ico, count));
-            if self.collapsed.contains(group) {
-                continue;
-            }
-            let mut parent = "";
-            let mut folded = false;
-            for (i, r) in refs {
-                if r.kind == RefKind::Remote
-                    && let Some((remote, _)) = r.name.split_once('/')
-                    && parent != remote
-                {
-                    parent = remote;
-                    folded = self.collapsed.contains(&format!("remote/{remote}"));
-                    rows.push(Remote(remote.to_owned()));
-                }
-                if !folded {
-                    rows.push(Ref(i));
-                }
-            }
+            let index = rows.len();
+            rows.push(Entry {
+                key: group.into(),
+                label: group.into(),
+                kind: Kind::Group(ico),
+                depth: 0,
+                count: 0,
+                visible: 0,
+            });
+            let mut leaves: Vec<(String, String, Kind)> = Vec::new();
             match group {
-                "Stashes" => rows.extend((0..count).map(Stash)),
-                "Worktrees" => rows.extend((0..count).map(Worktree)),
-                "Submodules" => rows.extend((0..count).map(Module)),
-                _ => {}
+                "Worktrees" => leaves.extend(self.worktrees.iter().enumerate().map(|(i, t)| {
+                    (
+                        navigation::tree_key(&t.path),
+                        name(&t.path),
+                        Kind::Worktree(i),
+                    )
+                })),
+                "Stashes" => leaves.extend(self.stashes.iter().enumerate().map(|(i, t)| {
+                    (
+                        format!("Stashes/{}", t.oid),
+                        t.subject.clone(),
+                        Kind::Stash(i),
+                    )
+                })),
+                "Submodules" => leaves.extend(self.modules.iter().enumerate().map(|(i, t)| {
+                    (
+                        format!("Submodules/{}", hex(&t.raw_path)),
+                        t.path.clone(),
+                        Kind::Module(i),
+                    )
+                })),
+                _ => {
+                    leaves.extend(
+                        self.refs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, r)| Some(r.kind) == kind && r.symbolic.is_none())
+                            .map(|(i, r)| {
+                                (
+                                    navigation::ref_key(r),
+                                    r.name.rsplit('/').next().unwrap_or(&r.name).into(),
+                                    Kind::Ref(i),
+                                )
+                            }),
+                    );
+                    if group == "Remote" {
+                        leaves.extend(self.remotes.iter().map(|remote| {
+                            (format!("Remote/{remote}"), remote.clone(), Kind::Remote)
+                        }));
+                    }
+                    // Compare components, so a/b, a.b and a/c produce a single a folder.
+                    leaves.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
+                }
+            }
+            for (key, label, kind) in leaves {
+                let visible = usize::from(self.nav_visible(&key));
+                let leaf = usize::from(kind != Kind::Remote);
+                rows[index].count += leaf;
+                rows[index].visible += leaf * visible;
+                if self.collapsed.contains(group) {
+                    continue;
+                }
+                let mut depth = 1;
+                let mut expanded = true;
+                for (end, _) in key.match_indices('/').skip(1) {
+                    let prefix = &key[..end];
+                    let i = *groups.entry(prefix.into()).or_insert_with(|| {
+                        let i = rows.len();
+                        rows.push(Entry {
+                            key: prefix.into(),
+                            label: prefix.rsplit('/').next().unwrap().into(),
+                            kind: if group == "Remote" && depth == 1 {
+                                Kind::Remote
+                            } else {
+                                Kind::Folder
+                            },
+                            depth,
+                            count: 0,
+                            visible: 0,
+                        });
+                        i
+                    });
+                    rows[i].count += leaf;
+                    rows[i].visible += leaf * visible;
+                    if self.collapsed.contains(prefix) {
+                        expanded = false;
+                        break;
+                    }
+                    depth += 1;
+                }
+                if !expanded {
+                    continue;
+                }
+                if kind == Kind::Remote && groups.insert(key.clone(), rows.len()).is_some() {
+                    continue;
+                }
+                rows.push(Entry {
+                    key,
+                    label,
+                    kind,
+                    depth,
+                    count: leaf,
+                    visible,
+                });
             }
         }
-        self.explorer.row = self.explorer.row.min(rows.len().saturating_sub(1));
+        // Keep keyboard focus on the same logical item through ref reordering.
+        self.explorer.row = selected
+            .and_then(|old| {
+                let mut key = old.as_str();
+                loop {
+                    if let Some(i) = rows.iter().position(|r| r.key == key) {
+                        break Some(i);
+                    }
+                    key = key.rsplit_once('/')?.0;
+                }
+            })
+            .unwrap_or_else(|| self.explorer.row.min(rows.len().saturating_sub(1)));
+        self.explorer.rows = rows;
     }
     pub fn nav_action(&self, pos: usize) -> Option<Action> {
-        Some(match self.explorer.rows.get(pos)? {
-            Entry::Group(key, ..) => Action::Group(key.to_string()),
-            Entry::Remote(r) => Action::Group(format!("remote/{r}")),
-            Entry::Ref(i) => Action::Ref(*i),
-            Entry::Module(i) => Action::Open(self.path.join(&self.modules[*i].path)),
-            Entry::Stash(_) => Action::Run("Stashes"),
-            Entry::Worktree(i) => Action::Worktree(self.worktrees[*i].path.clone()),
+        let row = self.explorer.rows.get(pos)?;
+        Some(match row.kind {
+            Kind::Group(_) | Kind::Remote | Kind::Folder => Action::Group(row.key.clone()),
+            Kind::Ref(i) => Action::Ref(i),
+            Kind::Stash(i) => Action::InspectStash(self.stashes.get(i)?.oid.clone()),
+            Kind::Worktree(i) => {
+                let tree = self.worktrees.get(i)?;
+                if tree.prunable {
+                    Action::Nav(navigation::Command::Menu(pos))
+                } else {
+                    Action::Worktree(tree.path.clone())
+                }
+            }
+            Kind::Module(i) => Action::Open(self.path.join(&self.modules.get(i)?.path)),
         })
     }
     pub fn build_files(&mut self, tree: bool) {

@@ -1,6 +1,6 @@
 use super::*;
 
-fn check_name(name: &str) -> Result<()> {
+pub(super) fn check_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && !name.starts_with(['-', '.'])
@@ -14,7 +14,7 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_url(url: &str) -> Result<()> {
+pub(super) fn validate_url(url: &str) -> Result<()> {
     ensure!(
         !url.trim().is_empty()
             && !url.starts_with('-')
@@ -259,6 +259,12 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
 pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     use Operation::*;
     Ok(match op {
+        ConfigureRemote {
+            name,
+            fetch,
+            push,
+            create,
+        } => remote_settings::prepare(git, name, fetch, push.as_deref(), *create)?,
         AddRemote { name, url } | SetRemoteUrl { name, url, .. } => {
             check_name(name)?;
             validate_url(url)?;
@@ -299,7 +305,23 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
         Fetch(remote) | Prune(remote) | Deepen { remote, .. } | Unshallow(remote) => {
             fetch(git, remote, &endpoint(git, remote, false)?, op)?
         }
-        Pull(remote) => {
+        FetchAll => {
+            let names = git.text(&["remote"])?;
+            let mut plans = names
+                .lines()
+                .map(|name| fetch(git, name, &endpoint(git, name, false)?, op));
+            let mut all = plans.next().context("Add a remote before fetching.")??;
+            for plan in plans {
+                let next = plan?;
+                all.description.push('\n');
+                all.description.push_str(&next.description);
+                all.commands.extend(next.commands);
+            }
+            all.description
+                .push_str("\nCompleted fetches remain if a later remote fails.");
+            all
+        }
+        Pull(remote) | PullRebase(remote) | PullMerge(remote) => {
             s.clean()?;
             s.branch()?;
             let up = s.upstream.as_deref().context("Set an upstream first.")?;
@@ -311,16 +333,47 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             let mut p = fetch(git, remote, &url, op)?;
             let expected = remote_oid(git, &url, &format!("refs/heads/{name}"))?
                 .context("The upstream no longer exists.")?;
+            let (description, command) = match op {
+                PullRebase(_) => (
+                    "Rebase local commits onto",
+                    Cmd::new(&[
+                        "rebase",
+                        "--no-autostash",
+                        "--no-update-refs",
+                        "--rebase-merges",
+                        "--no-autosquash",
+                        "--no-fork-point",
+                        &expected,
+                    ]),
+                ),
+                PullMerge(_) => (
+                    "Fast-forward or create a merge commit from",
+                    Cmd::new(&[
+                        "merge",
+                        "--ff",
+                        "--no-squash",
+                        "--no-autostash",
+                        "--no-overwrite-ignore",
+                        "--no-edit",
+                        &expected,
+                    ]),
+                ),
+                _ => (
+                    "Fast-forward only to",
+                    Cmd::new(&[
+                        "merge",
+                        "--ff-only",
+                        "--no-squash",
+                        "--no-autostash",
+                        "--no-overwrite-ignore",
+                        &expected,
+                    ]),
+                ),
+            };
             p.description.push_str(&format!(
-                "\nFast-forward to {up} ({expected}). Fetch remains if integration fails."
+                "\n{description} {up} ({expected}). Fetch remains if integration fails."
             ));
-            p.commands.push(Cmd::new(&[
-                "merge",
-                "--ff-only",
-                "--no-autostash",
-                "--no-overwrite-ignore",
-                &expected,
-            ]));
+            p.commands.push(command);
             p
         }
         Push { remote, branch }

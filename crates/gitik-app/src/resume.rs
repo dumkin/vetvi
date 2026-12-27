@@ -29,7 +29,7 @@ impl Bookmark {
                 destination,
                 source,
             } => vec!["push".into(), destination.clone(), source.clone()],
-            Review::Worktree(_) => return String::new(),
+            Review::Worktree(_) | Review::Selection { .. } => return String::new(),
         };
         fields.extend([
             self.path_id.clone(),
@@ -74,7 +74,9 @@ impl Bookmark {
 impl Gitik {
     pub fn save_review(&mut self) {
         let Some(c) = &self.t.comparison else { return };
-        if self.t.key.is_empty() || matches!(c.request, Review::Worktree(_)) {
+        if self.t.key.is_empty()
+            || matches!(c.request, Review::Worktree(_) | Review::Selection { .. })
+        {
             return;
         }
         let state = Bookmark {

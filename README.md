@@ -31,9 +31,20 @@ Review the repository path, Git directory and shared directory before trusting a
 
 ![File review with old and new line numbers](docs/screenshots/review.png)
 
+## Workspace
+
+- Open **Settings** from the tab bar or press **Ctrl+,**. Search by setting or use Tab to cycle sections. Choose the initial history size, graph density, timestamps, toolbar labels, worktree grouping, signing defaults, file tree and diff layout.
+- Use the eye next to a ref, folder or section to hide it. Hover for **Solo** or use **Shift+F10**. Stopping Solo restores previous visibility choices. A commit stays visible if another visible tip reaches it. Click a stash to jump to its graph row. The normal patch compares its tracked snapshot to the base.
+- Use **+** beside Remote or the pencil beside a remote to change fetch and optional push URLs. The Pull arrow sets the default action. Fast-forward only is the initial policy. Fetch all updates remote-tracking branches separately for each remote.
+- Open **Worktrees** to inspect paths, branches, linked status and locks. Open each checkout in its own tab. Use the section menu to create a worktree from an existing branch or a commit. Automatic status checks require trust.
+- Hover a label for the full set of refs. Use the graph gear for visible columns and drag a header divider or the line before commit messages to adjust widths.
+- **Shift+click** or **Shift+Up/Down** selects a contiguous range. The inspector lists those rows and compares the first parent of the bottom row with the top row. For a root it starts from an empty tree. Across parallel histories this can include changes outside the highlighted rows. Use **V** and **=** for an exact two-tree comparison.
+- **Branch** edits the label at the selected commit. Tab switches between creating only and creating with checkout. Enter or the checkmark submits the name directly. Use **Create branch at revision** for an explicit starting revision.
+- **Logs** shows a snapshot of the latest 1,000 Git process completions in this session across the application or for this checkout. Use F5 to refresh and Copy to copy filtered entries. The Operations tab shows the profile's saved operation history.
+
 ## Keyboard
 
-Use Command on macOS in place of Ctrl for application shortcuts. The recent-tab switcher uses Control on every platform. **Settings → Assign shortcut** adds a custom shortcut. Use **?** to inspect the current assignments.
+Use Command on macOS in place of Ctrl for application shortcuts. The recent-tab switcher uses Control on every platform. **Settings → Keyboard → Assign shortcut** adds a custom shortcut. Use **?** to inspect the current assignments.
 
 | Action | Keys |
 | --- | --- |
@@ -47,10 +58,15 @@ Use Command on macOS in place of Ctrl for application shortcuts. The recent-tab 
 | Previous or next file, select patch lines | P/N, Shift+Up or Shift+Down |
 | Stage, unstage, edit a commit message | S, U, C |
 | Submit a plan, confirm a reviewed operation | Ctrl+Enter |
+| Undo, redo a local action | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
+| Choose graph columns | Alt+Shift+C |
+| Toggle visibility in the reference list | Space |
 | Move a rebase step, change its action | Alt+Up/Down, P/R/E/S/F/D |
 | Move between conflicts, take ours, theirs or both | Alt+Up/Down, Alt+1/2/3, Alt+4 for reverse order |
 
 ## Writes and recovery
+
+Use **Undo** and **Redo** for [supported local operations](docs/undo.md). Review the proposed changes before confirming. Undo can retain previously uncommitted contents in the Git directory. Review mirror and backup rules before sharing it.
 
 Selecting a label changes the inspected commit. Use **Switch** to check out a branch. Dragging a branch onto another opens a choice of operations. Check the source, destination and affected files in the plan. Some actions require typing a name. **Esc** dismisses a preview. It does not roll back a command already running.
 
@@ -58,7 +74,7 @@ For conflicts, save the edited result, review it, then choose **Use working file
 
 ## Privacy and limits
 
-Gitik does not contact a hosting provider to populate the graph. Clone, fetch, pull, push and explicit remote, LFS or submodule operations may contact the configured servers. The installed Git uses your credential helpers, SSH agent, signing tools, hooks and filters where applicable. Configure them before relying on noninteractive operation. Treat repository hooks and helpers as executable code. See [security and reporting](SECURITY.md).
+The graph uses local data and initials by default. Turning on **Settings → Appearance → Gravatar** requests images from Gravatar using [hashed author emails](https://docs.gravatar.com/rest/hash/). The hash and your IP address can identify people. Leave the option off for private repositories. The cache is in memory. Clone, fetch, pull, push and explicit remote, LFS or submodule operations may contact the configured servers. The installed Git uses your credential helpers, SSH agent, signing tools, hooks and filters where applicable. Configure them before relying on noninteractive operation. Treat repository hooks and helpers as executable code. See [security and reporting](SECURITY.md).
 
 Local profile files contain trusted paths, repository names, commit metadata, drafts, preferences, review coordinates and an operation log. Keep the directory private. **Forget repository** removes the recent entry and trust. To test with a clean profile without losing drafts, close the window and pass a new directory with `--profile`. If a profile cannot be used, Gitik can start a temporary session. Preserve the original profile directory before troubleshooting.
 

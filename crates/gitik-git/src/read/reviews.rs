@@ -21,6 +21,12 @@ pub enum Review {
         oid: String,
         parent: usize,
     },
+    /// Inclusive display selection. The net patch is relative to the
+    /// first parent of the bottom row, not the bottom row itself.
+    Selection {
+        oldest: String,
+        newest: String,
+    },
     Trees {
         from: String,
         to: String,
@@ -216,6 +222,23 @@ fn compare(
             let to = commit.oid.clone();
             result.commits.push(commit);
             (Some(from), Some(to))
+        }
+        Review::Selection { oldest, newest } => {
+            let oldest = resolve(root, oldest)?;
+            let newest = resolve(root, newest)?;
+            let raw = git(root, ["cat-file", "commit", &oldest])?;
+            let parent = raw
+                .split(|&b| b == b'\n')
+                .take_while(|l| !l.is_empty())
+                .find_map(|l| l.strip_prefix(b"parent "));
+            let from = if let Some(parent) = parent {
+                resolve(root, std::str::from_utf8(parent)?).context(
+                    "Parent outside local history. Deepen the repository before comparing.",
+                )?
+            } else {
+                empty_tree(root)?
+            };
+            (Some(from), Some(newest))
         }
         Review::Trees { from, to } => {
             let a = resolve(root, from)?;

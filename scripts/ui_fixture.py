@@ -37,7 +37,7 @@ def seed(profile, theme):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("before", "after"))
+    parser.add_argument("phase", choices=("before", "after", "recovery", "created", "undone", "redone"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--theme", choices=("auto", "dark", "light"), default="auto")
     args = parser.parse_args()
@@ -45,6 +45,22 @@ def main():
     expected = json.loads(repo.with_suffix(".json").read_text(encoding="utf-8"))["results"]["demo"]
     output = args.output.resolve(strict=True)
     fixtures.ENV.update(fixtures.isolated(output / "home"))
+    if args.phase == "recovery":
+        repo = fixtures.init(output / "recovery")
+        fixtures.write(repo / "sample.txt", "tracked content\n")
+        fixtures.run(repo, "add", "sample.txt")
+        fixtures.run(repo, "commit", "-m", "Initial snapshot")
+        return
+    if args.phase in ("created", "undone", "redone"):
+        repo = output / "recovery"
+        branch = fixtures.git(repo, "branch", "--show-current")
+        branches = fixtures.git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
+        undo = args.phase == "undone"
+        fixtures.check(branch == ("main" if undo else "test/recovery"), "Wrong checkout")
+        fixtures.check(branches == (["main"] if undo else ["main", "test/recovery"]), "Wrong branches")
+        fixtures.check(fixtures.git(repo, "rev-parse", "HEAD") == fixtures.git(repo, "rev-parse", "main"), "Commit moved")
+        fixtures.check(not fixtures.git(repo, "--no-optional-locks", "status", "--porcelain"), "Dirty recovery tree")
+        return
     state = snapshot(repo)
     record = output / f"{args.phase}.json"
     if record.exists():

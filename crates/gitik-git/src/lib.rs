@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
+pub mod activity;
 pub mod ops;
 pub mod read;
 static GIT: OnceLock<PathBuf> = OnceLock::new();

@@ -130,22 +130,62 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
             let (_, target) = Git::destination(path)?;
             command::empty_or_missing(&target)?;
             let mut cmd = Cmd::new(&["worktree", "add"]);
-            let reference = if branch.is_empty() {
+            let (reference, description) = if branch.is_empty() {
                 cmd = cmd.arg("--detach");
-                git.commit_oid(start)?
+                let oid = git.commit_oid(start)?;
+                (oid.clone(), format!("Detached HEAD at {oid}"))
             } else {
                 git.branch_name(branch)?;
                 if start.is_empty() {
-                    git.commit_oid(&format!("refs/heads/{branch}"))?;
-                    branch.to_owned()
+                    let oid = git.commit_oid(&format!("refs/heads/{branch}"))?;
+                    ensure!(
+                        !crate::read::worktrees(&git.root)?
+                            .iter()
+                            .any(|t| t.branch.as_ref() == Some(branch)),
+                        "This branch is already checked out. Open its worktree instead."
+                    );
+                    (
+                        branch.to_owned(),
+                        format!("Existing branch {branch} at {oid}"),
+                    )
                 } else {
                     cmd = cmd.arg("-b").arg(branch);
-                    git.commit_oid(start)?
+                    let oid = git.commit_oid(start)?;
+                    (oid.clone(), format!("New branch {branch} from {oid}"))
                 }
             };
             Prepared::new(
-                format!("Open {branch} from {reference} in {}", path.display()),
+                format!("Add worktree at {}\n{description}", target.display()),
                 cmd.arg("--").arg(target).arg(reference),
+            )
+        }
+        SetWorktreeLock { path, locked } => {
+            let other = Git::new(path)?;
+            let (dir, common) = other.git_dirs()?;
+            ensure!(
+                common == s.common && dir != common,
+                "Choose a linked worktree of this repository."
+            );
+            let lock = dir.join("locked");
+            ensure!(
+                lock.try_exists()? != *locked,
+                "Worktree lock state changed. Refresh first."
+            );
+            let head = fs::read_to_string(dir.join("HEAD"))?;
+            let snapshot = format!("{} · {}", head.trim(), other.commit_oid("HEAD")?);
+            let verb = if *locked { "lock" } else { "unlock" };
+            let note = if *locked {
+                "Prevent pruning, moving or removing this worktree.".to_owned()
+            } else {
+                let reason = fs::read_to_string(lock)?;
+                format!(
+                    "Allow pruning and removal. Previous lock reason: {}",
+                    reason.trim()
+                )
+            };
+            Prepared::new(
+                format!("Git worktree {verb} {}\n{snapshot}\n{note}", path.display()),
+                Cmd::new(&["worktree", verb, "--"]).arg(other.root),
             )
         }
         RemoveWorktree(path) => {
@@ -159,8 +199,29 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 history::detect(&dir)?.is_none(),
                 "An operation is in progress there."
             );
-            let name = other.text(&["symbolic-ref", "HEAD"])?;
+            ensure!(
+                !dir.join("locked").try_exists()?,
+                "Unlock this worktree before removing it."
+            );
             let oid = other.commit_oid("HEAD")?;
+            let head = fs::read_to_string(dir.join("HEAD"))?;
+            let retained_by = if let Some(name) = head.trim().strip_prefix("ref: refs/heads/") {
+                format!("local branch {name}")
+            } else {
+                let anchor = other.text(&[
+                    "for-each-ref",
+                    "--count=1",
+                    "--format=%(refname)",
+                    &format!("--contains={oid}"),
+                    "refs/heads",
+                    "refs/tags",
+                ])?;
+                ensure!(
+                    !anchor.is_empty(),
+                    "Create a branch or tag at this detached HEAD before removing the worktree."
+                );
+                format!("detached HEAD reachable from {anchor}")
+            };
             ensure!(
                 other
                     .read(&[
@@ -181,10 +242,7 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 "Worktree contains submodules."
             );
             Prepared::new(
-                format!(
-                    "Remove {} ({name} at {oid}). Keep the branch.",
-                    path.display()
-                ),
+                format!("Remove {} at {oid}. Keep {retained_by}.", path.display()),
                 Cmd::new(&["worktree", "remove", "--"]).arg(other.root),
             )
         }

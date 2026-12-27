@@ -7,7 +7,7 @@ fn chord(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
     if !(alt || ctrl && shift) {
         return None;
     }
-    if ctrl && key == "t" {
+    if ctrl && matches!(key, "t" | "z") || alt && shift && key == "c" {
         return None;
     }
     Some(format!(
@@ -44,7 +44,9 @@ impl Gitik {
     }
     pub fn binding_help(&self) -> String {
         let mut help = SHORTCUTS.to_owned();
-        help.push_str("\n\nSettings → Assign shortcut    ·    Delete clears the custom key");
+        help.push_str(
+            "\n\nSettings → Keyboard → Assign shortcut    ·    Delete clears the custom key",
+        );
         for (key, cmd) in &self.custom {
             help.push_str(&format!("\n{key}    {cmd}"));
         }
