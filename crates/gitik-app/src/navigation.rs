@@ -712,7 +712,10 @@ impl Gitik {
                     add(&format!("{verb} {label}"), action);
                 }
                 match row.key.as_str() {
-                    "Remote" => add("Add remote…", Action::Run("Add remote")),
+                    "Remote" => {
+                        add("Fetch all", Action::Run("Fetch all"));
+                        add("Add remote…", Action::Run("Add remote"));
+                    }
                     "Worktrees" => {
                         add("Open worktree…", Action::Run("Worktrees"));
                         add("Add worktree from commit…", Action::Run("Add worktree"));
@@ -740,12 +743,12 @@ impl Gitik {
                 title = "Remote actions";
                 let remote = row.key.trim_start_matches("Remote/");
                 add(
-                    &format!("Edit {remote}…"),
-                    Action::Nav(Command::EditRemote(remote.into())),
-                );
-                add(
                     &format!("Fetch {remote}"),
                     Action::Plan(Op::Fetch(remote.into())),
+                );
+                add(
+                    &format!("Edit {remote}…"),
+                    Action::Nav(Command::EditRemote(remote.into())),
                 );
                 add(
                     "Prune stale remote branches",
@@ -845,6 +848,10 @@ impl Gitik {
                     if r.kind == RefKind::Remote
                         && let Some((remote, branch)) = r.name.split_once('/')
                     {
+                        add(
+                            &format!("Fetch {remote}"),
+                            Action::Plan(Op::Fetch(remote.into())),
+                        );
                         add(
                             "Edit remote…",
                             Action::Nav(Command::EditRemote(remote.into())),
@@ -960,7 +967,7 @@ impl Gitik {
                 add("Show all", Action::Run("Show all"))
             }
         }
-        self.list(title, options, w, cx)
+        self.context_menu(title, options, w, cx)
     }
 }
 

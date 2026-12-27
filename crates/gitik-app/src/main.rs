@@ -11,6 +11,8 @@ mod preferences;
 mod profile;
 mod resume;
 mod session;
+mod source;
+mod syntax;
 mod view;
 mod warm;
 mod watch;
@@ -105,7 +107,9 @@ struct Tab {
     viewing: bool,
     patch: Option<read::Patch>,
     patch_file: Option<read::Change>,
-    diff: Diff,
+    diff: Arc<Diff>,
+    syntax: syntax::Syntax,
+    reader: view::patch::Reader,
     cursor: usize,
     anchor: Option<usize>,
     right: bool,
@@ -263,10 +267,12 @@ struct Gitik {
     custom: std::collections::BTreeMap<String, &'static str>,
     binding_error: String,
     save_draft: Option<Task<()>>,
+    copy_notice: Option<Task<()>>,
     draft: Entity<TextareaState>,
     edit: Entity<TextareaState>,
     fields: Vec<Entity<InputState>>,
     menu: Option<Menu>,
+    context: Option<(Point<Pixels>, usize)>,
     pick: usize,
     options: Vec<(String, Action)>,
     palette_scroll: UniformListScrollHandle,
@@ -289,6 +295,9 @@ struct Gitik {
     dark: bool,
     density: f32,
     font: f32,
+    panel_origin: Option<f32>,
+    dragging_ref: Option<String>,
+    expanded_refs: Option<view::ExpandedRefs>,
     side: f32,
     inspector: f32,
     lanes: usize,
@@ -315,6 +324,7 @@ impl Gitik {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        view::init_code_font(w);
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let edit = cx.new(|cx| TextareaState::new(w, cx));
@@ -361,6 +371,9 @@ impl Gitik {
             tree: db.get("tree") != "no",
             font: db.get("font").parse().unwrap_or(13.),
             density: db.get("density").parse().unwrap_or(27.),
+            panel_origin: None,
+            dragging_ref: None,
+            expanded_refs: None,
             side: db.get("side").parse().unwrap_or_default(),
             inspector: db.get("inspector").parse().unwrap_or_default(),
             db,
@@ -371,10 +384,12 @@ impl Gitik {
             cycle: Vec::new(),
             focus,
             save_draft: None,
+            copy_notice: None,
             draft: draft.clone(),
             edit,
             fields: Vec::new(),
             menu: None,
+            context: None,
             pick: 0,
             options: vec![],
             palette_scroll: Default::default(),
@@ -538,6 +553,10 @@ fn main() {
                 println!(
                     "gitik [--profile DIRECTORY] [REPOSITORY]\nOpen a local repository or restore the last session."
                 );
+                return;
+            }
+            Some("--syntax-notices") => {
+                println!("{}", two_face::acknowledgement::listing().to_md());
                 return;
             }
             Some("--version" | "-V") => {

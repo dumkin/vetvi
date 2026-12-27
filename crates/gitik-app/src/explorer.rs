@@ -26,6 +26,7 @@ impl Entry {
 #[derive(Default)]
 pub struct Explorer {
     pub rows: Vec<Entry>,
+    pub refs: (usize, usize),
     pub row: usize,
     pub scroll: UniformListScrollHandle,
     pub files: Vec<FileRow>,
@@ -191,6 +192,15 @@ impl Tab {
                 }
             })
             .unwrap_or_else(|| self.explorer.row.min(rows.len().saturating_sub(1)));
+        self.explorer.refs = rows
+            .iter()
+            .filter(|row| {
+                matches!(row.kind, Kind::Group(_))
+                    && matches!(row.key.as_str(), "Local" | "Remote" | "Tags")
+            })
+            .fold((0, 0), |(visible, total), row| {
+                (visible + row.visible, total + row.count)
+            });
         self.explorer.rows = rows;
     }
     pub fn nav_action(&self, pos: usize) -> Option<Action> {

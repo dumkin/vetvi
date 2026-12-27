@@ -1,5 +1,6 @@
 use super::*;
 use crate::columns::{ALL, Column, Layout};
+use unicode_width::UnicodeWidthStr;
 
 struct Badge {
     initials: String,
@@ -7,110 +8,11 @@ struct Badge {
     stash: bool,
 }
 
-struct RefPopup {
-    owner: WeakEntity<Gitik>,
-    revision: u64,
-    oid: String,
-    refs: Vec<(Action, String, &'static str)>,
-    c: Paint,
-}
-
 fn kind_icon(kind: &RefKind) -> &'static str {
     match kind {
         RefKind::Local => "monitor",
         RefKind::Remote => "cloud",
         RefKind::Tag => "tag",
-    }
-}
-
-impl Render for RefPopup {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.c;
-        let available: f32 = w.viewport_size().width.into();
-        let longest = self
-            .refs
-            .iter()
-            .map(|(_, name, _)| name.chars().count())
-            .max()
-            .unwrap_or(0);
-        let width = (longest as f32 * 8. + 60.).max(248.).min(available * 0.8);
-        let rows = uniform_list(
-            "reference-popover",
-            self.refs.len(),
-            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        let (action, full, kind) = &s.refs[i];
-                        let action = action.clone();
-                        line()
-                            .id(("pick-history-ref", i))
-                            .h(px(26.))
-                            .w_full()
-                            .gap_2()
-                            .px_2()
-                            .rounded(px(3.))
-                            .cursor_pointer()
-                            .role(Role::Button)
-                            .aria_label(full.clone())
-                            .hover(move |v| v.bg(rgb(c.hover)))
-                            .child(icon(kind))
-                            .child(
-                                div()
-                                    .id(("full-ref", i))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_x_scroll()
-                                    .child(
-                                        div()
-                                            .font_family(MONO)
-                                            .text_size(px(12.))
-                                            .whitespace_nowrap()
-                                            .child(full.clone()),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |popup, _, w, cx| {
-                                let _ = popup.owner.update(cx, |owner, cx| {
-                                    let valid = match &action {
-                                        Action::Ref(i) => {
-                                            owner.t.refs.get(*i).is_some_and(|r| r.oid == popup.oid)
-                                        }
-                                        Action::Worktree(path) => {
-                                            visible_trees(&owner.t, &popup.oid)
-                                                .any(|tree| tree.path == *path)
-                                        }
-                                        Action::Go(id) => *id == popup.oid,
-                                        _ => false,
-                                    };
-                                    if valid && owner.seq == popup.revision {
-                                        owner.action(action.clone(), w, cx);
-                                    }
-                                });
-                                cx.stop_propagation();
-                            }))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        );
-        col()
-            .w(px(width))
-            .bg(rgb(c.panel))
-            .text_color(rgb(c.txt))
-            .border_1()
-            .border_color(rgb(c.edge))
-            .rounded_md()
-            .shadow_lg()
-            .p_1()
-            .child(
-                line()
-                    .px_2()
-                    .h(px(26.))
-                    .gap_2()
-                    .child(title("REFERENCES", c))
-                    .child(title(&self.refs.len().to_string(), c))
-                    .child(fill())
-                    .child(mono(short(&self.oid).to_owned()).text_color(rgb(c.muted))),
-            )
-            .child(rows.h(px(self.refs.len().min(10) as f32 * 26.)))
     }
 }
 
@@ -155,41 +57,286 @@ fn tree_action(tab: &Tab, tree: &read::Worktree, oid: &str) -> Action {
     }
 }
 
-fn label_group(s: &Gitik, i: usize, c: Paint, cx: &Context<Gitik>) -> Stateful<Div> {
-    let revision = s.seq;
-    let oid = s.t.commits[i].oid.clone();
-    let owner = cx.weak_entity();
+// The same chip is used in the history row and in the expanded stack.
+// Keep the anchor in window coordinates so the list can overlap graph lanes.
+pub(crate) struct ExpandedRefs {
+    revision: u64,
+    index: usize,
+    oid: String,
+    anchor: Bounds<Pixels>,
+    area: std::cell::Cell<Bounds<Pixels>>,
+}
+impl ExpandedRefs {
+    pub(super) fn contains(&self, p: Point<Pixels>) -> bool {
+        self.area.get().contains(&p) || self.anchor.contains(&p)
+    }
+}
+
+fn label_group(i: usize, cx: &Context<Gitik>) -> Stateful<Div> {
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+    let layout = bounds.clone();
     line()
+        .on_children_prepainted(move |parts, _, _| {
+            layout.set(parts.into_iter().reduce(|a, b| a.union(&b)));
+        })
         .id(("ref-set", i))
         .max_w_full()
         .h_full()
-        .hoverable_tooltip(move |_, cx| {
-            let refs = owner
-                .upgrade()
-                .map(|owner| {
-                    let tab = &owner.read(cx).t;
-                    let references = tab.labels.get(&oid).into_iter().flatten().filter_map(|&j| {
-                        let r = tab.refs.get(j)?;
-                        Some((Action::Ref(j), r.full_name.clone(), kind_icon(&r.kind)))
-                    });
-                    let trees = visible_trees(tab, &oid).map(|tree| {
-                        let name =
-                            format!("{}   ·   {}", tree.path.display(), tab.tree_state(tree));
-                        (tree_action(tab, tree, &oid), name, "network")
-                    });
-                    references.chain(trees).collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            cx.new(|_| RefPopup {
-                owner: owner.clone(),
-                revision,
-                oid: oid.clone(),
-                refs,
-                c,
+        .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+            if e.pressed_button.is_some()
+                || cx.has_active_drag()
+                || s.menu.is_some()
+                || s.expanded_refs.as_ref().is_some_and(|r| r.index == i)
+            {
+                return;
+            }
+            let Some(anchor) = bounds.get().filter(|b| b.contains(&e.position)) else {
+                return;
+            };
+            let Some(commit) = s.t.commits.get(i) else {
+                return;
+            };
+            s.expanded_refs = Some(ExpandedRefs {
+                revision: s.seq,
+                index: i,
+                oid: commit.oid.clone(),
+                anchor,
+                area: std::cell::Cell::new(anchor),
+            });
+            cx.notify();
+        }))
+}
+
+fn ref_menu(i: usize, s: &mut Gitik, w: &mut Window, cx: &mut Context<Gitik>) {
+    s.t.reveal_reference(i);
+    if let Some(pos) =
+        s.t.explorer
+            .rows
+            .iter()
+            .position(|r| matches!(r.kind,explorer::Kind::Ref(j) if j==i))
+    {
+        s.nav_menu(pos, w, cx);
+    }
+}
+
+fn chip(
+    id: (&'static str, usize),
+    i: usize,
+    hue: u32,
+    current: bool,
+    c: Paint,
+    cx: &Context<Gitik>,
+) -> Stateful<Div> {
+    button(id, Action::Ref(i), c, cx)
+        .h(px(21.))
+        .px(px(5.))
+        .gap(px(3.))
+        .flex_shrink(1.)
+        .overflow_hidden()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(rgb(tint(c.bg, hue, if current { 24 } else { 16 })))
+        .text_color(rgb(hue))
+        .hover(move |v| v.bg(rgb(tint(c.bg, hue, 32))))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                ref_menu(i, s, w, cx);
+            }),
+        )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Chip {
+    Ref(usize, Option<usize>),
+    Tree(usize),
+}
+
+fn grouped_refs(t: &Tab, indices: &[usize]) -> Vec<Chip> {
+    let Some((main, _, _)) = primary_label(t, indices) else {
+        return vec![];
+    };
+    let mut remotes: HashMap<_, _> = indices
+        .iter()
+        .copied()
+        .filter(|&i| i != main && t.refs[i].kind == RefKind::Remote)
+        .map(|i| (t.refs[i].name.as_str(), i))
+        .collect();
+    let mut result = vec![];
+    for i in std::iter::once(main).chain(
+        indices
+            .iter()
+            .copied()
+            .filter(|&i| i != main && t.refs[i].kind == RefKind::Local),
+    ) {
+        let r = &t.refs[i];
+        let pair = r.upstream.as_deref().and_then(|up| remotes.remove(up));
+        result.push(Chip::Ref(i, pair));
+    }
+    for &i in indices {
+        let r = &t.refs[i];
+        if i != main
+            && (r.kind == RefKind::Tag
+                || (r.kind == RefKind::Remote && remotes.contains_key(r.name.as_str())))
+        {
+            result.push(Chip::Ref(i, None));
+        }
+    }
+    result
+}
+
+impl Gitik {
+    pub(super) fn ref_chips(&self, c: Paint, w: &Window, cx: &Context<Self>) -> Option<Div> {
+        let expanded = self.expanded_refs.as_ref()?;
+        let i = expanded.index;
+        let t = &self.t;
+        let oid = &expanded.oid;
+        if expanded.revision != self.seq
+            || self.settings.is_some()
+            || self.activity.is_some()
+            || self.menu.is_some()
+            || t.viewing
+            || t.commits.get(i)?.oid != *oid
+            || cx.has_active_drag()
+        {
+            return None;
+        }
+        let mut chips = t
+            .labels
+            .get(oid)
+            .map(|r| grouped_refs(t, r))
+            .unwrap_or_default();
+        for (j, tree) in t.worktrees.iter().enumerate() {
+            if tree.bare
+                || tree.head.as_ref() != Some(oid)
+                || !t.nav_visible(&crate::navigation::tree_key(&tree.path))
+            {
+                continue;
+            }
+            if !chips.is_empty() && t.current_tree(tree) {
+                continue;
+            }
+            chips.push(Chip::Tree(j));
+        }
+        if chips.is_empty() {
+            return None;
+        }
+        let viewport = w.viewport_size();
+        let anchor = expanded.anchor;
+        let row = 22.;
+        let width = chips
+            .iter()
+            .map(|entry| match *entry {
+                Chip::Ref(j, pair) => {
+                    t.refs[j].name.width() as f32 * 7.6
+                        + 38.
+                        + if t.refs[j].kind == RefKind::Local
+                            && t.repo.as_ref().and_then(|repo| repo.branch.as_ref())
+                                == Some(&t.refs[j].name)
+                        {
+                            18.
+                        } else {
+                            0.
+                        }
+                        + if pair.is_some() { 20. } else { 0. }
+                }
+                Chip::Tree(j) => name(&t.worktrees[j].path).width() as f32 * 7.6 + 38.,
             })
-            .into()
-        })
-        .tooltip_show_delay(Duration::from_millis(250))
+            .fold(f32::from(anchor.size.width), f32::max)
+            .min(f32::from(viewport.width) * 0.8);
+        let height = (chips.len().min(12) as f32 * row).min(f32::from(viewport.height) - 8.);
+        let x = f32::from(anchor.left())
+            .min(f32::from(viewport.width) - width - 4.)
+            .max(0.);
+        let y = f32::from(anchor.center().y) - row / 2.;
+        // Keep the first chip under the pointer, expanding upwards at the bottom.
+        let upward = y + height > f32::from(viewport.height) - 4. && y >= height - row;
+        let y = if upward {
+            y - height + row
+        } else {
+            y.min(f32::from(viewport.height) - height - 4.)
+        };
+        let area = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        expanded.area.set(area);
+        let hue = c.color(t.graph.nodes.get(i)?.lane.color);
+        let count = chips.len();
+        let list = uniform_list(
+            ("expanded-labels", i),
+            count,
+            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .filter_map(|n| {
+                        // Keep the primary reference at the pointer even if the stack scrolls.
+                        let pos = if upward && n < 12 {
+                            count.min(12) - 1 - n
+                        } else {
+                            n
+                        };
+                        let button = match *chips.get(pos)? {
+                            Chip::Ref(j, paired) => {
+                                let r = s.t.refs.get(j)?;
+                                let current = r.kind == RefKind::Local
+                                    && s.t.repo.as_ref().and_then(|repo| repo.branch.as_ref())
+                                        == Some(&r.name);
+                                let mut el = chip(("expanded-ref", j), j, hue, current, c, cx)
+                                    .w_full()
+                                    .aria_label(r.full_name.clone())
+                                    .when(current, |v| v.child(icon("check")))
+                                    .child(txt(r.name.clone()).flex_1())
+                                    .child(icon(kind_icon(&r.kind)));
+                                if let Some(k) = paired {
+                                    let remote = s.t.refs.get(k)?;
+                                    let cloud = button(("tracking-ref", k), Action::Ref(k), c, cx)
+                                        .aria_label(remote.full_name.clone())
+                                        .px_0()
+                                        .size(px(18.))
+                                        .justify_center()
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |s, _, w, cx| {
+                                                cx.stop_propagation();
+                                                ref_menu(k, s, w, cx);
+                                            }),
+                                        )
+                                        .child(icon("cloud"));
+                                    el = el.child(draggable(cloud, remote, c, s, cx));
+                                }
+                                draggable(el, r, c, s, cx)
+                            }
+                            Chip::Tree(j) => {
+                                let tree = s.t.worktrees.get(j)?;
+                                let head = tree.head.as_deref()?;
+                                button(("expanded-tree", j), tree_action(&s.t, tree, head), c, cx)
+                                    .w_full()
+                                    .h(px(21.))
+                                    .px(px(5.))
+                                    .gap(px(3.))
+                                    .text_size(px(12.))
+                                    .bg(rgb(tint(c.bg, c.link, 18)))
+                                    .text_color(rgb(c.link))
+                                    .aria_label(tree.path.display().to_string())
+                                    .child(txt(name(&tree.path)).flex_1())
+                                    .child(icon("network"))
+                            }
+                        };
+                        Some(line().w_full().h(px(row)).child(button))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .size_full();
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(width))
+                .h(px(height))
+                .occlude()
+                .child(list),
+        )
+    }
 }
 
 fn labels_cell(
@@ -220,7 +367,7 @@ fn labels_cell(
                 .to_string_lossy()
                 .into_owned();
             return cell.child(
-                label_group(s, i, c, cx).child(
+                label_group(i, cx).child(
                     button(
                         ("tree-label", i),
                         tree_action(&s.t, tree, &commit.oid),
@@ -274,7 +421,16 @@ fn labels_cell(
             0.
         };
     let text = middle_label(&r.name, ((width - reserve) / 6.).max(4.) as usize);
-    let mut chips = label_group(s, i, c, cx);
+    let mut chips = if extra > 0
+        || pair
+        || linked.is_some()
+        || text != r.name
+        || r.name.width() as f32 * 7.6 > width - reserve
+    {
+        label_group(i, cx)
+    } else {
+        line().id(("ref-set", i)).max_w_full().h_full()
+    };
     if let Some(linked) = linked {
         chips = chips.child(
             button(
@@ -293,23 +449,15 @@ fn labels_cell(
         );
     }
     chips = chips.child(draggable(
-        button(("label", i), Action::Ref(index), c, cx)
+        chip(("label", i), index, hue, current, c, cx)
             .aria_label(r.full_name.clone())
-            .h(px(21.))
-            .px(px(4.))
-            .gap(px(3.))
-            .flex_shrink(1.)
-            .overflow_hidden()
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .bg(rgb(tint(c.bg, hue, if current { 24 } else { 16 })))
-            .text_color(rgb(hue))
             .when(current, |v| v.child(icon("check")))
             .child(txt(text).flex_shrink(1.))
             .when(show_kind, |v| v.child(icon(kind_icon(&r.kind))))
             .when(show_pair, |v| v.child(icon("cloud"))),
         r,
         c,
+        s,
         cx,
     ));
     if extra > 0 {
@@ -1067,7 +1215,10 @@ impl Gitik {
 
 #[cfg(test)]
 mod tests {
-    use super::{RefKind, Reference, Tab, middle_label, primary_label, read, visible_trees};
+    use super::{
+        Chip, RefKind, Reference, Tab, grouped_refs, middle_label, primary_label, read,
+        visible_trees,
+    };
 
     fn reference(kind: RefKind, name: &str) -> Reference {
         Reference {
@@ -1110,6 +1261,14 @@ mod tests {
         };
         let all = [0, 1, 2, 3];
         assert_eq!(primary_label(&tab, &all), Some((3, true, 2)));
+        assert_eq!(
+            grouped_refs(&tab, &all),
+            vec![
+                Chip::Ref(3, Some(1)),
+                Chip::Ref(2, None),
+                Chip::Ref(0, None)
+            ]
+        );
         assert_eq!(primary_label(&tab, &[0, 2, 3]), Some((3, false, 2)));
         assert_eq!(primary_label(&tab, &[0, 1, 2]), Some((2, false, 2)));
         assert_eq!(primary_label(&tab, &[0, 1]), Some((1, false, 1)));

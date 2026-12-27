@@ -29,6 +29,7 @@ pub enum Action {
     Choose(usize),
     Worktree(PathBuf),
     DiffLine(usize, bool),
+    Syntax(Option<String>),
     Page,
 }
 pub enum Menu {
@@ -77,7 +78,6 @@ pub const COMMANDS: &[&str] = &[
     "Go to parent",
     "Before push",
     "Push",
-    "Fetch",
     "Pull",
     "Create branch",
     "Create branch at revision",
@@ -198,6 +198,7 @@ impl Gitik {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.ui_seq += 1;
+        self.context = None;
         self.menu = None;
         self.plan = None;
         self.pending = None;
@@ -210,6 +211,8 @@ impl Gitik {
         self.ui_seq += 1;
         self.pull_picker = None;
         self.edit_branch = None;
+        self.expanded_refs = None;
+        self.context = None;
         self.menu = Some(m);
         self.pick = 0;
         self.palette_scroll = Default::default();
@@ -254,6 +257,24 @@ impl Gitik {
         self.dialog(Menu::List(title), w, cx);
         self.inputs(vec![("Type to filter…", String::new())], w, cx);
     }
+    pub fn context_menu(
+        &mut self,
+        title: &'static str,
+        mut entries: Vec<(String, Action)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialog(Menu::List(title), w, cx);
+        self.context = Some((
+            w.mouse_position(),
+            view::context::arrange(title, &mut entries),
+        ));
+        self.options = entries;
+        self.fields.clear();
+        if self.options.len() > 11 {
+            self.inputs(vec![("Filter actions", String::new())], w, cx);
+        }
+    }
     pub fn filtered(&self, cx: &App) -> Vec<usize> {
         let query = self
             .fields
@@ -279,15 +300,15 @@ impl Gitik {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.list(
-            title,
-            commands
-                .iter()
-                .map(|&label| (self.binding_label(label), Action::Run(label)))
-                .collect(),
-            w,
-            cx,
-        )
+        let entries = commands
+            .iter()
+            .map(|&label| (self.binding_label(label), Action::Run(label)))
+            .collect();
+        if matches!(title, "Commit & branch actions" | "File actions") {
+            self.context_menu(title, entries, w, cx)
+        } else {
+            self.list(title, entries, w, cx)
+        }
     }
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let v = self
@@ -469,7 +490,6 @@ impl Gitik {
                 untracked: k == "Stash including untracked",
                 keep_index: k == "Stash keeping index",
             },
-            "Fetch" => Op::Fetch(a0),
             "Prune" => Op::Prune(a0),
             "Pull" => self.prefs.pull.operation(a0),
             "Push" => Op::Push {
@@ -681,7 +701,10 @@ impl Gitik {
                         s.pending = Some(pending);
                         let typed = plan.confirm_name.is_some();
                         s.plan = Some(plan);
-                        if inline && !typed && matches!(s.pending, Some(Op::CreateBranch { .. })) {
+                        if !typed
+                            && (matches!(s.pending, Some(Op::FetchAll | Op::Fetch(_)))
+                                || (inline && matches!(s.pending, Some(Op::CreateBranch { .. }))))
+                        {
                             s.edit_branch = None;
                             s.execute(String::new(), w, cx);
                             return;
@@ -754,7 +777,11 @@ impl Gitik {
             return;
         }
         self.writing = true;
-        self.message = "Running Git…".into();
+        self.message = match &op {
+            Some(Op::FetchAll) => "Fetching all remotes…".into(),
+            Some(Op::Fetch(remote)) => format!("Fetching {remote}…"),
+            _ => "Running Git…".into(),
+        };
         self.worker(
             w,
             cx,
@@ -990,7 +1017,16 @@ impl Gitik {
             Action::Close(p) => self.close_tab(p, w, cx),
             Action::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.message = "Copied".into();
+                // A clipboard acknowledgement should not move the content under the pointer.
+                self.copy_notice = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1400))
+                        .await;
+                    let _ = this.update(cx, |s, cx| {
+                        s.copy_notice = None;
+                        cx.notify();
+                    });
+                }));
             }
             Action::Group(name) => {
                 let opening_trees = name == "Worktrees" && self.t.collapsed.contains("Worktrees");
@@ -1003,6 +1039,7 @@ impl Gitik {
             Action::Folder(key) => self.t.folder(key, self.tree),
             Action::Go(oid) => self.jump(oid, w, cx),
             Action::Ref(i) => {
+                self.expanded_refs = None;
                 self.t.reveal_reference(i);
                 if let Some(r) = self.t.refs.get(i) {
                     if let Some(pos) = self
@@ -1072,6 +1109,10 @@ impl Gitik {
                     self.pick = i;
                 }
             }
+            Action::Syntax(name) => {
+                self.t.syntax.forced = name;
+                self.highlight_patch(w, cx);
+            }
             Action::DiffLine(i, right) => {
                 self.t.cursor = i;
                 self.t.right = right;
@@ -1089,14 +1130,15 @@ impl Gitik {
                     move || {
                         let (file, patch) = read::compare_indexed(&path, &a, &b, ignore)?;
                         let diff = Diff::parse(&patch.text);
-                        Ok((file, patch, diff))
+                        let metrics = source::Metrics::measure(&diff);
+                        Ok((file, patch, diff, metrics))
                     },
                     move |s, r, w, cx| {
                         if s.patch_seq != seq {
                             return;
                         }
                         match r {
-                            Ok((file, patch, diff)) => {
+                            Ok((file, patch, diff, metrics)) => {
                                 s.working(w, cx);
                                 s.t.collision = true;
                                 s.t.viewing = true;
@@ -1106,7 +1148,13 @@ impl Gitik {
                                 s.t.pan = 0;
                                 s.t.patch_file = Some(file);
                                 s.t.patch = Some(patch);
-                                s.t.diff = diff;
+                                s.t.right =
+                                    s.split && diff.lines.iter().any(|line| line.new.is_some());
+                                s.t.diff = Arc::new(diff);
+                                s.t.syntax = Default::default();
+                                s.t.reader = Default::default();
+                                s.t.reader.metrics = metrics;
+                                s.highlight_patch(w, cx);
                                 s.t.code = Default::default();
                             }
                             Err(e) => s.message = e.to_string(),
@@ -1248,32 +1296,46 @@ impl Gitik {
                 w,
                 cx,
             ),
-            "File actions" => self.menu_commands(
-                "File actions",
-                &[
-                    "Copy path",
-                    "File history",
-                    "Blame line",
-                    "Stage",
-                    "Unstage",
-                    "Stage hunk",
-                    "Unstage hunk",
-                    "Discard hunk",
-                    "Discard",
-                    "Resolve conflict",
-                    "Use ours",
-                    "Use theirs",
-                    "Use working file",
-                    "Resolve as deleted",
-                ],
-                w,
-                cx,
-            ),
+            "File actions" => {
+                let mut items = vec![];
+                if self.t.viewing {
+                    items.extend(["Copy selected text", "Select all code", "Copy patch lines"]);
+                }
+                items.extend(["Copy path", "File history", "Blame line"]);
+                if self.t.working
+                    && !self.t.collision
+                    && let Some(file) = self.t.files.get(self.t.file)
+                {
+                    if file.conflict {
+                        items.extend([
+                            "Resolve conflict",
+                            "Use ours",
+                            "Use theirs",
+                            "Use working file",
+                            "Resolve as deleted",
+                        ]);
+                    } else if file.mode == Some(Mode::Staged) {
+                        items.push(if self.t.viewing {
+                            "Unstage hunk"
+                        } else {
+                            "Unstage"
+                        });
+                    } else {
+                        if self.t.viewing {
+                            items.extend(["Stage hunk", "Discard hunk"]);
+                        } else {
+                            items.push("Stage");
+                        }
+                        items.push("Discard");
+                    }
+                }
+                self.menu_commands("File actions", &items, w, cx)
+            }
             "Settings" => self.open_preferences(w, cx),
             "Activity logs" => self.open_activity(w, cx),
             "Undo" => self.prepare(Op::Undo, w, cx),
             "Redo" => self.prepare(Op::Redo, w, cx),
-            "Fetch all" => self.prepare(Op::FetchAll, w, cx),
+            "Fetch all" | "Fetch" => self.prepare(Op::FetchAll, w, cx),
             "Pull mode" => {
                 self.pull_picker = self
                     .pull_picker
@@ -1340,15 +1402,18 @@ impl Gitik {
                 if k == "Reset layout" {
                     self.side = 0.;
                     self.inspector = 0.;
-                } else if k.ends_with("sidebar") {
-                    self.side = (self.side + d).clamp(-80., 180.)
                 } else {
-                    self.inspector = (self.inspector + d).clamp(-100., 280.)
+                    self.step_panel(k.ends_with("sidebar"), d, w);
                 }
-                self.save("side", self.side.to_string());
-                self.save("inspector", self.inspector.to_string());
+                self.save_panels();
             }
+            "Syntax highlighting" => self.choose_language(w, cx),
+            "Copy selected text" => self.copy_diff(false, w, cx),
+            "Copy patch lines" => self.copy_diff(true, w, cx),
+            "Select all code" => self.select_code(),
             "Toggle split" => {
+                self.t.reader.clear();
+                self.t.anchor = None;
                 let old = self
                     .t
                     .diff
@@ -1356,6 +1421,16 @@ impl Gitik {
                     .map(|r| (r.hunk, r.offset));
                 self.split_auto = false;
                 self.split = !self.split;
+                self.t.right = self.split
+                    && old
+                        .and_then(|pos| {
+                            self.t
+                                .diff
+                                .lines
+                                .iter()
+                                .find(|line| (line.hunk, line.offset) == pos)
+                        })
+                        .is_none_or(|line| line.kind != '-');
                 self.save("split", if self.split { "yes" } else { "no" });
                 if let Some(old) = old {
                     self.t.cursor = (0..self.t.diff.count(self.split))
@@ -1416,6 +1491,10 @@ impl Gitik {
             "Dismiss" => self.message.clear(),
             "Mark reviewed" => self.mark(false, w, cx),
             "Back to graph" => {
+                self.patch_seq += 1;
+                self.t.reader = Default::default();
+                self.t.syntax = Default::default();
+                self.t.anchor = None;
                 self.t.viewing = false;
                 self.t.focus = Focus::Graph;
                 self.focus.focus(w, cx);
@@ -1718,7 +1797,7 @@ impl Gitik {
                 w,
                 cx,
             ),
-            "Fetch" | "Prune" | "Remove remote" | "Unshallow" | "Download LFS files" => {
+            "Prune" | "Remove remote" | "Unshallow" | "Download LFS files" => {
                 prompt(self, vec![("Remote", remote)])
             }
             "Deepen" => prompt(

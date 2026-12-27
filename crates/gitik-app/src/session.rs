@@ -828,20 +828,23 @@ impl Gitik {
             self.action(Action::Run("Resolve conflict"), w, cx);
             return;
         }
-        if self.split_auto {
-            self.split =
-                w.viewport_size().width >= px(if self.info_visible { 1210. } else { 950. });
-        }
+        self.focus.focus(w, cx);
         self.t.collision = false;
         self.t.focus = Focus::Diff;
         self.t.viewing = true;
+        if self.split_auto {
+            let width = f32::from(w.viewport_size().width);
+            self.split = width - self.panel_sizes(width).1 >= 945.;
+        }
         self.t.cursor = 0;
         self.t.anchor = None;
         self.t.pan = 0;
 
         self.t.patch = None;
         self.t.patch_file = None;
-        self.t.diff = Diff::default();
+        self.t.diff = Arc::default();
+        self.t.syntax = syntax::Syntax::default();
+        self.t.reader = Default::default();
         self.t.code = Default::default();
         self.patch_seq += 1;
         let seq = self.patch_seq;
@@ -869,17 +872,21 @@ impl Gitik {
                 };
                 let patch = read::patch(&path, &c, &f, ignore)?;
                 let diff = Diff::parse(&patch.text);
-                Ok((patch, f, diff))
+                let metrics = source::Metrics::measure(&diff);
+                Ok((patch, f, diff, metrics))
             },
-            move |s, r, _, _| {
+            move |s, r, w, cx| {
                 if seq != s.patch_seq {
                     return;
                 }
                 match r {
-                    Ok((p, f, d)) => {
+                    Ok((p, f, d, metrics)) => {
+                        s.t.reader.metrics = metrics;
                         s.t.patch = Some(p);
                         s.t.patch_file = Some(f);
-                        s.t.diff = d;
+                        s.t.right = s.split && d.lines.iter().any(|line| line.new.is_some());
+                        s.t.diff = Arc::new(d);
+                        s.highlight_patch(w, cx);
                         if let Some(pos) = s.t.restore_cursor.take() {
                             s.t.cursor = pos.min(s.t.diff.count(s.split).saturating_sub(1));
                             s.t.code.scroll_to_item(s.t.cursor, ScrollStrategy::Center);

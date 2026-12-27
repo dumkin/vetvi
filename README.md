@@ -26,7 +26,7 @@ Review the repository path, Git directory and shared directory before trusting a
 
 1. On the demo branch `feat/review`, use **Ctrl+B** to find local `main` and press **Enter**. This locates its tip while keeping the current working tree. Press **=** for the five commits since the common base.
 2. Press **Enter** to focus the file list and **Enter** again to open the selected patch. Use **[** and **]** to move between hunks. Press **Space** to mark the file reviewed and move to the next unreviewed file. Use **Resume review** in the command palette to return to the saved comparison.
-3. Press **Esc** to focus the file list, then **Esc** to return to the graph. Use **V** to pin a commit, choose another and press **=** to compare those exact trees.
+3. Press **Esc** once or click **×** beside the file tree to close the patch. Use **F6** to switch panes while the file is open. Use **V** to pin a commit, choose another and press **=** to compare those exact trees.
 4. Use **Before push** to check the two outgoing commits against the local tracking ref. Fetch explicitly to refresh the remote state. Use **W** to inspect four changed working files separately. A partially staged file appears in both groups.
 
 ![File review with old and new line numbers](docs/screenshots/review.png)
@@ -34,10 +34,14 @@ Review the repository path, Git directory and shared directory before trusting a
 ## Workspace
 
 - Open **Settings** from the tab bar or press **Ctrl+,**. Search by setting or use Tab to cycle sections. Choose the initial history size, graph density, timestamps, toolbar labels, worktree grouping, signing defaults, file tree and diff layout.
-- Use the eye next to a ref, folder or section to hide it. Hover for **Solo** or use **Shift+F10**. Stopping Solo restores previous visibility choices. A commit stays visible if another visible tip reaches it. Click a stash to jump to its graph row. The normal patch compares its tracked snapshot to the base.
-- Use **+** beside Remote or the pencil beside a remote to change fetch and optional push URLs. The Pull arrow sets the default action. Fast-forward only is the initial policy. Fetch all updates remote-tracking branches separately for each remote.
+- Hover over a ref or folder to reveal its eye. Hidden rows keep the crossed eye visible. Right-click a row or use **Shift+F10** for **Solo in graph**. Stopping Solo restores previous visibility choices. A commit stays visible if another visible tip reaches it. Click a stash to jump to its graph row. The normal patch compares its tracked snapshot to the base.
+- Click **Fetch all** to update remote-tracking branches immediately. Right-click the button, a remote or one of its branches to fetch from a single remote. Fetch leaves the checked-out branch and files in place. A completed fetch remains if a later remote fails.
+- Hover over **Remote** for **+**, or over a remote for the pencil to edit its fetch and optional push URLs. The Pull arrow sets the default action. Fast-forward only is the initial policy.
 - Open **Worktrees** to inspect paths, branches, linked status and locks. Open each checkout in its own tab. Use the section menu to create a worktree from an existing branch or a commit. Automatic status checks require trust.
-- Hover a label for the full set of refs. Use the graph gear for visible columns and drag a header divider or the line before commit messages to adjust widths.
+- Hover over a label to expand the other labels on that commit. Click a chip to locate it or right-click for its actions. Drag a branch onto a highlighted branch or tag to choose an operation at the drop point.
+- Drag either sidebar border to resize the pane. Double-click a border to restore its default width. Use the graph gear for visible columns and drag a header divider or the line before commit messages to adjust widths.
+- In **Unified** or **Split**, drag across the code, double-click a word or triple-click a line. Shift-click extends the selection. **Ctrl+C** copies the original text without line numbers or change markers. In Split, selection stays on the side where it started. Use the horizontal scrollbar or **Shift+wheel** for long lines.
+- Syntax highlighting runs locally. Click the language next to the file name to override detection. **Settings → Diff & review** controls highlighting and tab width. Very long lines, unsupported formats and large patches can use plain text.
 - **Shift+click** or **Shift+Up/Down** selects a contiguous range. The inspector lists those rows and compares the first parent of the bottom row with the top row. For a root it starts from an empty tree. Across parallel histories this can include changes outside the highlighted rows. Use **V** and **=** for an exact two-tree comparison.
 - **Branch** edits the label at the selected commit. Tab switches between creating only and creating with checkout. Enter or the checkmark submits the name directly. Use **Create branch at revision** for an explicit starting revision.
 - **Logs** shows a snapshot of the latest 1,000 Git process completions in this session across the application or for this checkout. Use F5 to refresh and Copy to copy filtered entries. The Operations tab shows the profile's saved operation history.
@@ -54,7 +58,8 @@ Use Command on macOS in place of Ctrl for application shortcuts. The recent-tab 
 | Move through history, choose a merge parent | J/K or arrows, Alt+Down |
 | Locate HEAD, working changes, center the lane | H, W, G |
 | Search the focused pane, repeat a patch search | /, F3 or Shift+F3 |
-| Open contextual actions, copy SHA, path or patch selection | Shift+F10, Ctrl+C |
+| Open contextual actions, copy SHA, path or selected code | Shift+F10, Ctrl+C |
+| Select all code in the active pane, copy complete patch lines with markers | Ctrl+A, Ctrl+Shift+C |
 | Previous or next file, select patch lines | P/N, Shift+Up or Shift+Down |
 | Stage, unstage, edit a commit message | S, U, C |
 | Submit a plan, confirm a reviewed operation | Ctrl+Enter |

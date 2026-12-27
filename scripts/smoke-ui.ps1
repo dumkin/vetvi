@@ -288,7 +288,7 @@ try {
     Start-Sleep -Milliseconds $OpenDelay
     Save-GitikFrame '04-diff'
     Invoke-GitikKey 27
-    Invoke-GitikKey 27
+    Save-GitikFrame '04-closed'
     if ($Extended) {
         # Pin the reviewed commit, compare against the next row, return to it.
         Invoke-GitikKey 86
@@ -307,7 +307,6 @@ try {
         # Preview staging the current hunk. Never confirm a write.
         Invoke-GitikKey 83
         Save-GitikFrame '05b-stage-preview'
-        Invoke-GitikKey 27
         Invoke-GitikKey 27
         Invoke-GitikKey 27
         Invoke-GitikKey 72

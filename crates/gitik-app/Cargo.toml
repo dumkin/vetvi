@@ -16,6 +16,9 @@ anyhow.workspace = true
 sha2.workspace = true
 gpui = "=0.3.0"
 gpui-kit = "=1.1.0"
+two-face = "0.5.3"
+unicode-width = "0.2"
+unicode-segmentation = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 directories = "6"
 notify = "8"

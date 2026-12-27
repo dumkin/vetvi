@@ -216,6 +216,8 @@ def package(args):
         check(binary.is_file(), f"Missing {binary}. Build the release executable first.")
         check(VERSION in output(binary, "--version").split(), "executable version mismatch")
     sbom, notices = inventory(metadata, triple)
+    if not args.inventory_only:
+        notices += "\n\n## Embedded code syntax and theme credits\n\n" + output(binary, "--syntax-notices") + "\n"
     dest.mkdir(parents=True, exist_ok=False)
     as_json(dest / (stem + ".cdx.json"), sbom)
     (dest / "THIRD-PARTY-NOTICES.md").write_text(notices, encoding="utf-8")

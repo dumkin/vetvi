@@ -8,7 +8,9 @@ This is the first local pre-release. The owner has deferred the license choice u
 
 - Browse a native commit graph with separate branch and tag labels, date and topology ordering, horizontal lane navigation and keyboard shortcuts.
 - Compare commits, branches and working changes. Review outgoing commits against a locally known destination before pushing.
-- Inspect unified or split patches, search within a patch, check file history and follow a line to its commit.
+- Inspect syntax-highlighted unified or split patches. Select and copy code, scroll long lines and close the file with one press of Esc.
+- Search within a patch, check file history and follow a line to its commit.
+- Fetch all remotes in one click or choose a single remote from a context menu. Drag the sidebar borders to resize them, hover over commit labels to expand the stack and drop a branch on a highlighted target to open actions at the pointer.
 - Manage branches, tags, worktrees and stashes. Stage individual changes, edit conflict blocks and review planned Git operations before confirming them.
 - Browse nested refs, filter graph tips, open linked worktrees, jump to stash rows, edit remotes and choose a pull policy.
 - Customize columns, compare a range, create a branch inline, inspect process timings and enable Gravatar in Settings.

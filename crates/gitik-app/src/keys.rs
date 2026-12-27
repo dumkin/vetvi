@@ -1,5 +1,5 @@
 use super::*;
-pub const SHORTCUTS: &str = "Ctrl / Cmd   ,   Settings      Z   Undo      Y / Shift+Z   Redo\nShift + click or ↑/↓   Select a commit range     Alt+Shift+C   Columns\nCtrl / Cmd   O  Open     P  Repositories     B  Branches     K  Commands\nCtrl+Tab   Recent tab      Ctrl+W   Close tab      F5   Refresh\nTab / F6   Next panel      Shift+F6   Previous panel      Esc   Back\n↑ ↓ or K J   Navigate      ←   Parent      →   Child      Alt+↓   Choose parent\nH   HEAD      W   Working tree      G   Center node      /   Search\nShift+←/→   Pan lanes      V   Pin base      =   Compare      Enter   Open\nSpace   Review file      N P   Next / previous file      [ ]   Hunk\nShift+↑/↓   Select lines      S   Stage      U   Unstage      C   Commit editor\nCtrl+Enter   Commit / confirm      Shift+F10   Actions      Ctrl+C   Copy\nInteractive rebase     Alt+↑/↓   Reorder     P E F D R S   Action";
+pub const SHORTCUTS: &str = "Ctrl / Cmd   ,   Settings      Z   Undo      Y / Shift+Z   Redo\nShift + click or ↑/↓   Select a commit range     Alt+Shift+C   Columns\nCtrl / Cmd   O  Open     P  Repositories     B  Branches     K  Commands\nCtrl+Tab   Recent tab      Ctrl+W   Close tab      F5   Refresh\nTab / F6   Next panel      Shift+F6   Previous panel      Esc   Back\n↑ ↓ or K J   Navigate      ←   Parent      →   Child      Alt+↓   Choose parent\nH   HEAD      W   Working tree      G   Center node      /   Search\nShift+←/→   Pan lanes      V   Pin base      =   Compare      Enter   Open\nSpace   Review file      N P   Next / previous file      [ ]   Hunk\nShift+↑/↓   Select lines      S   Stage      U   Unstage      C   Commit editor\nCtrl+Enter   Commit / confirm      Shift+F10   Actions      Ctrl+C   Copy text\nCtrl+A   Select all code     Ctrl+Shift+C   Copy patch lines\nInteractive rebase     Alt+↑/↓   Reorder     P E F D R S   Action";
 impl Gitik {
     fn cycle_tabs(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.writing || self.tabs.is_empty() {
@@ -71,12 +71,14 @@ impl Gitik {
                 (cur + shift) % n
             };
             for right in [self.t.right, !self.t.right] {
-                if d.row(self.split, row, right)
+                if source::index(d, self.split, row, right)
+                    .and_then(|i| d.lines.get(i))
                     .is_some_and(|l| l.text.to_lowercase().contains(&query))
                 {
                     self.t.cursor = row;
-                    self.t.right = right;
+                    self.t.right = self.split && right;
                     self.t.anchor = None;
+                    self.t.reader.clear();
                     self.t.code.scroll_to_item(row, ScrollStrategy::Center);
                     return;
                 }
@@ -137,12 +139,21 @@ impl Gitik {
         });
         if let Some(&pos) = indices.get(if forward { n } else { n.saturating_sub(1) }) {
             self.t.cursor = pos;
+            self.t.reader.clear();
             self.t.code.scroll_to_item(pos, ScrollStrategy::Top);
             self.t.anchor = None;
         }
     }
     pub fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = e.keystroke.key.as_str();
+        if self.expanded_refs.take().is_some() {
+            cx.notify();
+            if k == "escape" {
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+        }
         let m = e.keystroke.modifiers;
         let ctrl = m.control || (cfg!(target_os = "macos") && m.platform);
         let shift = m.shift;
@@ -157,6 +168,15 @@ impl Gitik {
             || self.edit.read(cx).is_composing()
             || self.draft.read(cx).is_composing()
         {
+            return;
+        }
+        if k == "escape" && cx.stop_active_drag(w) {
+            self.dragging_ref = None;
+            self.panel_origin = None;
+            self.columns.origin = None;
+            cx.notify();
+            cx.stop_propagation();
+            w.prevent_default();
             return;
         }
         if self.menu.is_none() && (self.special_key(e, w, cx) || self.column_key(e, w, cx)) {
@@ -225,8 +245,10 @@ impl Gitik {
                             .saturating_add_signed(d)
                             .min(len.saturating_sub(1));
                     }
-                    self.palette_scroll
-                        .scroll_to_item(self.pick, ScrollStrategy::Nearest);
+                    self.palette_scroll.scroll_to_item(
+                        self.pick.saturating_sub(self.tile_count(cx)),
+                        ScrollStrategy::Nearest,
+                    );
                 }
                 "tab" if !self.fields.is_empty() => {
                     let len = self.fields.len();
@@ -286,19 +308,9 @@ impl Gitik {
                 "t" => self.home(w, cx),
                 "w" => self.run("Close tab", w, cx),
                 "tab" => self.cycle_tabs(shift, w, cx),
-                "c" if self.t.focus == Focus::Diff => {
-                    let a = self.t.anchor.unwrap_or(self.t.cursor);
-                    let b = self.t.cursor;
-                    let text = (a.min(b)..=a.max(b))
-                        .filter_map(|i| {
-                            self.t
-                                .diff
-                                .row(self.split, i, self.t.right)
-                                .map(|l| l.text.as_str())
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    self.action(Action::Copy(text), w, cx)
+                "a" if self.t.viewing && self.t.focus == Focus::Diff => self.select_code(),
+                "c" if self.t.viewing && self.t.focus == Focus::Diff => {
+                    self.copy_diff(shift, w, cx)
                 }
                 "c" => self.run(
                     if self.t.focus == Focus::Files {
@@ -315,12 +327,8 @@ impl Gitik {
             match k {
                 "f5" => self.refresh(w, cx),
                 "escape" => {
-                    if self.t.viewing && self.t.focus == Focus::Diff {
-                        self.info_visible = true;
-                        self.t.focus = Focus::Files;
-                    } else if self.t.viewing {
-                        self.t.viewing = false;
-                        self.t.focus = Focus::Graph;
+                    if self.t.viewing {
+                        self.run("Back to graph", w, cx);
                     } else if self.t.highlight.is_some() {
                         self.t.highlight = None;
                     } else if !self.message.is_empty() {
@@ -399,12 +407,15 @@ impl Gitik {
                     self.run(if k == "left" { "Back" } else { "Forward" }, w, cx)
                 }
                 "left" | "right" if self.t.focus == Focus::Diff => {
-                    self.t.right = k == "right";
                     if shift {
-                        self.t.pan =
-                            self.t
-                                .pan
-                                .saturating_add_signed(if self.t.right { 8 } else { -8 });
+                        self.t.pan = self
+                            .t
+                            .pan
+                            .saturating_add_signed(if k == "right" { 8 } else { -8 })
+                            .min(self.t.reader.limit);
+                    } else if self.split {
+                        self.t.reader.clear();
+                        self.t.right = k == "right";
                     }
                 }
                 "left" | "right" if matches!(self.t.focus, Focus::Files | Focus::Refs) => {
@@ -491,6 +502,7 @@ impl Gitik {
                             }
                         }
                         Focus::Diff => {
+                            self.t.reader.clear();
                             if shift {
                                 self.t.anchor.get_or_insert(self.t.cursor);
                             } else {

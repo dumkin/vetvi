@@ -42,6 +42,7 @@ public static class GitikDemoPixels {
             return false;
         }
         // The QA profile uses the default dark palette and split view.
+        // Match the 11% insertion/deletion and 15% hunk tints in view/patch.rs.
         // Require wide bands of the actual row backgrounds. Font smoothing
         // can give neutral glyphs colored edges in either column.
         int green = 0, added = 0, removed = 0, header = 0, cursor = 0;
@@ -51,11 +52,11 @@ public static class GitikDemoPixels {
                 int i = y*stride + x*bpp;
                 int rgb = Marshal.ReadInt32(bitmap,i) & 0xffffff;
                 if (x >= w*40/100) {
-                    if (rgb == 0x223331) add++;
+                    if (rgb == 0x21312f) add++;
                     int g = (rgb >> 8) & 255;
                     if (g-(rgb >> 16) > 50 && g-(rgb & 255) > 27 && g > 90) green++;
-                } else if (rgb == 0x342930) remove++;
-                if (rgb == 0x303b4e) hunk++;
+                } else if (rgb == 0x32282e) remove++;
+                if (rgb == 0x2a3343) hunk++;
                 if (rgb == 0x2a3d5a) highlight++;
             }
             if (add > w/10) added++;

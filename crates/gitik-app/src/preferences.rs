@@ -43,6 +43,8 @@ pub struct Preferences {
     pub checkout: bool,
     pub sign: bool,
     pub ignore: bool,
+    pub syntax: bool,
+    pub tab: usize,
     pub toolbar: bool,
     pub date: usize,
     pub page: usize,
@@ -60,6 +62,12 @@ impl Preferences {
             checkout: db.get("checkout") != "no",
             sign: db.get("sign") == "yes",
             ignore: db.get("whitespace") == "yes",
+            syntax: db.get("syntax") != "no",
+            tab: match db.get("tab_width").as_str() {
+                "2" => 2,
+                "8" => 8,
+                _ => 4,
+            },
             toolbar: db.get("toolbar") != "no",
             groups: db.get("group_worktrees") != "no",
             date: db.get("date").parse::<usize>().unwrap_or_default().min(2),
@@ -182,7 +190,7 @@ impl Gitik {
         row(
             0,
             "Pull button",
-            "Choose what the toolbar previews. Fetch all leaves your working tree alone.",
+            "Choose what the Pull button does. Fetch all runs immediately.",
             &["Fetch all", "FF or merge", "FF only", "Rebase"],
             Some(p.pull.index()),
         );
@@ -285,6 +293,24 @@ impl Gitik {
             } else {
                 1 + self.split as usize
             }),
+        );
+        row(
+            3,
+            "Tab width",
+            "Indentation in the diff viewer. Copy preserves the original tabs.",
+            &["2", "4", "8"],
+            Some(match p.tab {
+                2 => 0,
+                8 => 2,
+                _ => 1,
+            }),
+        );
+        row(
+            3,
+            "Syntax highlighting",
+            "Color code in patches using local grammars. Select a language in the diff toolbar to override detection.",
+            BOOL,
+            Some(p.syntax as usize),
         );
         row(
             3,
@@ -415,6 +441,19 @@ impl Gitik {
                 } else {
                     Some("Toggle split")
                 }
+            }
+            "Tab width" => {
+                self.prefs.tab = [2, 4, 8][i];
+                self.save("tab_width", self.prefs.tab.to_string());
+                None
+            }
+            "Syntax highlighting" => {
+                self.prefs.syntax = yes;
+                self.save("syntax", value);
+                if self.t.viewing {
+                    self.highlight_patch(w, cx);
+                }
+                None
             }
             "File list" if self.tree != yes => Some("Toggle tree"),
             "Ignore whitespace" => {

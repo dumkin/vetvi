@@ -13,6 +13,7 @@ fn nav_control(
 ) -> Stateful<Div> {
     button((id, pos), action, c, cx)
         .aria_label(label)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .px(px(0.))
         .size(px(21.))
         .justify_center()
@@ -40,20 +41,24 @@ impl Gitik {
         let solo = self.t.solo.as_ref() == Some(&row.key);
         let closed = self.t.collapsed.contains(&row.key);
         let header = matches!(row.kind, Kind::Group(_));
-        let indent = (row.depth as f32 * 12.).min((width * 0.20).floor());
+        let indent = (row.depth.saturating_sub(1) as f32 * 15.).min((width * 0.27).floor());
         let group = SharedString::from(format!("nav-{pos}"));
         let active = ref_active || current_tree;
-        let bg = if selected {
-            c.select
+        let bg = if solo {
+            tint(c.panel, c.gold, 20)
         } else if active {
-            tint(c.panel, c.accent, 14)
+            tint(c.panel, c.green, if selected { 26 } else { 17 })
+        } else if selected {
+            c.select
         } else {
             c.panel
         };
         let color = if hidden {
             tint(c.panel, c.muted, 70)
-        } else if active || solo {
-            c.accent
+        } else if solo {
+            c.gold
+        } else if active {
+            c.txt
         } else if header {
             c.muted
         } else {
@@ -64,21 +69,14 @@ impl Gitik {
             .rounded_none()
             .w_full()
             .h(px(self.density + 2.))
-            .pl(px(7. + indent))
-            .pr(px(4.))
-            .gap(px(4.))
+            .pl(px(3.))
+            .pr(px(7.))
+            .gap(px(5.))
             .relative()
             .group(group.clone())
             .bg(rgb(bg))
             .text_color(rgb(color))
             .when(header, |v| v.border_t_1().border_color(rgb(c.edge)))
-            .when(row.container(), |v| {
-                v.child(icon(if closed {
-                    "chevron-right"
-                } else {
-                    "chevron-down"
-                }))
-            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |s, _, w, cx| {
@@ -94,7 +92,11 @@ impl Gitik {
         let ico = match row.kind {
             Kind::Group(symbol) => {
                 label = label.to_uppercase();
-                metric = row.count.to_string();
+                metric = if hidden || mixed {
+                    format!("{}/{}", row.visible, row.count)
+                } else {
+                    row.count.to_string()
+                };
                 details = format!("{}   {}", row.label, row.count);
                 let create = match row.key.as_str() {
                     "Local" => Some("Create branch"),
@@ -115,11 +117,13 @@ impl Gitik {
                 symbol
             }
             Kind::Folder => {
-                metric = row.count.to_string();
-                if closed { "folder" } else { "folder-open" }
+                if closed {
+                    "folder"
+                } else {
+                    "folder-open"
+                }
             }
             Kind::Remote => {
-                metric = row.count.to_string();
                 more = Some((
                     "pencil",
                     "Edit fetch and push URLs",
@@ -146,11 +150,9 @@ impl Gitik {
                         metric.push_str(&format!("↑{}", st.ahead))
                     }
                 }
-                if ref_active {
-                    "check"
-                } else if r.kind == RefKind::Tag {
+                if r.kind == RefKind::Tag {
                     "tag"
-                } else if r.worktree.is_some() {
+                } else if !ref_active && r.worktree.is_some() {
                     "network"
                 } else {
                     "git-branch"
@@ -188,12 +190,7 @@ impl Gitik {
                             .map_or(state.clone(), |(n, _)| format!("•{n}")),
                     }
                 };
-                more = Some((
-                    "ellipsis",
-                    "Worktree actions",
-                    Action::Nav(NavCommand::Menu(pos)),
-                ));
-                if current_tree { "check" } else { "network" }
+                "network"
             }
             Kind::Stash(i) => {
                 let stash = &self.t.stashes[i];
@@ -216,10 +213,92 @@ impl Gitik {
         } else {
             FontWeight::NORMAL
         };
+        let mut gutter = line().w(px(21.)).h(px(21.)).relative().justify_center();
+        if header {
+            el = el.child(line().w(px(21.)).justify_center().child(icon(if closed {
+                "chevron-right"
+            } else {
+                "chevron-down"
+            })));
+            if !visible_in_graph || (!hidden && !mixed && !solo) {
+                gutter = gutter.child(line().child(icon(ico)).when(visible_in_graph, |v| {
+                    v.group_hover(group.clone(), |v| v.opacity(0.))
+                }));
+            }
+        } else if active && !hidden && !solo {
+            gutter = gutter.child(
+                line()
+                    .justify_center()
+                    .size(px(15.))
+                    .rounded(px(3.))
+                    .bg(rgb(c.green))
+                    .text_color(rgb(c.bg))
+                    .child(icon("check"))
+                    .group_hover(group.clone(), |v| v.opacity(0.)),
+            );
+        }
+        if visible_in_graph {
+            let eye = if solo {
+                "circle-dot"
+            } else if hidden {
+                "eye-off"
+            } else if mixed {
+                "eye-closed"
+            } else {
+                "eye"
+            };
+            let (hint, action) = if solo {
+                ("Stop solo", Action::Run("Stop solo"))
+            } else {
+                (
+                    if hidden {
+                        "Show in graph"
+                    } else {
+                        "Hide in graph"
+                    },
+                    Action::Nav(NavCommand::Toggle(row.key.clone())),
+                )
+            };
+            let indicator = nav_control("nav-eye", pos, eye, hint, action, c, cx)
+                .absolute()
+                .left_0()
+                .top_0()
+                .text_color(rgb(if solo {
+                    c.gold
+                } else if hidden || mixed {
+                    c.muted
+                } else {
+                    c.green
+                }))
+                .when(!hidden && !mixed && !solo, |v| {
+                    v.opacity(0.).group_hover(group.clone(), |v| v.opacity(1.))
+                });
+            gutter = gutter.child(indicator);
+        }
         el = el
+            .child(gutter)
             .aria_label(details.clone())
-            .tooltip(move |w, cx| Tooltip::new(details.clone()).build(w, cx))
-            .when(!header || width >= 217., |v| v.child(icon(ico)))
+            .when(self.menu.is_none() && !cx.has_active_drag(), |v| {
+                v.tooltip(move |w, cx| Tooltip::new(details.clone()).build(w, cx))
+            })
+            .when(!header, |v| {
+                v.child(
+                    line()
+                        .pl(px(indent))
+                        .text_color(rgb(if hidden {
+                            color
+                        } else if active {
+                            c.green
+                        } else {
+                            c.muted
+                        }))
+                        .child(icon(if matches!(row.kind, Kind::Remote) && closed {
+                            "chevron-right"
+                        } else {
+                            ico
+                        })),
+                )
+            })
             .child(
                 txt(label)
                     .text_size(px(font))
@@ -228,8 +307,25 @@ impl Gitik {
                     .min_w_0(),
             )
             .when(locked, |v| v.child(icon("lock")));
+        let hover_control = |ctrl: Stateful<Div>| {
+            ctrl.opacity(0.)
+                .group_hover(group.clone(), |v| v.opacity(1.))
+        };
+        if let Some((ico, label, action)) = more {
+            el = el.child(hover_control(nav_control(
+                "nav-secondary",
+                pos,
+                ico,
+                label,
+                action,
+                c,
+                cx,
+            )));
+        }
         if !metric.is_empty() {
-            let color = if metric == "Clean" || metric == "✓" {
+            let color = if header {
+                c.link
+            } else if metric == "Clean" || metric == "✓" {
                 c.green
             } else if metric.contains("changed")
                 || metric.contains("conflict")
@@ -248,62 +344,19 @@ impl Gitik {
                     .flex_shrink_0(),
             )
         }
-        let right = if more.is_some() { 50. } else { 25. };
-        if let Some((ico, label, action)) = more {
-            el = el.child(nav_control("nav-secondary", pos, ico, label, action, c, cx));
-        }
-        if visible_in_graph {
-            let eye = if hidden {
-                "eye-off"
-            } else if mixed {
-                "eye-closed"
-            } else {
-                "eye"
-            };
-            let hint = if hidden {
-                "Show in graph"
-            } else {
-                "Hide in graph"
-            };
-            el = el.child(
-                nav_control(
-                    "nav-eye",
-                    pos,
-                    eye,
-                    hint,
-                    Action::Nav(NavCommand::Toggle(row.key.clone())),
-                    c,
-                    cx,
-                )
-                .when(!hidden && !mixed, |v| {
-                    v.opacity(0.52)
-                        .group_hover(group.clone(), |v| v.opacity(1.))
-                }),
-            );
-            let hint = if solo { "Stop solo" } else { "Solo in graph" };
-            el = el.child(
-                nav_control(
-                    "nav-solo",
-                    pos,
-                    "focus",
-                    hint,
-                    Action::Nav(NavCommand::Solo(row.key.clone())),
-                    c,
-                    cx,
-                )
-                .absolute()
-                .right(px(right))
-                .top(px((self.density - 19.) / 2.))
-                .bg(rgb(bg))
-                .when(solo, |v| v.text_color(rgb(c.accent)))
-                .when(!solo, |v| {
-                    v.opacity(0.)
-                        .group_hover(group, |v| v.opacity(1.).bg(rgb(c.hover)))
-                }),
-            );
+        if !header {
+            el = el.child(hover_control(nav_control(
+                "nav-more",
+                pos,
+                "ellipsis-vertical",
+                "Actions",
+                Action::Nav(NavCommand::Menu(pos)),
+                c,
+                cx,
+            )));
         }
         Some(if let Kind::Ref(i) = row.kind {
-            draggable(el, &self.t.refs[i], c, cx)
+            draggable(el, &self.t.refs[i], c, self, cx)
         } else {
             el
         })
@@ -329,6 +382,9 @@ impl Gitik {
             .as_ref()
             .map(|s| s.files.len().to_string())
             .unwrap_or_default();
+        let (visible, total) = self.t.explorer.refs;
+        let caption = self.t.solo_caption();
+        let filtered = !self.t.hidden.is_empty() || self.t.solo.is_some();
         col()
             .w(px(width))
             .flex_shrink_0()
@@ -340,16 +396,62 @@ impl Gitik {
                 c.edge
             }))
             .child(
-                div().p(px(9.)).child(
-                    tool("list-filter", "Filter branches", "Find branch", c, cx)
-                        .w_full()
-                        .text_color(rgb(c.muted))
-                        .bg(rgb(c.bg))
-                        .border_1()
-                        .border_color(rgb(c.edge))
-                        .child(fill())
-                        .child(mono("B")),
-                ),
+                col()
+                    .px(px(9.))
+                    .py(px(6.))
+                    .gap_1()
+                    .child(
+                        line()
+                            .h(px(24.))
+                            .gap_1()
+                            .text_size(px(12.))
+                            .when(self.t.solo.is_some(), |v| v.text_color(rgb(c.gold)))
+                            .child(
+                                div()
+                                    .id("visibility-caption")
+                                    .child(if self.t.solo.is_some() {
+                                        "Soloing"
+                                    } else {
+                                        "Viewing"
+                                    })
+                                    .when(!caption.is_empty(), |v| {
+                                        v.tooltip(move |w, cx| {
+                                            Tooltip::new(caption.clone()).build(w, cx)
+                                        })
+                                    }),
+                            )
+                            .child(
+                                mono(if filtered {
+                                    format!("{visible}/{total}")
+                                } else {
+                                    total.to_string()
+                                })
+                                .text_color(rgb(c.link)),
+                            )
+                            .child(fill())
+                            .when(self.t.solo.is_some(), |v| {
+                                v.child(
+                                    btn("Stop solo", "Stop solo", c, cx)
+                                        .px_1()
+                                        .text_size(px(12.)),
+                                )
+                            })
+                            .when(filtered && self.t.solo.is_none(), |v| {
+                                v.child(
+                                    btn("Show all", "Show all", c, cx).px_1().text_size(px(12.)),
+                                )
+                            }),
+                    )
+                    .child(
+                        tool("list-filter", "Filter branches", "Find branch", c, cx)
+                            .w_full()
+                            .text_color(rgb(c.muted))
+                            .bg(rgb(c.bg))
+                            .border_1()
+                            .border_color(rgb(c.edge))
+                            .child(fill())
+                            .child(mono("B")),
+                    ),
             )
             .child(
                 tool("folder", "Working tree", "Working tree", c, cx)
@@ -361,20 +463,6 @@ impl Gitik {
                 tool("git-graph", "Commit graph", "Commit graph", c, cx)
                     .when(!self.t.working, |v| v.bg(rgb(c.select))),
             )
-            .when(self.t.solo.is_some(), |v| {
-                v.child(
-                    line()
-                        .w_full()
-                        .px(px(7.))
-                        .h(px(30.))
-                        .gap(px(5.))
-                        .bg(rgb(tint(c.panel, c.accent, 11)))
-                        .text_color(rgb(c.accent))
-                        .child(icon("focus"))
-                        .child(txt(self.t.solo_caption()).flex_1().min_w_0())
-                        .child(btn("Stop solo", "Stop solo", c, cx).text_size(px(12.))),
-                )
-            })
             .child(div().flex_1().min_h_0().child(area))
             .child(tool("list-clock", "Reflog", "Reflog", c, cx))
     }

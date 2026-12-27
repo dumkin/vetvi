@@ -103,6 +103,10 @@ impl Gitik {
             return true;
         }
         if self.menu.is_none()
+            && !(self.t.viewing
+                && self.t.focus == Focus::Diff
+                && e.keystroke.key == "c"
+                && (e.keystroke.modifiers.control || e.keystroke.modifiers.platform))
             && !self.draft.read(cx).focus_handle(cx).is_focused(w)
             && let Some(key) = code
             && let Some(&command) = self.custom.get(&key)

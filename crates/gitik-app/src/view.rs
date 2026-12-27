@@ -1,17 +1,44 @@
+pub(crate) mod context;
 mod history;
+pub(crate) use history::ExpandedRefs;
 mod navigation;
 mod panels;
+pub(crate) mod patch;
+mod resize;
 use super::*;
 use gitik_core::graph::{Lane, Node};
 use gpui_kit::component::tooltip::Tooltip;
 
-const MONO: &str = if cfg!(windows) {
-    "Consolas"
-} else if cfg!(target_os = "macos") {
-    "Menlo"
-} else {
-    "monospace"
-};
+// GPUI's Linux renderer looks up family names literally, including "monospace".
+fn mono_font() -> &'static str {
+    CODE_FONT.get().copied().unwrap_or("monospace")
+}
+static CODE_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+pub(super) fn init_code_font(w: &Window) {
+    CODE_FONT.get_or_init(|| {
+        if cfg!(windows) {
+            return "Consolas";
+        }
+        if cfg!(target_os = "macos") {
+            return "Menlo";
+        }
+        let names = w.text_system().all_font_names();
+        [
+            "JetBrains Mono",
+            "Cascadia Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "Noto Sans Mono",
+            "Ubuntu Mono",
+            "Source Code Pro",
+            "Hack",
+            "Monospace",
+        ]
+        .into_iter()
+        .find(|candidate| names.iter().any(|name| name == candidate))
+        .unwrap_or("monospace")
+    });
+}
 #[derive(Copy, Clone)]
 struct Paint {
     bg: u32,
@@ -65,7 +92,7 @@ fn txt(s: impl Into<SharedString>) -> Div {
         .child(s.into())
 }
 fn mono(s: impl Into<SharedString>) -> Div {
-    txt(s).font_family(MONO).text_size(px(12.))
+    txt(s).font_family(mono_font()).text_size(px(12.))
 }
 fn icon(k: &str) -> impl IntoElement {
     gpui_kit::component::Icon::default()
@@ -177,75 +204,106 @@ impl Render for DragRef {
             .child(self.name.clone())
     }
 }
-fn draggable(el: Stateful<Div>, r: &Reference, c: Paint, cx: &Context<Gitik>) -> Stateful<Div> {
+fn draggable(
+    el: Stateful<Div>,
+    r: &Reference,
+    c: Paint,
+    s: &Gitik,
+    cx: &Context<Gitik>,
+) -> Stateful<Div> {
+    if r.object_type != "commit" {
+        return el;
+    }
     let item = DragRef {
         full: r.full_name.clone(),
         name: r.name.clone(),
         oid: r.oid.clone(),
     };
     let target = item.clone();
-    el.on_drag(item, |info, _, _, cx| cx.new(|_| info.clone()))
-        .drag_over::<DragRef>(move |v, _, _, _| {
-            v.bg(rgb(c.select)).border_1().border_color(rgb(c.link))
-        })
-        .on_drop(cx.listener(move |s, a: &DragRef, w, cx| {
-            if target.full == a.full {
-                return;
-            }
-            if ![a, &target].iter().all(|r| {
-                s.t.refs
-                    .iter()
-                    .any(|v| v.full_name == r.full && v.oid == r.oid)
-            }) {
-                s.message = "References changed. Start again.".into();
-                cx.notify();
-                return;
-            }
-            let mut options = vec![
-                (
-                    format!(
-                        "Compare {} with {} from their merge base",
-                        a.name, target.name
-                    ),
-                    Action::Review(Review::Branch {
-                        base: target.full.clone(),
-                        tip: a.full.clone(),
-                        merge_base: None,
-                    }),
+    let owner = cx.weak_entity();
+    let key = r.full_name.clone();
+    let available = s.dragging_ref.as_ref().is_some_and(|source| source != &key);
+    el.when(available, |v| {
+        v.bg(rgb(tint(c.panel, c.gold, 26)))
+            .text_color(rgb(c.gold))
+            .border_1()
+            .border_color(rgb(tint(c.panel, c.gold, 64)))
+    })
+    .on_drag(item, move |info, _, _, cx| {
+        let _ = owner.update(cx, |s, cx| {
+            s.expanded_refs = None;
+            s.dragging_ref = Some(info.full.clone());
+            cx.notify();
+        });
+        cx.stop_propagation();
+        cx.new(|_| info.clone())
+    })
+    .can_drop(move |a, _, _| a.downcast_ref::<DragRef>().is_some_and(|a| a.full != key))
+    .drag_over::<DragRef>(move |v, _, _, _| {
+        v.bg(rgb(tint(c.panel, c.green, 32)))
+            .text_color(rgb(c.txt))
+            .border_1()
+            .border_color(rgb(c.green))
+    })
+    .on_drop(cx.listener(move |s, a: &DragRef, w, cx| {
+        s.dragging_ref = None;
+        if target.full == a.full {
+            return;
+        }
+        if ![a, &target].iter().all(|r| {
+            s.t.refs
+                .iter()
+                .any(|v| v.full_name == r.full && v.oid == r.oid)
+        }) {
+            s.message = "References changed. Start again.".into();
+            cx.notify();
+            return;
+        }
+        let mut options = vec![
+            (
+                format!(
+                    "Compare {} with {} from their merge base",
+                    a.name, target.name
                 ),
-                (
-                    format!("Compare trees   {} → {}", target.name, a.name),
-                    Action::Review(Review::Trees {
-                        from: target.full.clone(),
-                        to: a.full.clone(),
-                    }),
-                ),
-            ];
-            let checked = format!("refs/heads/{}", s.t.branch());
-            if target.full == checked {
-                options.push((
-                    format!("Merge {} into {}", a.name, target.name),
-                    Action::Plan(Op::Merge(a.full.clone())),
-                ));
-            } else if target.full.starts_with("refs/heads/") {
-                options.push((
-                    format!("Switch to {} before merging", target.name),
-                    Action::Plan(Op::Switch(target.name.clone())),
-                ));
-            }
-            if a.full == checked {
-                options.push((
-                    format!("Rebase {} onto {}", a.name, target.name),
-                    Action::Plan(Op::Rebase(target.full.clone())),
-                ));
-            } else if a.full.starts_with("refs/heads/") {
-                options.push((
-                    format!("Switch to {} before rebasing", a.name),
-                    Action::Plan(Op::Switch(a.name.clone())),
-                ));
-            }
-            s.list("Branch actions", options, w, cx);
-        }))
+                Action::Review(Review::Branch {
+                    base: target.full.clone(),
+                    tip: a.full.clone(),
+                    merge_base: None,
+                }),
+            ),
+            (
+                format!("Compare trees   {} → {}", target.name, a.name),
+                Action::Review(Review::Trees {
+                    from: target.full.clone(),
+                    to: a.full.clone(),
+                }),
+            ),
+        ];
+        let checked = format!("refs/heads/{}", s.t.branch());
+        if target.full == checked {
+            options.push((
+                format!("Merge {} into {}", a.name, target.name),
+                Action::Plan(Op::Merge(a.full.clone())),
+            ));
+        } else if target.full.starts_with("refs/heads/") {
+            options.push((
+                format!("Switch to {} before merging", target.name),
+                Action::Plan(Op::Switch(target.name.clone())),
+            ));
+        }
+        if a.full == checked {
+            options.push((
+                format!("Rebase {} onto {}", a.name, target.name),
+                Action::Plan(Op::Rebase(target.full.clone())),
+            ));
+        } else if a.full.starts_with("refs/heads/") {
+            options.push((
+                format!("Switch to {} before rebasing", a.name),
+                Action::Plan(Op::Switch(a.name.clone())),
+            ));
+        }
+        s.context_menu("Branch actions", options, w, cx);
+    }))
 }
 
 impl Gitik {
@@ -344,7 +402,7 @@ impl Gitik {
         for (ico, label, cmd) in [
             ("undo-2", "Undo", "Undo"),
             ("redo-2", "Redo", "Redo"),
-            ("refresh-cw", "Fetch", "Fetch"),
+            ("refresh-cw", "Fetch all", "Fetch all"),
             ("arrow-down-to-line", "Pull", "Pull"),
             ("arrow-up-from-line", "Push", "Before push"),
             ("git-branch-plus", "Branch", "Create branch"),
@@ -357,6 +415,20 @@ impl Gitik {
                 continue;
             }
             let mut b = tool(ico, if labels { label } else { "" }, cmd, c, cx);
+            if cmd == "Fetch all" {
+                b =
+                    b.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
+                            let mut items = vec![("Fetch all".into(), Action::Run("Fetch all"))];
+                            items.extend(s.t.remotes.iter().map(|r| {
+                                (format!("Fetch {r}"), Action::Plan(Op::Fetch(r.clone())))
+                            }));
+                            s.context_menu("Fetch", items, w, cx);
+                        }),
+                    );
+            }
             let tip = if matches!(cmd, "Undo" | "Redo") {
                 let item = self.t.undo_status.as_ref().and_then(|v| {
                     if cmd == "Undo" {
@@ -919,55 +991,79 @@ impl Gitik {
         }
         panel
     }
-    fn diff_view(&self, c: Paint, cx: &Context<Self>) -> Div {
+    fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
+        let reader = &mut self.t.reader;
+        reader.columns = reader.metrics.widths[match self.prefs.tab {
+            2 => 0,
+            8 => 2,
+            _ => 1,
+        }];
+        let available = if self.split {
+            width / 2. - 84.
+        } else {
+            width - 134.
+        };
+        reader.limit = reader
+            .columns
+            .saturating_sub((available / (self.font * 0.62)).floor().max(1.) as usize);
+        self.t.pan = self.t.pan.min(reader.limit);
         let t = &self.t;
         let item = t.item();
+        let path = if t.collision {
+            "Index comparison   ·   Read only".into()
+        } else {
+            item.map(|v| v.path.clone()).unwrap_or_default()
+        };
+        let language = if !self.prefs.syntax {
+            "Plain Text"
+        } else if t.syntax.ink.language.is_empty() {
+            "Auto"
+        } else {
+            &t.syntax.ink.language
+        };
         let mut head = line()
-            .h(px(46.))
+            .h(px(40.))
             .px_2()
             .gap_2()
+            .bg(rgb(c.panel))
             .border_b_1()
             .border_color(rgb(c.edge))
-            .child(tool("arrow-left", "Graph", "Back to graph", c, cx))
             .child(icon("file"))
             .child(
-                txt(if t.collision {
-                    "Index comparison   ·   Read only".into()
-                } else {
-                    item.map(|v| v.path.clone()).unwrap_or_default()
-                })
-                .flex_1()
-                .font_weight(FontWeight::MEDIUM),
+                txt(path.clone())
+                    .id("diff-path")
+                    .flex_1()
+                    .font_weight(FontWeight::MEDIUM)
+                    .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx)),
             );
         if let Some(p) = &t.patch {
             head = head
                 .child(mono(format!("+{}", p.additions)).text_color(rgb(c.green)))
                 .child(mono(format!("−{}", p.deletions)).text_color(rgb(c.red)));
         }
-        head = head
-            .child(
-                btn(
-                    if self.split { "Unified" } else { "Split" },
-                    "Toggle split",
-                    c,
-                    cx,
-                )
-                .border_1()
-                .border_color(rgb(c.edge)),
-            )
-            .child(btn(
-                if self.ignore {
-                    "Show spaces"
-                } else {
-                    "Ignore spaces"
-                },
-                "Toggle whitespace",
-                c,
-                cx,
-            ))
-            .child(tool("chevron-up", "", "Previous hunk", c, cx))
-            .child(tool("chevron-down", "", "Next hunk", c, cx))
-            .child(tool("ellipsis", "", "File actions", c, cx));
+        if self.prefs.syntax && width > 480. && !t.diff.lines.is_empty() {
+            let hint = if t.syntax.ink.partial {
+                "Limited highlighting for a large patch · Choose language"
+            } else {
+                "Choose language for this patch"
+            };
+            head = head.child(
+                button("patch-language", Action::Run("Syntax highlighting"), c, cx)
+                    .child(txt(language.to_owned()).max_w(px(132.)))
+                    .child(icon("chevron-down"))
+                    .text_color(rgb(if t.syntax.ink.partial {
+                        c.gold
+                    } else {
+                        c.muted
+                    }))
+                    .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx)),
+            );
+        }
+        head = head.child(
+            tool("x", "", "Back to graph", c, cx)
+                .aria_label("Close diff")
+                .tooltip(|w, cx| Tooltip::new("Close diff   Esc").build(w, cx)),
+        );
         let mode = item.and_then(|f| f.mode);
         let (from, to) = if t.collision
             && let Some(f) = &t.patch_file
@@ -990,24 +1086,96 @@ impl Gitik {
         } else {
             ("Old", "New")
         };
-        let mut container = col().flex_1().child(head).child(
-            line()
-                .h(px(35.))
-                .px_3()
-                .bg(rgb(c.panel))
-                .child(mono(format!("A   {from}")).flex_1())
-                .child(mono(format!("B   {to}")).flex_1())
-                .when(t.working && !t.collision, |v| {
-                    v.child(if mode == Some(Mode::Staged) {
-                        btn("Unstage hunk", "Unstage hunk", c, cx)
-                    } else {
-                        btn("Stage hunk", "Stage hunk", c, cx)
+        let mut controls = line()
+            .h(px(40.))
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(c.edge));
+        let mut modes = line().border_1().border_color(rgb(c.edge)).rounded(px(5.));
+        for (split, ico, label) in [
+            (false, "text-align-justify", "Unified"),
+            (true, "columns-2", "Split"),
+        ] {
+            modes = modes.child(
+                line()
+                    .id(label)
+                    .h(px(26.))
+                    .px_2()
+                    .gap_1()
+                    .cursor_pointer()
+                    .rounded(px(4.))
+                    .aria_label(label)
+                    .when(split == self.split, |v| {
+                        v.bg(rgb(c.select)).text_color(rgb(c.link))
                     })
+                    .when(split != self.split, |v| {
+                        v.hover(move |v| v.bg(rgb(c.hover)))
+                    })
+                    .child(icon(ico))
+                    .when(width > 735., |v| v.child(label))
+                    .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if s.split != split {
+                            s.run("Toggle split", w, cx)
+                        }
+                    })),
+            );
+        }
+        controls = controls
+            .child(modes)
+            .child(
+                tool(
+                    "pilcrow",
+                    if width > 850. { "Ignore spaces" } else { "" },
+                    "Toggle whitespace",
+                    c,
+                    cx,
+                )
+                .when(self.ignore, |v| {
+                    v.bg(rgb(c.select)).text_color(rgb(c.accent))
                 })
-                .when(!t.working, |v| {
-                    v.child(btn("Reviewed   Space", "Mark reviewed", c, cx))
-                }),
-        );
+                .tooltip(|w, cx| Tooltip::new("Ignore whitespace changes").build(w, cx)),
+            )
+            .when(width > 600., |v| {
+                v.child(
+                    mono(format!("{from} → {to}"))
+                        .flex_1()
+                        .text_color(rgb(c.muted))
+                        .pl_2(),
+                )
+            })
+            .when(width <= 600., |v| v.child(fill()))
+            .when(t.working && !t.collision && width > 520., |v| {
+                v.child(if mode == Some(Mode::Staged) {
+                    btn("Unstage hunk", "Unstage hunk", c, cx)
+                } else {
+                    btn("Stage hunk", "Stage hunk", c, cx)
+                })
+            })
+            .when(!t.working && width > 480., |v| {
+                v.child(
+                    tool(
+                        "circle-check",
+                        if width > 960. { "Reviewed" } else { "" },
+                        "Mark reviewed",
+                        c,
+                        cx,
+                    )
+                    .when(self.marked(t.file), |el| el.text_color(rgb(c.green)))
+                    .tooltip(|w, cx| Tooltip::new("Mark reviewed   Space").build(w, cx)),
+                )
+            })
+            .child(
+                tool("chevron-up", "", "Previous hunk", c, cx)
+                    .tooltip(|w, cx| Tooltip::new("Previous hunk   [").build(w, cx)),
+            )
+            .child(
+                tool("chevron-down", "", "Next hunk", c, cx)
+                    .tooltip(|w, cx| Tooltip::new("Next hunk   ]").build(w, cx)),
+            )
+            .child(tool("ellipsis", "", "File actions", c, cx));
+        let mut container = col().flex_1().overflow_hidden().child(head).child(controls);
         let Some(p) = &t.patch else {
             return container.child(div().p_4().child("Loading patch…"));
         };
@@ -1033,95 +1201,7 @@ impl Gitik {
                 p.text.chars().take(1500).collect()
             }));
         }
-        let rows = uniform_list(
-            "patch",
-            t.diff.count(self.split),
-            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                let a = s.t.anchor.unwrap_or(s.t.cursor);
-                let b = s.t.cursor;
-                range
-                    .map(|i| {
-                        let mut row = line()
-                            .id(("change", i))
-                            .h(px(s.density - 3.))
-                            .w_full()
-                            .font_family(MONO);
-                        let head =
-                            s.t.diff
-                                .row(s.split, i, true)
-                                .is_some_and(|r| r.kind == '@');
-                        for right in [false, true] {
-                            if right && (!s.split || head) {
-                                continue;
-                            }
-                            let index = if s.split {
-                                let (a, b) = s.t.diff.pairs[i];
-                                if right { b } else { a }
-                            } else {
-                                Some(i)
-                            };
-                            let l = index.and_then(|v| s.t.diff.lines.get(v));
-                            let color = match l.map(|v| v.kind) {
-                                Some('+') => c.green,
-                                Some('-') => c.red,
-                                Some('@') => c.link,
-                                None => c.edge,
-                                _ => c.bg,
-                            };
-                            let selected = (a.min(b)..=a.max(b)).contains(&i);
-                            let mut cell = button(
-                                ("line", i * 2 + usize::from(right)),
-                                Action::DiffLine(i, right),
-                                c,
-                                cx,
-                            )
-                            .rounded_none()
-                            .flex_1()
-                            .flex_shrink(1.)
-                            .h_full()
-                            .overflow_hidden()
-                            .bg(rgb(tint(c.bg, color, if head { 20 } else { 12 })))
-                            .when(selected, |v| v.bg(rgb(c.select)))
-                            .when(right, |v| v.border_l_1().border_color(rgb(c.edge)));
-                            if let Some(l) = l {
-                                if !head {
-                                    for (side, n) in [(false, l.old), (true, l.new)] {
-                                        if !s.split || right == side {
-                                            cell = cell.child(
-                                                mono(n.map(|v| v.to_string()).unwrap_or_default())
-                                                    .w(px(38.))
-                                                    .text_right()
-                                                    .text_color(rgb(c.muted))
-                                                    .flex_shrink_0(),
-                                            );
-                                        }
-                                    }
-                                }
-                                let text = l
-                                    .text
-                                    .chars()
-                                    .skip(s.t.pan)
-                                    .take(2000)
-                                    .collect::<String>()
-                                    .replace('\t', "    ");
-                                cell = cell.child(txt(text).text_color(rgb(if head {
-                                    c.link
-                                } else if matches!(l.kind, '+' | '-') {
-                                    color
-                                } else {
-                                    c.txt
-                                })));
-                            }
-                            row = row.child(cell);
-                        }
-                        row
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&t.code)
-        .size_full();
-        container.child(rows)
+        container.child(self.patch_rows(width, c, cx))
     }
     fn home_view(&self, c: Paint, cx: &Context<Self>) -> Div {
         let mut paths = col().id("recent").overflow_y_scroll();
@@ -1188,6 +1268,9 @@ impl Gitik {
         )
     }
     fn modal(&self, m: &Menu, c: Paint, w: &Window, cx: &Context<Self>) -> Div {
+        if let (Some((anchor, _)), Menu::List(title)) = (self.context, m) {
+            return self.context_view(anchor, title, c, w, cx);
+        }
         let height: f32 = w.viewport_size().height.into();
         let mut box_ui = col()
             .id("dialog")
@@ -1263,7 +1346,7 @@ impl Gitik {
             Menu::Trust(loc, _) => {
                 ok = "Trust and open";
                 box_ui=box_ui.child(div().child("Git commands may use repository configuration, filters and hooks. Only trust repositories from a known source."))
-       .child(div().font_family(MONO).p_3().bg(rgb(c.bg)).child(format!("Folder   {}\nGit      {}\nShared   {}",display_path(&loc.root),display_path(&loc.git_dir),display_path(&loc.common_dir))));
+       .child(div().font_family(mono_font()).p_3().bg(rgb(c.bg)).child(format!("Folder   {}\nGit      {}\nShared   {}",display_path(&loc.root),display_path(&loc.git_dir),display_path(&loc.common_dir))));
             }
             Menu::Form(_, hints) => {
                 for (hint, f) in hints.iter().zip(&self.fields) {
@@ -1409,7 +1492,7 @@ impl Gitik {
                                         .id(key)
                                         .overflow_scroll()
                                         .p_2()
-                                        .font_family(MONO)
+                                        .font_family(mono_font())
                                         .text_size(px(12.))
                                         .child(body.to_owned()),
                                 )
@@ -1586,38 +1669,81 @@ impl Render for Gitik {
                 ".SystemUIFont"
             })
             .capture_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                s.drag_code(e, w, cx);
+                if s.expanded_refs
+                    .as_ref()
+                    .is_some_and(|stack| !stack.contains(e.position))
+                {
+                    s.expanded_refs = None;
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|s, _, _, cx| {
+                if s.expanded_refs.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.t.reader.stop()),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.t.reader.stop()),
+            )
             .on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, w, cx| {
                 if matches!(s.menu, Some(Menu::Cycle)) && !e.modifiers.control {
                     s.finish_cycle(w, cx);
                 }
             }))
             .child(self.top(c, width, cx));
-        let left = if self.nav_visible && !self.t.viewing {
-            (width * 0.15 + self.side).clamp(172., 350.)
-        } else {
-            0.
-        };
-        let right = if self.info_visible {
-            (width * 0.208 + self.inspector).clamp(277., (width - left - 350.).clamp(277., 640.))
-        } else {
-            0.
-        };
+        let (left, right) = self.panel_sizes(width);
+        if !cx.has_active_drag() {
+            self.dragging_ref = None;
+        }
         if let Some(panel) = &self.settings {
             root = root.child(self.preferences_view(panel, c, cx));
         } else if self.t.key.is_empty() {
             root = root.child(self.home_view(c, cx));
         } else {
-            let mut main = div().flex().flex_1().min_h_0().overflow_hidden();
+            let mut main = div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .relative()
+                .on_drag_move(cx.listener(Self::resize_panel));
             if left > 0. {
                 main = main.child(self.sidebar(c, left, cx));
             }
             if self.t.viewing {
-                main = main.child(self.diff_view(c, cx));
+                main = main.child(self.diff_view(width - right, c, cx));
             } else {
                 main = main.child(self.graph_view(c, width - left - right, cx));
             }
             if right > 0. {
                 main = main.child(self.inspector(c, right, cx));
+            }
+            if left > 0. {
+                main = main.child(resize::handle(
+                    resize::Edge::Left,
+                    left,
+                    right,
+                    width,
+                    c,
+                    cx,
+                ));
+            }
+            if right > 0. {
+                main = main.child(resize::handle(
+                    resize::Edge::Right,
+                    left,
+                    right,
+                    width,
+                    c,
+                    cx,
+                ));
             }
             root = root.child(main);
         }
@@ -1651,7 +1777,9 @@ impl Render for Gitik {
                     .child(tool("x", "", "Dismiss", c, cx)),
             );
         }
-        let status = if self.settings.is_some() {
+        let status = if self.copy_notice.is_some() {
+            "Copied to clipboard".to_owned()
+        } else if self.settings.is_some() {
             "Settings    ·    Ctrl+F   Search     Tab   Section     Esc   Back".to_owned()
         } else if let Some(edit) = &self.edit_branch {
             format!(
@@ -1687,6 +1815,13 @@ impl Render for Gitik {
     .child(mono(short(&self.t.oid()).to_owned())).child(txt(status).text_color(rgb(c.link))).child(fill())
     .when(width>1120. && self.edit_branch.is_none() && self.settings.is_none(),|v|v.child(txt(if self.t.viewing{"[ ]   Hunks       N P   Files       Space   Reviewed       Esc   Back"}else if self.t.working{"S   Stage       U   Unstage       C   Commit"}else{"← →   Parents / children       V   Pin base       =   Compare       W   Working tree"}).text_color(rgb(c.muted))))
     .child(tool("keyboard","Shortcuts  ?","Shortcuts",c,cx)));
+        if self.expanded_refs.is_some() {
+            if let Some(chips) = self.ref_chips(c, w, cx) {
+                root = root.child(chips);
+            } else {
+                self.expanded_refs = None;
+            }
+        }
         if let Some(log) = &self.activity {
             root = root.child(self.activity_view(log, c, cx));
         }
