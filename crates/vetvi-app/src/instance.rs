@@ -239,19 +239,14 @@ fn decode(bytes: Vec<u8>) -> Result<Option<PathBuf>> {
 }
 
 fn endpoint(profile: &Path) -> Result<PathBuf> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(profile)?;
-    let info = fs::symlink_metadata(profile)?;
-    ensure!(info.is_dir(), "Expected a local profile directory.");
     let dir = profile.join(ENDPOINT);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700).recursive(true).create(profile)?;
+        let info = fs::symlink_metadata(profile)?;
+        ensure!(info.is_dir(), "Expected a local profile directory.");
         // SAFETY: geteuid returns the effective UID and has no preconditions.
         let uid = unsafe { libc::geteuid() };
         ensure!(
@@ -348,7 +343,6 @@ mod windows {
     }
 
     pub(super) fn private_directory(profile: &Path, dir: &Path) -> Result<()> {
-        let name: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
         let mut token = null_mut();
         let mut length = 0;
         // The token buffer needs pointer alignment. The SID lives inside it
@@ -375,7 +369,6 @@ mod windows {
             result?;
             (*user).User.Sid
         };
-        verify(profile, sid, false)?;
         let mut acl_storage = [0u32; 32];
         let acl = acl_storage.as_mut_ptr().cast::<ACL>();
         let mut descriptor = SECURITY_DESCRIPTOR {
@@ -390,10 +383,9 @@ mod windows {
             lpSecurityDescriptor: addr_of_mut!(descriptor).cast(),
             bInheritHandle: 0,
         };
-        // SAFETY: this is an absolute descriptor. Its owner, DACL and UTF-16
-        // path outlive CreateDirectoryW. The ACL grants only the caller's SID,
-        // including for files created by SQLite inside the directory.
-        let created = unsafe {
+        // SAFETY: the aligned ACL buffer has room for the header and one
+        // inheritable entry containing even the largest supported user SID.
+        unsafe {
             check(InitializeAcl(
                 acl,
                 size_of_val(&acl_storage) as u32,
@@ -406,15 +398,29 @@ mod windows {
                 FILE_ALL_ACCESS,
                 sid,
             ))?;
-            CreateDirectoryW(name.as_ptr(), &attributes)
-        };
-        if created == 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(error.into());
-            }
         }
-        verify(dir, sid, true)
+        // An elevated token can default to a group owner. Create both leaf
+        // directories with the user's SID from the start. Never take ownership
+        // of an existing profile or replace its permissions.
+        if let Some(parent) = profile.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        for (path, is_endpoint) in [(profile, false), (dir, true)] {
+            let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+            ensure!(!name.contains(&0), "Invalid profile path.");
+            name.push(0);
+            // SAFETY: the terminated path, absolute descriptor, owner SID
+            // and ACL are all alive for the duration of CreateDirectoryW.
+            let created = unsafe { CreateDirectoryW(name.as_ptr(), &attributes) };
+            if created == 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error.into());
+                }
+            }
+            verify(path, sid, is_endpoint || created != 0)?;
+        }
+        Ok(())
     }
 
     fn verify(path: &Path, sid: PSID, exclusive: bool) -> Result<()> {
@@ -521,19 +527,20 @@ mod tests {
             return Ok(());
         }
         let temp = tempfile::tempdir()?;
-        let instance = acquire(temp.path(), None)?.unwrap();
+        let profile = temp.path().join("profile");
+        let instance = acquire(&profile, None)?.unwrap();
         // Spawn only this Rust test in the child, never the application.
         let result = Command::new(std::env::current_exe()?)
             .args(["--exact", thread::current().name().unwrap()])
-            .current_dir(temp.path())
-            .env(CHILD, temp.path())
+            .current_dir(&profile)
+            .env(CHILD, &profile)
             .output()?;
         assert!(result.status.success(), "{result:?}");
         let requested = next(&instance).unwrap();
         assert_eq!(requested.file_name().unwrap(), "project");
         assert_eq!(
             requested.parent().unwrap().canonicalize()?,
-            temp.path().canonicalize()?
+            profile.canonicalize()?
         );
         Ok(())
     }
@@ -541,13 +548,14 @@ mod tests {
     #[test]
     fn simultaneous_launches_elect_one_primary() -> Result<()> {
         let tmp = tempfile::tempdir()?;
+        let profile = tmp.path().join("new").join("profile");
         let barrier = std::sync::Barrier::new(6);
         let mut results = thread::scope(|scope| {
             let jobs: Vec<_> = (0..6)
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        acquire(tmp.path(), None)
+                        acquire(&profile, None)
                     })
                 })
                 .collect();
@@ -566,14 +574,16 @@ mod tests {
     #[test]
     fn stale_requests_are_discarded_and_profile_is_untouched() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let user_data = tmp.path().join("profile.sqlite3");
+        let profile = tmp.path().join("profile");
+        let dir = endpoint(&profile)?;
+        let user_data = profile.join("profile.sqlite3");
         fs::write(&user_data, b"existing profile")?;
-        drop(acquire(tmp.path(), None)?);
-        let db = Connection::open(tmp.path().join(ENDPOINT).join("requests.sqlite3"))?;
+        drop(acquire(&profile, None)?);
+        let db = Connection::open(dir.join("requests.sqlite3"))?;
         db.execute("INSERT INTO queue VALUES (?1)", [encode(Some(tmp.path()))?])?;
         drop(db);
-        let primary = acquire(tmp.path(), None)?.unwrap();
-        assert!(acquire(tmp.path(), None)?.is_none());
+        let primary = acquire(&profile, None)?.unwrap();
+        assert!(acquire(&profile, None)?.is_none());
         assert_eq!(next(&primary), None);
         assert_eq!(fs::read(user_data)?, b"existing profile");
         Ok(())
@@ -582,11 +592,12 @@ mod tests {
     #[test]
     fn refuses_links_and_non_private_directories() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let dir = endpoint(tmp.path())?;
+        let profile = tmp.path().join("profile");
+        let dir = endpoint(&profile)?;
         let target = tmp.path().join("untouched");
         fs::write(&target, b"unchanged")?;
         fs::hard_link(&target, dir.join("requests.sqlite3"))?;
-        let error = acquire(tmp.path(), None)
+        let error = acquire(&profile, None)
             .err()
             .expect("hard link was accepted");
         assert!(error.to_string().contains("Linked activation"), "{error}");
