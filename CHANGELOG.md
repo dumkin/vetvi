@@ -1,8 +1,8 @@
-# Gitik changelog
+# Vetvi changelog
 
 ## 0.1.0
 
-First desktop release of Gitik, licensed under [AGPL-3.0-only](LICENSE).
+First desktop release of Vetvi, licensed under [AGPL-3.0-only](LICENSE).
 
 ### Added
 
@@ -25,14 +25,13 @@ First desktop release of Gitik, licensed under [AGPL-3.0-only](LICENSE).
 - Browse nested refs, filter graph tips, open linked worktrees, jump to stash rows, edit remotes and choose a pull policy.
 - Customize columns, compare a range, create a branch inline, inspect process timings and enable Gravatar in Settings.
 - Preview guarded undo and redo for supported local operations. See [storage and privacy](docs/undo.md).
-- Restore repository tabs and drafts. A cached first page can appear while Gitik verifies the current history.
+- Restore repository tabs and drafts. A cached first page can appear while Vetvi verifies the current history.
 
 ### Fixed during development
 
 - Fetching remote refs could invalidate unrelated local undo history. A missed working-tree update could leave the current view stale after closing a menu.
 - Repeated key events could toggle the same action more than once. A short name shared by a tag and a branch could select the wrong revision.
 - Checkout protects ignored files. Worktree removal checks detached commits even when Git stores refs in reftable.
-
 - Closing a long, partially read history could leave Git for Windows waiting on a full output pipe.
 - A new parent lane could receive the same color as the adjacent merge node when that node's lane ended.
 
@@ -44,4 +43,4 @@ First desktop release of Gitik, licensed under [AGPL-3.0-only](LICENSE).
 
 ### Compatibility and recovery
 
-There is no earlier supported build or profile migration. Development profiles may change between revisions. Use a separate `--profile` directory for each build you test. To return to a previous local build, finish active Git operations, close Gitik and reopen that build with its own compatible profile. Switching builds leaves repository changes in place.
+There is no earlier supported build or profile migration. Development profiles may change between revisions. Use a separate `--profile` directory for each build you test. To return to a previous local build, finish active Git operations, close Vetvi and reopen that build with its own compatible profile. Switching builds leaves repository changes in place.

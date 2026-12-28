@@ -1,0 +1,277 @@
+//! A confirmed Git write outlives the tab generation that started it. Keep
+//! its result, trust identity and draft separate from the next active tab.
+use super::*;
+use std::collections::VecDeque;
+
+const LIMIT: usize = 2;
+
+struct Running {
+    generation: u64,
+    path: PathBuf,
+    common: Option<PathBuf>,
+    key: String,
+    kind: &'static str,
+    keep_open: bool,
+    draft: Option<(String, String)>,
+}
+
+struct Outcome {
+    path: PathBuf,
+    key: String,
+    failed: bool,
+    message: String,
+}
+
+#[derive(Default)]
+pub struct Writes {
+    running: Vec<Running>,
+    results: VecDeque<Outcome>,
+}
+
+impl Writes {
+    pub fn any(&self) -> bool {
+        !self.running.is_empty()
+    }
+    pub fn full(&self) -> bool {
+        self.running.len() >= LIMIT
+    }
+    pub fn busy(&self, common: &Path) -> bool {
+        self.running
+            .iter()
+            .any(|job| job.common.as_deref() == Some(common))
+    }
+    pub fn keep_open(&self) -> bool {
+        self.running.iter().any(|job| job.keep_open)
+    }
+    pub fn progress(&self, path: &Path) -> Option<&'static str> {
+        self.running
+            .iter()
+            .find(|job| job.path == path)
+            .map(|job| job.kind)
+    }
+    pub fn failed(&self, path: &Path) -> bool {
+        self.results.iter().any(|r| r.path == path && r.failed)
+    }
+    pub fn forget(&mut self, path: &Path) {
+        self.results.retain(|r| r.path != path);
+    }
+    pub fn take(&mut self, path: &Path, key: &str) -> Option<String> {
+        let i = self.results.iter().position(|r| r.path == path)?;
+        let outcome = self.results.remove(i)?;
+        (outcome.key == key).then_some(outcome.message)
+    }
+    fn remember(&mut self, outcome: Outcome) {
+        self.forget(&outcome.path);
+        self.results.push_front(outcome);
+        self.results.truncate(32);
+    }
+    pub fn status(&self) -> Option<String> {
+        let job = self.running.first()?;
+        Some(if self.running.len() == 1 {
+            format!("{} · {}…", name(&job.path), job.kind)
+        } else {
+            format!("Git operations running · {}", self.running.len())
+        })
+    }
+}
+
+impl Vetvi {
+    pub fn writing(&self) -> bool {
+        self.writes.running.iter().any(|job| {
+            job.generation == self.seq
+                || (!job.key.is_empty() && job.key == self.t.key)
+                || self
+                    .t
+                    .repo
+                    .as_ref()
+                    .is_some_and(|r| Some(&r.common_dir) == job.common.as_ref())
+        })
+    }
+
+    pub fn write_task(
+        &mut self,
+        operation: Op,
+        plan: Plan,
+        name: String,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.seq;
+        let log = self.db.log_start(&self.t.key, operation.kind()).ok();
+        let target = (!matches!(operation, Op::Init { .. }))
+            .then(|| (self.t.path.clone(), self.t.key.clone()));
+        let common = self.t.repo.as_ref().map(|r| r.common_dir.clone());
+        // These flows have a live decision or recovery surface bound to the
+        // originating window. Never strand it behind a different repository.
+        let keep_open = common.is_none()
+            || self.resolution.is_some()
+            || matches!(
+                operation,
+                Op::Init { .. }
+                    | Op::SaveConflict { .. }
+                    | Op::Resolve { .. }
+                    | Op::Push { .. }
+                    | Op::Publish(_)
+                    | Op::PushWithLease { .. }
+                    | Op::PushTag { .. }
+                    | Op::DeleteRemoteBranch { .. }
+            );
+        let draft = match &operation {
+            Op::Commit { message, .. } => self.draft_key.clone().map(|k| (k, message.clone())),
+            _ => None,
+        };
+        self.writes.running.push(Running {
+            generation,
+            path: self.t.path.clone(),
+            key: self.t.key.clone(),
+            common,
+            kind: operation.kind(),
+            keep_open,
+            draft,
+        });
+        let work = cx.background_spawn(async move {
+            if let Some((path, key)) = target {
+                profile::verified(&path, &key)?;
+            }
+            ops::execute_confirmed(plan, &name)
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                let Some(i) = s
+                    .writes
+                    .running
+                    .iter()
+                    .position(|job| job.generation == generation)
+                else {
+                    return;
+                };
+                let job = s.writes.running.swap_remove(i);
+                let logged = log.is_some_and(|id| s.db.log_end(id, result.is_ok()).is_ok());
+                if s.seq == generation && s.t.key == job.key {
+                    s.finish_write(operation, result, logged, w, cx);
+                } else {
+                    s.detached_result(job, result, logged, w, cx);
+                }
+                s.start_fetches(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn detached_result(
+        &mut self,
+        job: Running,
+        result: Result<String>,
+        logged: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.db.trusted(&job.path, &job.key) {
+            return;
+        }
+        let failed = result.is_err();
+        let mut message = match result {
+            Ok(report) => {
+                if let Some((slot, sent)) = &job.draft {
+                    if self.draft_key.as_ref() == Some(slot) {
+                        if self.draft.read(cx).value().as_ref() == sent {
+                            self.finish_draft(sent, w, cx);
+                        }
+                    } else if !self.unsaved_drafts.clear_sent(&self.db, slot, sent) {
+                        return self.record_detached(
+                            job,
+                            false,
+                            "Completed · Could not update the saved draft".into(),
+                            w,
+                            cx,
+                        );
+                    }
+                }
+                if report.trim().is_empty() {
+                    "Completed".to_owned()
+                } else {
+                    report
+                }
+            }
+            Err(e) => format!("Failed · {e:#}"),
+        };
+        if !logged {
+            message.push_str(" · Operation history could not be saved.");
+        }
+        self.record_detached(job, failed, message, w, cx);
+    }
+
+    fn record_detached(
+        &mut self,
+        job: Running,
+        failed: bool,
+        message: String,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A result must never change the selection, focus or message of an
+        // unrelated tab. A sibling worktree may still need fresh refs.
+        if self
+            .t
+            .repo
+            .as_ref()
+            .is_some_and(|r| job.common.as_ref() == Some(&r.common_dir))
+        {
+            self.pending_changes.refs = true;
+        }
+        let message = format!("{} · {message}", job.kind);
+        if self.t.key == job.key {
+            self.pending_changes.refs = true;
+            self.message = message;
+        } else {
+            self.writes.remember(Outcome {
+                path: job.path,
+                key: job.key,
+                failed,
+                message,
+            });
+        }
+        if self.t.key.is_empty() {
+            self.scan_projects(w, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Outcome, Running, Writes};
+    use std::path::Path;
+
+    #[test]
+    fn lock_follows_common_git_directory_and_result_follows_identity() {
+        let mut state = Writes::default();
+        state.running.push(Running {
+            generation: 3,
+            path: "a".into(),
+            common: Some("common".into()),
+            key: "key".into(),
+            kind: "Commit",
+            keep_open: false,
+            draft: None,
+        });
+        assert!(state.busy(Path::new("common")));
+        assert!(!state.busy(Path::new("unrelated")));
+        assert!(!state.keep_open());
+        assert_eq!(state.progress(Path::new("a")), Some("Commit"));
+        state.running.clear();
+        for _ in 0..2 {
+            state.remember(Outcome {
+                path: "a".into(),
+                key: "key".into(),
+                failed: true,
+                message: "failure".into(),
+            });
+        }
+        assert_eq!(state.results.len(), 1);
+        assert!(state.failed(Path::new("a")));
+        assert!(state.take(Path::new("a"), "replacement").is_none());
+        assert!(state.results.is_empty());
+    }
+}

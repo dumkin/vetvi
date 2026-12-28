@@ -1,4 +1,4 @@
-"""Generate deterministic, disposable Gitik repositories using real Git objects."""
+"""Generate deterministic, disposable Vetvi repositories using real Git objects."""
 
 import argparse
 import datetime as dt
@@ -162,7 +162,7 @@ def demo_objects():
         guide: "# Local review\n\nSelect a commit to review its files.\n",
     }
     versions = original.copy()
-    changes = {35: inline("README.md", "# Gitik\n\nA native Git client.\n")
+    changes = {35: inline("README.md", "# Vetvi\n\nA native Git client.\n")
                + b"".join(inline(k, v) for k, v in original.items())}
     for row, path, text in [
         (12, session, "\npub fn next_unread(items: &[bool]) -> Option<usize> {\n    items.iter().position(|seen| !seen)\n}\n"),
@@ -211,7 +211,7 @@ def demo(base):
     git(repo, "worktree", "add", "-q", str(base / "tabs"), "perf/tabs")
     git(base, "clone", "--quiet", "--no-local", str(remote), "peer")
     for title in ["Refine commit search", "Try a compact toolbar", "Keep focus on refresh"]:
-        write(repo / "README.md", "# Gitik\n\n" + title + "\n")
+        write(repo / "README.md", "# Vetvi\n\n" + title + "\n")
         git(repo, "stash", "push", "-q", "-m", title)
     for path, content in [
         ("docs/review.md", "\nUse Space to mark a file as reviewed.\n"),
@@ -325,7 +325,7 @@ def review_case(base):
     new = b"D docs/old name.md\nD delete.me\n"
     new += inline("docs/new name.md", article.replace("Note 7 ", "Checked note 7 "))
     new += inline("copy.md", article) + inline("bin/tool", "#!/bin/sh\necho example\n", "100755")
-    new += inline("docs/tabs.md", "Heading\r\n\tПравка ✎\r\nNo newline")
+    new += inline("docs/tabs.md", "Heading\r\n\tEdit ✎\r\nNo newline")
     new += inline("binary.bin", bytes(range(256))) + inline("link", "../outside", "120000")
     new += inline("wide.txt", b"x" * 2_000_000) + inline("empty", b"")
     new += inline("generated.lock", b"package = 'example'\n" * 300_000)
@@ -483,7 +483,7 @@ def main():
     manifest = base / f"{args.preset}.json"
     if manifest.exists():
         parser.error(f"{manifest} already exists. Choose a fresh --output directory.")
-    with tempfile.TemporaryDirectory(prefix="gitik-qa-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="vetvi-qa-") as tmp:
         ENV.update(isolated(Path(tmp)))
         details = GENERATORS[args.preset](base)
         save(manifest, {"generator": VERSION, "seed": SEED, "epoch": EPOCH,

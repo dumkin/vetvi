@@ -1,6 +1,6 @@
 #requires -Version 7.2
 # Prove that a branch comparison survives a normal application restart.
-param([Parameter(Mandatory)][string]$Output,[string]$Binary='target/release/gitik.exe',
+param([Parameter(Mandatory)][string]$Output,[string]$Binary='target/release/vetvi.exe',
       [ValidateRange(300,8000)][int]$Delay=1400)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -16,16 +16,16 @@ python -B "$PSScriptRoot/ui_fixture.py" before $out --theme dark
 if ($LASTEXITCODE -ne 0){throw 'Prepare the demo fixture before testing.'}
 
 function Send-ReviewKey([int]$Code,[int]$Modifier=0){
-    [GitikSmoke]::Press($app.MainWindowHandle,$app.Id,$Code,$Modifier)
+    [VetviSmoke]::Press($app.MainWindowHandle,$app.Id,$Code,$Modifier)
     Start-Sleep -Milliseconds $Delay
 }
 function Save-ReviewFrame([string]$Name,[string]$Check){
     $hwnd=$app.MainWindowHandle
-    [void][GitikSmoke]::Check($hwnd,$app.Id)
-    $old=[GitikSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    [void][VetviSmoke]::Check($hwnd,$app.Id)
+    $old=[VetviSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
     try{
-        $rect=[GitikSmoke+Rect]::new()
-        if(![GitikSmoke]::GetClientRect($hwnd,[ref]$rect)){throw 'No client rectangle'}
+        $rect=[VetviSmoke+Rect]::new()
+        if(![VetviSmoke]::GetClientRect($hwnd,[ref]$rect)){throw 'No client rectangle'}
         $img=[Drawing.Bitmap]::new($rect.right,$rect.bottom)
         try{
             $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -34,18 +34,18 @@ function Save-ReviewFrame([string]$Name,[string]$Check){
                 try{
                     $dc=$g.GetHdc()
                     try{
-                        [void][GitikSmoke]::Check($hwnd,$app.Id)
-                        if(![GitikSmoke]::PrintWindow($hwnd,$dc,3)){throw 'Unable to read test client'}
+                        [void][VetviSmoke]::Check($hwnd,$app.Id)
+                        if(![VetviSmoke]::PrintWindow($hwnd,$dc,3)){throw 'Unable to read test client'}
                     }finally{$g.ReleaseHdc($dc)}
                 }finally{$g.Dispose()}
-                $ready = Test-GitikDemoFrame $img $Check
-                if ($Check -eq 'compare') { $ready = $ready -and (Test-GitikDemoFrame $img graph) }
+                $ready = Test-VetviDemoFrame $img $Check
+                if ($Check -eq 'compare') { $ready = $ready -and (Test-VetviDemoFrame $img graph) }
                 if (!$ready) { Start-Sleep -Milliseconds 180 }
             } while (!$ready -and $timer.Elapsed.TotalSeconds -lt 30)
             $img.Save((Join-Path $out "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
             if (!$ready) { throw "Timed out waiting for $Name" }
         }finally{$img.Dispose()}
-    }finally{[void][GitikSmoke]::SetThreadDpiAwarenessContext($old)}
+    }finally{[void][VetviSmoke]::SetThreadDpiAwarenessContext($old)}
 }
 function Invoke-ReviewSession([bool]$First){
     $start=[Diagnostics.ProcessStartInfo]::new($exe)
@@ -69,10 +69,10 @@ function Invoke-ReviewSession([bool]$First){
         do{
             Start-Sleep -Milliseconds 150
             $app.Refresh()
-            if($app.HasExited -or [DateTime]::UtcNow -gt $deadline){throw 'Gitik window unavailable'}
+            if($app.HasExited -or [DateTime]::UtcNow -gt $deadline){throw 'Vetvi window unavailable'}
         }while($app.MainWindowHandle -eq 0)
-        [void][GitikSmoke]::Check($app.MainWindowHandle,$app.Id)
-        if(![GitikSmoke]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,0,0,1350,840,22)){throw 'Cannot size window'}
+        [void][VetviSmoke]::Check($app.MainWindowHandle,$app.Id)
+        if(![VetviSmoke]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,0,0,1350,840,22)){throw 'Cannot size window'}
         Start-Sleep -Seconds 2
         if($First){
             Send-ReviewKey 13 17
@@ -93,7 +93,7 @@ function Invoke-ReviewSession([bool]$First){
         }
     }finally{
         if(!$app.HasExited){[void]$app.CloseMainWindow()}
-        if(!$app.WaitForExit(8000) -or $app.ExitCode -ne 0){throw 'Gitik did not exit cleanly'}
+        if(!$app.WaitForExit(8000) -or $app.ExitCode -ne 0){throw 'Vetvi did not exit cleanly'}
         $app.Dispose()
     }
     $check=@'

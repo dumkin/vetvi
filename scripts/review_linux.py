@@ -1,4 +1,4 @@
-"""Capture Gitik's keyboard review route on disposable Ubuntu displays."""
+"""Capture Vetvi's keyboard review route on disposable Ubuntu displays."""
 
 import argparse
 import hashlib
@@ -53,10 +53,10 @@ def capture(mode, binary, output, delay):
                 raise RuntimeError(f"{process.args[0]} exited with code {process.returncode}")
 
     try:
-        title = "Gitik"
+        title = "Vetvi"
         if mode == "wayland":
             title = "Weston Compositor"
-            socket = "gitik-review"
+            socket = "vetvi-review"
             server = subprocess.Popen(["weston", "--backend=x11-backend.so",
                                        "--renderer=pixman", "--shell=kiosk-shell.so",
                                        "--width=1600", "--height=960", "--idle-time=0",
@@ -110,7 +110,7 @@ def capture(mode, binary, output, delay):
 
 
 def run(mode, args):
-    with tempfile.TemporaryDirectory(prefix="gitik-review-", dir="/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="vetvi-review-", dir="/tmp") as tmp:
         home = Path(tmp)
         # No inherited display, desktop session, Git configuration or agent sockets.
         keep = ("PATH", "LD_LIBRARY_PATH", "WESTON_MODULE_MAP", "WESTON_DATA_DIR")
@@ -150,7 +150,7 @@ def main():
     args.binary = args.binary.resolve()
     args.output = args.output.resolve()
     if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
-        parser.error("Provide an executable Gitik binary")
+        parser.error("Provide an executable Vetvi binary")
     if not 0 < args.delay <= 60:
         parser.error("--delay must be positive and at most 60 seconds")
     modes = ("x11", "wayland") if args.mode == "both" else (args.mode,)

@@ -14,7 +14,7 @@ import package
 from package import ROOT, VERSION, check, sha256
 
 TAG = "v" + VERSION
-PREFIX = "gitik-" + VERSION
+PREFIX = "vetvi-" + VERSION
 SOURCE = PREFIX + "-source.zip"
 MANIFEST = PREFIX + "-manifest.json"
 SUMS = "SHA256SUMS"
@@ -57,12 +57,15 @@ def check_version(tag):
     check(local == dict.fromkeys(members, VERSION), "Update the workspace versions in Cargo.lock")
     check(TARGETS.keys() == FORMATS.keys(), "Release platform list differs from native targets")
     notes = NOTES.read_text("utf-8")
-    check(notes.startswith(f"## Gitik {VERSION}\n") and SOURCE in notes, "Stale release notes")
+    check(notes.startswith(f"## Vetvi {VERSION}\n") and SOURCE in notes, "Stale release notes")
     for platform in TARGETS:
         for ext in FORMATS[platform]:
             name = f"{PREFIX}-{platform}{ext}"
             check(name in notes, f"Missing release notes for {name}")
-    check(f"Gitik {VERSION}" in (ROOT / "README.md").read_text("utf-8"), "Update README.md")
+    readme = (ROOT / "README.md").read_text("utf-8")
+    check(f"Vetvi {VERSION}" in readme, "Update README.md")
+    repository = package.WORKSPACE["repository"]
+    check(f"]({repository}/releases)" in readme, "Check the README download link against Cargo.toml")
     changelog = (ROOT / "CHANGELOG.md").read_text("utf-8")
     heading = re.search(r"^## (\S+)", changelog, re.M)
     check(heading and heading[1] == VERSION, "Update CHANGELOG.md")
@@ -96,17 +99,17 @@ def build():
     target = Path(metadata["target_directory"])
     home = Path.home()
     cargo = Path(os.environ.get("CARGO_HOME", home / ".cargo")).resolve()
-    paths = {home: "builder", cargo: "cargo", ROOT: "gitik", target: "target"}
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "gitik-app"],
+    paths = {home: "builder", cargo: "cargo", ROOT: "vetvi", target: "target"}
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "vetvi-app"],
                    cwd=ROOT, env=build_environment(paths), check=True)
     # Stripping debug info leaves diagnostic source paths in the executable.
-    binary = target / "release" / ("gitik.exe" if os.name == "nt" else "gitik")
+    binary = target / "release" / ("vetvi.exe" if os.name == "nt" else "vetvi")
     data = binary.read_bytes()
     for path, name in paths.items():
         for prefix in (str(path) + os.sep, path.as_posix() + "/"):
             check(prefix.encode() not in data and prefix.encode("utf-16-le") not in data,
                   f"Found a local {name} path in the release executable")
-    print(f"Built Gitik {VERSION} with remapped source paths")
+    print(f"Built Vetvi {VERSION} with remapped source paths")
 
 
 def validate_build(folder, platform, commit):
@@ -127,9 +130,9 @@ def validate_build(folder, platform, commit):
     check(all(item["bytes"] > 0 for item in build["files"].values()), "Empty package asset")
     bom = json.loads((folder / f"{PREFIX}-{platform}.cdx.json").read_text("utf-8"))
     root = bom["metadata"]["component"]
-    check(root["name"] == "gitik-app" and root["version"] == VERSION
+    check(root["name"] == "vetvi-app" and root["version"] == VERSION
           and root["licenses"] == [{"expression": LICENSE}]
-          and {"name": "gitik:target", "value": TARGETS[platform]} in bom["metadata"]["properties"],
+          and {"name": "vetvi:target", "value": TARGETS[platform]} in bom["metadata"]["properties"],
           f"{platform}: wrong application, target or license in SBOM")
     return build
 

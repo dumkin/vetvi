@@ -101,7 +101,7 @@ def seed(profile, theme):
         return
     # Use the app's complete schema. A partial database exercises temporary
     # profile recovery instead of the requested theme and persistence.
-    schema = fixtures.ROOT / "crates/gitik-app/src/profile-v1.sql"
+    schema = fixtures.ROOT / "crates/vetvi-app/src/profile-v1.sql"
     with closing(sqlite3.connect(profile / "profile.sqlite3")) as db, db:
         db.executescript(schema.read_text(encoding="utf-8"))
         db.execute("INSERT INTO prefs VALUES('theme', ?)", (theme,))
@@ -113,7 +113,7 @@ def check_profile(profile):
         fixtures.check(db.execute("PRAGMA user_version").fetchone() == (1,),
                        "The exercise used an incompatible profile")
         fixtures.check(db.execute("SELECT 1 FROM repos LIMIT 1").fetchone(),
-                       "Gitik did not remember the test repository")
+                       "Vetvi did not remember the test repository")
 
 
 

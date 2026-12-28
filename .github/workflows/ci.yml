@@ -1,4 +1,4 @@
-name: Gitik checks and local candidates
+name: Vetvi checks and local candidates
 on:
   pull_request:
   push:
@@ -80,7 +80,7 @@ jobs:
             libxcb-xkb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev \
             libssl-dev libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri xvfb xauth weston \
             fonts-dejavu-core desktop-file-utils
-          desktop-file-validate packaging/gitik.desktop
+          desktop-file-validate packaging/vetvi.desktop
       - if: runner.os == 'macOS'
         run: |
           xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
@@ -130,29 +130,29 @@ jobs:
       - name: Verify the application in the mounted disk image
         if: runner.os == 'macOS'
         run: |
-          volume="$RUNNER_TEMP/gitik-volume"
+          volume="$RUNNER_TEMP/vetvi-volume"
           hdiutil attach -readonly -nobrowse -mountpoint "$volume" dist/candidate/*.dmg
           trap 'hdiutil detach "$volume"' EXIT
-          codesign --verify --strict "$volume/Gitik.app"
-          cmp packaging/gitik.icns "$volume/Gitik.app/Contents/Resources/gitik.icns"
-          cmp LICENSE "$volume/Gitik.app/Contents/Resources/LICENSE"
-          cmp dist/candidate/THIRD-PARTY-NOTICES.md "$volume/Gitik.app/Contents/Resources/THIRD-PARTY-NOTICES.md"
-          "$volume/Gitik.app/Contents/MacOS/gitik" --version
-          "$volume/Gitik.app/Contents/MacOS/gitik" --help
+          codesign --verify --strict "$volume/Vetvi.app"
+          cmp packaging/vetvi.icns "$volume/Vetvi.app/Contents/Resources/vetvi.icns"
+          cmp LICENSE "$volume/Vetvi.app/Contents/Resources/LICENSE"
+          cmp dist/candidate/THIRD-PARTY-NOTICES.md "$volume/Vetvi.app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+          "$volume/Vetvi.app/Contents/MacOS/vetvi" --version
+          "$volume/Vetvi.app/Contents/MacOS/vetvi" --help
       - name: Launch the extracted Linux package on virtual X11 and Wayland
         if: runner.os == 'Linux'
         run: |
-          dpkg-deb --extract dist/candidate/*.deb "$RUNNER_TEMP/gitik"
-          export GITIK_BIN="$RUNNER_TEMP/gitik/usr/bin/gitik"
-          tar -xzOf dist/candidate/*.tar.gz gitik/gitik | cmp - "$GITIK_BIN"
+          dpkg-deb --extract dist/candidate/*.deb "$RUNNER_TEMP/vetvi"
+          export VETVI_BIN="$RUNNER_TEMP/vetvi/usr/bin/vetvi"
+          tar -xzOf dist/candidate/*.tar.gz vetvi/vetvi | cmp - "$VETVI_BIN"
           for doc in LICENSE THIRD-PARTY-NOTICES.md; do
-            installed="$RUNNER_TEMP/gitik/usr/share/doc/gitik/$doc"
-            tar -xzOf dist/candidate/*.tar.gz "gitik/$doc" | cmp - "$installed"
+            installed="$RUNNER_TEMP/vetvi/usr/share/doc/vetvi/$doc"
+            tar -xzOf dist/candidate/*.tar.gz "vetvi/$doc" | cmp - "$installed"
           done
-          cmp LICENSE "$RUNNER_TEMP/gitik/usr/share/doc/gitik/LICENSE"
-          cmp dist/candidate/THIRD-PARTY-NOTICES.md "$RUNNER_TEMP/gitik/usr/share/doc/gitik/THIRD-PARTY-NOTICES.md"
-          "$GITIK_BIN" --help
-          "$GITIK_BIN" --version
+          cmp LICENSE "$RUNNER_TEMP/vetvi/usr/share/doc/vetvi/LICENSE"
+          cmp dist/candidate/THIRD-PARTY-NOTICES.md "$RUNNER_TEMP/vetvi/usr/share/doc/vetvi/THIRD-PARTY-NOTICES.md"
+          "$VETVI_BIN" --help
+          "$VETVI_BIN" --version
           xvfb-run -a python scripts/launch_linux.py x11
           xvfb-run -a python scripts/launch_linux.py wayland
       - name: Exercise keyboard workflows in the Linux package
@@ -160,15 +160,15 @@ jobs:
         timeout-minutes: 6
         run: |
           sudo apt-get install --no-install-recommends -y xdotool xclip x11-utils imagemagick
-          python scripts/keyboard_linux.py --binary "$RUNNER_TEMP/gitik/usr/bin/gitik" \
+          python scripts/keyboard_linux.py --binary "$RUNNER_TEMP/vetvi/usr/bin/vetvi" \
             --output target/qa/keyboard --delay .7
       - name: Install, reinstall and remove the candidate in an isolated folder
         if: runner.os == 'Windows'
         run: |
           $version = (Get-Content dist/candidate/manifest.json -Raw | ConvertFrom-Json).version
-          foreach ($file in @('target/release/gitik.exe', "dist/candidate/gitik-$version-windows-x64-setup.exe")) {
+          foreach ($file in @('target/release/vetvi.exe', "dist/candidate/vetvi-$version-windows-x64-setup.exe")) {
             $info = (Get-Item -LiteralPath $file).VersionInfo
-            if ($info.ProductVersion.Trim() -ne $version -or $info.ProductName.Trim() -ne 'Gitik') {
+            if ($info.ProductVersion.Trim() -ne $version -or $info.ProductName.Trim() -ne 'Vetvi') {
               throw "Incorrect Windows product information in $file"
             }
           }

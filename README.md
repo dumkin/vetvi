@@ -1,20 +1,22 @@
-# Gitik
+<img src="assets/brand/vetvi-64.png" width="64" height="64" alt="">
 
-Gitik is a keyboard-driven desktop Git client built in Rust with GPUI. It puts branch tips next to the commit graph, keeps file changes in an inspector and opens the selected patch in the main pane. It uses the Git installation on your machine. No browser, account or hosted service is required.
+# Vetvi
 
-**Gitik 0.1.0** targets Windows x64, macOS on Apple silicon and Linux x64 and arm64. Start with a disposable repository. The [validation report](docs/validation.md) lists tested environments, open checks and known limits.
+Vetvi is a keyboard-driven desktop Git client built in Rust with GPUI. It puts branch tips next to the commit graph, keeps file changes in an inspector and opens the selected patch in the main pane. It uses the Git installation on your machine. No browser, account or hosted service is required.
+
+**Vetvi 0.1.0** targets Windows x64, macOS on Apple silicon and Linux x64 and arm64. Start with a disposable repository. The [validation report](docs/validation.md) lists tested environments, open checks and known limits.
 
 ![Commit graph and file inspector with synthetic history](docs/screenshots/graph.png)
 
 ## Install
 
-Install Git and make it available on your `PATH`. Once a version is published, choose a file from [GitHub Releases](https://github.com/dumkin/gitik/releases). Use a separate profile and a disposable repository for a first run.
+Install Git and make it available on your `PATH`. Once a version is published, choose a file from [GitHub Releases](https://github.com/dumkin/vetvi/releases). Use a separate profile and a disposable repository for a first run.
 
 | System | Package and first launch |
 | --- | --- |
-| Windows x64 | Run the per-user setup EXE or unzip the portable ZIP and launch `Gitik\gitik.exe`. |
-| macOS on Apple silicon | Open the DMG and copy Gitik to Applications. |
-| Linux x64 or arm64 | Install the matching local DEB with `sudo apt install ./<filename>.deb` or extract the tar.gz and run `gitik/gitik`. A Vulkan driver is required. |
+| Windows x64 | Run the per-user setup EXE or unzip the portable ZIP and launch `Vetvi\vetvi.exe`. |
+| macOS on Apple silicon | Open the DMG and copy Vetvi to Applications. |
+| Linux x64 or arm64 | Install the matching local DEB with `sudo apt install ./<filename>.deb` or extract the tar.gz and run `vetvi/vetvi`. A Vulkan driver is required. |
 
 Compare the SHA-256 of the download with the corresponding line in `SHA256SUMS`. Use `Get-FileHash -Algorithm SHA256 <file>` in PowerShell, `shasum -a 256 <file>` on macOS or `sha256sum <file>` on Linux. Verify the source of the files independently. Windows builds are unsigned. The macOS app has an ad hoc signature and no notarization. Keep system protection enabled if installation is blocked. Install updates manually.
 
@@ -23,12 +25,12 @@ Compare the SHA-256 of the download with the corresponding line in `SHA256SUMS`.
 The test baseline includes Git for Windows 2.56.1 and Ubuntu Git 2.43.0. Install rustup and the [native build requirements](CONTRIBUTING.md), then run these commands from the workspace.
 
 ```sh
-cargo build --locked --release -p gitik-app
+cargo build --locked --release -p vetvi-app
 python scripts/fixtures.py demo
-cargo run --release --locked -p gitik-app -- --profile target/qa/first-run target/fixtures/demo
+cargo run --release --locked -p vetvi-app -- --profile target/qa/first-run target/fixtures/demo
 ```
 
-The fixture generator requires Python 3.11 or later and a new destination. If the demo already exists, skip generation. For another repository, run `gitik /path/to/repo` or use **Open repository**. Starting without arguments restores the active profile. On Windows the release executable is `target\release\gitik.exe`.
+The fixture generator requires Python 3.11 or later and a new destination. If the demo already exists, skip generation. For another repository, run `vetvi /path/to/repo` or use **Open repository**. Starting without arguments restores the active profile. On Windows the release executable is `target\release\vetvi.exe`.
 
 To build or verify local packages, see the [packaging guide](docs/packaging.md). Maintainers can [rehearse a release](docs/releasing.md) before tagging a build.
 
@@ -43,6 +45,12 @@ Review the repository path, Git directory and shared directory before trusting a
 
 ![Side-by-side diff with hunk actions and staged and unstaged files](docs/screenshots/review.png)
 
+## Compare images
+
+Open an image in the file inspector. Choose **Side by side** to see both versions, drag the **Wipe** divider, adjust **Overlay** opacity or use **Difference** to highlight changed pixels. **Shift+Z** zooms to the changes. **Z** shows actual pixels and **0** fits the view. Zoom and pan stay in sync.
+
+![Wipe comparison of the single-color and full-color Vetvi owl](docs/screenshots/images.png)
+
 ## Workspace
 
 - Open **Settings** from the tab bar or press **Ctrl+,**. Search by setting or use Tab to cycle sections. Choose the initial history size, graph density, timestamps, toolbar labels, worktree grouping, signing defaults, file tree and diff layout.
@@ -51,14 +59,13 @@ Review the repository path, Git directory and shared directory before trusting a
 - Group recent repositories on the home screen. Check each repository's status before fetching a group. Hold **Ctrl+Tab** to cycle recent tabs and release Ctrl to switch. Press **Esc** to cancel.
 - Hover over **Remote** for **+**, or over a remote for the pencil to edit its fetch and optional push URLs. The Pull arrow sets the default action. Fast-forward only is the initial policy.
 - Open **Worktrees** to inspect paths, branches, linked status and locks. Preview a trusted checkout's changes from the graph or open it in its own tab. Use the section menu to create a worktree from an existing branch or a commit. Automatic status checks require trust.
-- Open **Submodules** to check the commit recorded in the parent index. Open a child in a separate tab to review and trust it first. Refresh the parent with **F5** to compare the checked out commit and see edits inside trusted children. Those edits belong to the child. Gitik checks up to twelve trusted submodules on refresh and labels skipped checks.
+- Open **Submodules** to check the commit recorded in the parent index. Open a child in a separate tab to review and trust it first. Refresh the parent with **F5** to compare the checked out commit and see edits inside trusted children. Those edits belong to the child. Vetvi checks up to twelve trusted submodules on refresh and labels skipped checks.
 - Hover over a label to expand the other labels on that commit. Click a chip to locate it or right-click for its actions. Drag a branch onto a highlighted branch or tag to choose an operation at the drop point.
 - Drag either sidebar border to resize the pane. Double-click a border to restore its default width. Use the graph gear for visible columns and drag a header divider or the line before commit messages to adjust widths.
 - When you have local edits, **WIP** is the first row of the graph. Follow the dotted lane to your branch, even when other branches have newer commits. The row scrolls with history. Press **W** to return to your files or click **HEAD** to jump to their base.
 - Hover over a changed line in a modified text file. Click **+** to stage that line or **−** to unstage it. In Split, each side acts on its own line. **Discard hunk** opens a confirmation for the unstaged block.
 - The inspector counts modified, added and deleted files. A pencil marks an edit, **+** an addition and **−** a deletion. Collapse the tree to see counts for entire folders. Hover over the author or committer for their email.
 - A move that Git detects appears as **old path → new path**. You can find either name in the file list. Open the file to see any edits or confirm that its contents are unchanged.
-- Open a changed image to compare the two revisions side by side. Drag the **Wipe** divider, adjust **Overlay** opacity, or use **Difference** to highlight changed pixels. **Shift+Z** zooms to the changes. **Z** shows actual pixels, **0** fits the view. Zoom and pan stay in sync.
 - In **Unified** or **Split**, drag across the code, double-click a word or triple-click a line. Shift-click extends the selection. **Ctrl+C** copies the original text without line numbers or change markers. In Split, selection stays on the side where it started. Use the horizontal scrollbar or **Shift+wheel** for long lines.
 - Syntax highlighting runs locally. Click the language next to the file name to override detection. **Settings → Diff & review** controls highlighting and tab width. Very long lines, unsupported formats and large patches can use plain text. Press **F** to see the full file, **Alt+Z** to wrap and **Alt+C** to expand context.
 - Use **/** in the graph to find a commit or combine filters such as `path:src author:"Alex Kim" since:2025-01-01`. Matches light up in place. **F3** and **Shift+F3** move between them. **Ctrl+Home** returns to the newest page after a jump into older history.
@@ -110,14 +117,14 @@ For conflicts, save the edited result, review it, then choose **Use working file
 
 The graph uses local data and initials by default. Turning on **Settings → Appearance → Gravatar** requests images from Gravatar using [hashed author emails](https://docs.gravatar.com/rest/hash/). The hash and your IP address can identify people. Leave the option off for private repositories. The cache is in memory. Clone, fetch, pull, push and explicit remote, LFS or submodule operations may contact the configured servers. The installed Git uses your credential helpers, SSH agent, signing tools, hooks and filters where applicable. Configure them before relying on noninteractive operation. Treat repository hooks and helpers as executable code. See [security and reporting](SECURITY.md).
 
-Local profile files contain trusted paths, repository names, commit metadata, drafts, preferences, review coordinates and an operation log. Keep the directory private. **Forget repository** removes the recent entry and trust. To test with a clean profile without losing drafts, close the window and pass a new directory with `--profile`. If a profile cannot be used, Gitik can start a temporary session. Preserve the original profile directory before troubleshooting.
+Local profile files contain trusted paths, repository names, commit metadata, drafts, preferences, review coordinates and an operation log. Keep the directory private. **Forget repository** removes the recent entry and trust. To test with a clean profile without losing drafts, close the window and pass a new directory with `--profile`. If a profile cannot be used, Vetvi can start a temporary session. Preserve the original profile directory before troubleshooting.
 
 Large history walks, especially without a Git commit-graph, can take seconds. A cached page is marked during verification. A patch preview may be limited by size, binary data or encoding. Review the full changes before publishing. Pull request integrations are outside this version.
 
-See the [test guide](docs/testing.md), [changelog](CHANGELOG.md), [design](DESIGN.md) and [contribution guide](CONTRIBUTING.md).
+See the [test guide](docs/testing.md), [changelog](CHANGELOG.md), [design](DESIGN.md), [artwork](assets/brand/README.md) and [contribution guide](CONTRIBUTING.md).
 
 ## License
 
 Copyright © 2026 Danil Dumkin.
 
-Gitik is free software under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Each installation includes the license and `THIRD-PARTY-NOTICES.md` for its dependencies.
+Vetvi is free software under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Each installation includes the license and `THIRD-PARTY-NOTICES.md` for its dependencies.

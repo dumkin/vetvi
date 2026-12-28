@@ -1,9 +1,9 @@
 #requires -Version 7.2
 <#
 .SYNOPSIS
-    Sample first rendered rows and idle resource use in disposable Gitik fixtures.
+    Sample first rendered rows and idle resource use in disposable Vetvi fixtures.
 .DESCRIPTION
-    The detector uses Gitik's native graph palette and saves a frame for inspection.
+    The detector uses Vetvi's native graph palette and saves a frame for inspection.
     The sampling interval and PrintWindow overhead are included in elapsed times.
 #>
 param(
@@ -22,7 +22,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\smoke-ui.ps1" -CheckOnly | Out-Null
-if (-not ('GitikMetrics' -as [type])) {
+if (-not ('VetviMetrics' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -30,14 +30,14 @@ using System.Diagnostics;
 using System.Collections.Generic;
 using System.ComponentModel;
 
-public sealed class GitikMetrics : IDisposable {
+public sealed class VetviMetrics : IDisposable {
     [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr sa, string name);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool QueryInformationJobObject(
         IntPtr job, int kind, [Out] byte[] memory, uint count, out uint size);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     private readonly IntPtr job;
-    public GitikMetrics() {
+    public VetviMetrics() {
         job = CreateJobObject(IntPtr.Zero, null);
         if(job == IntPtr.Zero) throw new Win32Exception();
     }
@@ -96,35 +96,35 @@ public sealed class GitikMetrics : IDisposable {
 }
 if ($CheckOnly) { return }
 $binaryPath = (Get-Item -LiteralPath $Binary).FullName
-if ((Split-Path $binaryPath -Leaf) -ne 'gitik.exe') { throw 'Expected gitik.exe' }
+if ((Split-Path $binaryPath -Leaf) -ne 'vetvi.exe') { throw 'Expected vetvi.exe' }
 $out = (New-Item -ItemType Directory -Path $Output).FullName
 $digest = (Get-FileHash $binaryPath).Hash
 $root = Split-Path -Parent $PSScriptRoot
 $homeDir = (New-Item -ItemType Directory -Path "$out\home").FullName
 
-function Wait-GitikPixels([bool]$Trust) {
+function Wait-VetviPixels([bool]$Trust) {
     $deadline = $watch.Elapsed.TotalSeconds + $Timeout
     while ($watch.Elapsed.TotalSeconds -lt $deadline) {
-        if ($app.HasExited) { throw 'Gitik exited during startup' }
+        if ($app.HasExited) { throw 'Vetvi exited during startup' }
         $app.Refresh()
         $window = $app.MainWindowHandle
         if ($window -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 15; continue }
-        [void][GitikSmoke]::Check($window, $app.Id)
-        $rect = [GitikSmoke+Rect]::new()
-        if (-not [GitikSmoke]::GetClientRect($window, [ref]$rect)) { throw 'No client area' }
+        [void][VetviSmoke]::Check($window, $app.Id)
+        $rect = [VetviSmoke+Rect]::new()
+        if (-not [VetviSmoke]::GetClientRect($window, [ref]$rect)) { throw 'No client area' }
         $image = [Drawing.Bitmap]::new($rect.right, $rect.bottom, [Drawing.Imaging.PixelFormat]::Format32bppRgb)
         try {
             $graphics = [Drawing.Graphics]::FromImage($image)
             try {
                 $dc = $graphics.GetHdc()
                 try {
-                    if (-not [GitikSmoke]::PrintWindow($window, $dc, 3)) { throw 'PrintWindow failed' }
+                    if (-not [VetviSmoke]::PrintWindow($window, $dc, 3)) { throw 'PrintWindow failed' }
                 } finally { $graphics.ReleaseHdc($dc) }
             } finally { $graphics.Dispose() }
             $pixels = $image.LockBits([Drawing.Rectangle]::new(0,0,$image.Width,$image.Height),
                                       [Drawing.Imaging.ImageLockMode]::ReadOnly,$image.PixelFormat)
             try {
-                $found = [GitikMetrics]::Visible($pixels.Scan0,$pixels.Stride,$pixels.Width,$pixels.Height,$Trust)
+                $found = [VetviMetrics]::Visible($pixels.Scan0,$pixels.Stride,$pixels.Width,$pixels.Height,$Trust)
             } finally { $image.UnlockBits($pixels) }
             $time = $watch.ElapsedMilliseconds
             $sample = $job.Sample($app.Id)
@@ -137,10 +137,10 @@ function Wait-GitikPixels([bool]$Trust) {
         } finally { $image.Dispose() }
         Start-Sleep -Milliseconds 25
     }
-    throw 'Timed out waiting for Gitik pixels'
+    throw 'Timed out waiting for Vetvi pixels'
 }
 
-function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0, [switch]$Cold) {
+function Measure-VetviRun([string]$Fixture, [bool]$First, [int]$Trial = 0, [switch]$Cold) {
     $phase = if ($First) { 'fresh' } elseif ($Cold) { 'cold' } else { 'reopen' }
     $prefix = Join-Path $out "$Fixture-$phase"
     if ($Trial -gt 0) { $prefix += '-{0:000}' -f $Trial }
@@ -168,9 +168,9 @@ function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0, [swit
     $start.Environment['GIT_TERMINAL_PROMPT'] = '0'
     if ($Trace) {
         $start.RedirectStandardError = $true
-        $start.Environment['GITIK_FRAME_TRACE'] = '1'
+        $start.Environment['VETVI_FRAME_TRACE'] = '1'
     }
-    $job = [GitikMetrics]::new()
+    $job = [VetviMetrics]::new()
     $startup = [Collections.Generic.List[object]]::new()
     $idle = [Collections.Generic.List[object]]::new()
     $result = [ordered]@{ fixture = $Fixture; phase = $phase; sha256 = $digest; success = $false
@@ -182,11 +182,11 @@ function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0, [swit
     try {
         $job.Attach($app)
         if ($First) {
-            $result.trust_ms = Wait-GitikPixels $true
+            $result.trust_ms = Wait-VetviPixels $true
             $result.accept_ms = $watch.ElapsedMilliseconds
-            [GitikSmoke]::Press($app.MainWindowHandle, $app.Id, 13, 17)
+            [VetviSmoke]::Press($app.MainWindowHandle, $app.Id, 13, 17)
         }
-        $result.graph_ms = Wait-GitikPixels $false
+        $result.graph_ms = Wait-VetviPixels $false
         if ($First) { $result.after_trust_ms = $result.graph_ms - $result.accept_ms }
         Write-Output "$Fixture $phase first graph $($result.graph_ms) ms"
         if (-not $First -and $Trial -eq 0) {
@@ -223,7 +223,7 @@ function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0, [swit
     }
 }
 
-function Write-GitikSeries([string]$Fixture, [string]$Phase, [int]$Count) {
+function Write-VetviSeries([string]$Fixture, [string]$Phase, [int]$Count) {
     $runs = @(Get-ChildItem -Path "$out/$Fixture-$Phase*.json" | Sort-Object Name |
         ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json })
     if ($runs.Count -ne $Count -or @($runs | Where-Object {
@@ -241,22 +241,22 @@ function Write-GitikSeries([string]$Fixture, [string]$Phase, [int]$Count) {
     } | ConvertTo-Json | Set-Content -LiteralPath "$out/$label-distribution.json" -Encoding utf8
 }
 
-$previous = [GitikSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$previous = [VetviSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
     foreach ($fixture in $Fixtures) {
-        Measure-GitikRun $fixture $true
+        Measure-VetviRun $fixture $true
         for ($trial = 1; $trial -lt $Reopens; $trial++) {
-            Measure-GitikRun $fixture $false $trial
+            Measure-VetviRun $fixture $false $trial
         }
-        Measure-GitikRun $fixture $false
+        Measure-VetviRun $fixture $false
         if ($Reopens -gt 1) {
-            Write-GitikSeries $fixture 'reopen' $Reopens
+            Write-VetviSeries $fixture 'reopen' $Reopens
         }
         for ($trial = 1; $trial -le $CacheMisses; $trial++) {
-            Measure-GitikRun $fixture $false $trial -Cold
+            Measure-VetviRun $fixture $false $trial -Cold
         }
         if ($CacheMisses -gt 0) {
-            Write-GitikSeries $fixture 'cold' $CacheMisses
+            Write-VetviSeries $fixture 'cold' $CacheMisses
         }
     }
-} finally { [void][GitikSmoke]::SetThreadDpiAwarenessContext($previous) }
+} finally { [void][VetviSmoke]::SetThreadDpiAwarenessContext($previous) }

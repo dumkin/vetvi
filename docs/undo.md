@@ -14,16 +14,16 @@ Use **Undo** or **Redo** and check the preview before confirming. Each worktree 
 
 Redo restores the recorded result, including the exact commit IDs. It does not rerun a commit hook, repeat a network transfer or recreate a signature.
 
-**Fetch all** and a single-remote fetch preserve the local sequence. Fetched objects and updated remote-tracking refs remain in place after Undo. Gitik rechecks the evidence for the local step when you request it. A change to a required branch, file or index can still prevent recovery.
+**Fetch all** and a single-remote fetch preserve the local sequence. Fetched objects and updated remote-tracking refs remain in place after Undo. Vetvi rechecks the evidence for the local step when you request it. A change to a required branch, file or index can still prevent recovery.
 
 ## Safety boundaries
 
-The preview and execution both check the repository state. Gitik refuses a stale step, an unresolved conflict, a busy branch in another worktree or missing recovery objects. If an outside edit blocks recovery, preserve the edit first. For published history prefer **Revert**.
+The preview and execution both check the repository state. Vetvi refuses a stale step, an unresolved conflict, a busy branch in another worktree or missing recovery objects. If an outside edit blocks recovery, preserve the edit first. For published history prefer **Revert**.
 
 Server changes, push, stash management, repository settings, worktree management and incomplete operations have no general inverse. Unsupported writes end the current sequence. Special index entries, complex branch configuration and dirty history rewrites can also prevent recording. A failed restore may have completed individual Git commands. Inspect the working tree and references before taking another action.
 
 ## Storage and privacy
 
-Gitik keeps up to 50 recent records in the worktree's Git directory in `gitik-undo-v1.sqlite3`. Local recovery references under `refs/gitik/undo/` keep the original objects reachable through garbage collection. Closed sequences may remain recoverable until their records expire. Reflog expiry alone does not remove them.
+Vetvi keeps up to 50 recent records in the worktree's Git directory in `vetvi-undo-v1.sqlite3`. Local recovery references under `refs/vetvi/undo/` keep the original objects reachable through garbage collection. Closed sequences may remain recoverable until their records expire. Reflog expiry alone does not remove them.
 
-**Recovery objects may contain staged or discarded work that was never committed.** Gitik pushes one explicit branch or tag. An external mirror push, a broad refspec, a mirror clone, local object sharing or a repository backup can copy recovery data. Keep the Git directory private and inspect mirror rules before publishing. Use `git for-each-ref refs/gitik/undo/` to inspect recovery references. Create a separate branch from a saved commit to investigate it without replacing the current branch.
+**Recovery objects may contain staged or discarded work that was never committed.** Vetvi pushes one explicit branch or tag. An external mirror push, a broad refspec, a mirror clone, local object sharing or a repository backup can copy recovery data. Keep the Git directory private and inspect mirror rules before publishing. Use `git for-each-ref refs/vetvi/undo/` to inspect recovery references. Create a separate branch from a saved commit to investigate it without replacing the current branch.

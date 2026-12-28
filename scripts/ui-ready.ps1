@@ -1,11 +1,11 @@
 # Read pixels from the disposable demo client's captured bitmap only.
 # These predicates are synchronization points, not visual regression tests.
-if (-not ('GitikDemoPixels' -as [type])) {
+if (-not ('VetviDemoPixels' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-public static class GitikDemoPixels {
+public static class VetviDemoPixels {
     public static bool Ready(IntPtr bitmap, int stride, int w, int h, int bpp, string check) {
         if (bpp != 3 && bpp != 4) throw new ArgumentException("Unsupported client bitmap");
         int bands = 0;
@@ -95,11 +95,11 @@ public static class GitikDemoPixels {
 '@
 }
 
-function Test-GitikDemoFrame([Drawing.Bitmap]$Image, [string]$Check) {
+function Test-VetviDemoFrame([Drawing.Bitmap]$Image, [string]$Check) {
     $rect = [Drawing.Rectangle]::new(0, 0, $Image.Width, $Image.Height)
     $pixels = $Image.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, $Image.PixelFormat)
     try {
         $bytes = [Drawing.Image]::GetPixelFormatSize($Image.PixelFormat) / 8
-        return [GitikDemoPixels]::Ready($pixels.Scan0, $pixels.Stride, $pixels.Width, $pixels.Height, $bytes, $Check)
+        return [VetviDemoPixels]::Ready($pixels.Scan0, $pixels.Stride, $pixels.Width, $pixels.Height, $bytes, $Check)
     } finally { $Image.UnlockBits($pixels) }
 }

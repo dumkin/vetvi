@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Vetvi
+Comment=Browse Git history and review changes locally
+Exec=vetvi %f
+Terminal=false
+Icon=vetvi
+StartupWMClass=vetvi
+Categories=Development;RevisionControl;

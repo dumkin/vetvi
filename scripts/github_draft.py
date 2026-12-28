@@ -21,7 +21,7 @@ class GitHub:
         self.token = token
 
     def __call__(self, path, *, fields=None, asset=None):
-        headers = {"Authorization": "Bearer " + self.token, "User-Agent": "gitik-release",
+        headers = {"Authorization": "Bearer " + self.token, "User-Agent": "vetvi-release",
                    "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         method, host, body = "GET", "api.github.com", None
         if fields is not None:
@@ -69,11 +69,11 @@ def find_release(api, tag):
 
 def sync_draft(api, tag, commit, notes, files):
     check_tag(api, tag, commit)
-    marker = f"<!-- gitik-source {commit} -->"
+    marker = f"<!-- vetvi-source {commit} -->"
     existing = find_release(api, tag)
     if existing is None:
         existing = api("/releases", fields={
-            "tag_name": tag, "target_commitish": commit, "name": "Gitik " + tag[1:],
+            "tag_name": tag, "target_commitish": commit, "name": "Vetvi " + tag[1:],
             "body": notes.rstrip() + "\n\n" + marker, "draft": True, "prerelease": "-" in tag,
         })
     path = "/releases/" + str(existing["id"])
@@ -119,7 +119,7 @@ def main(folder):
     url = sync_draft(api, tag, commit, notes, files)
     print(f"Verified {len(files)} assets in draft {url}")
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
-        report.write(f"[Review Gitik {release.VERSION} draft]({url}) · {len(files)} verified files · {commit}\n")
+        report.write(f"[Review Vetvi {release.VERSION} draft]({url}) · {len(files)} verified files · {commit}\n")
 
 
 if __name__ == "__main__":

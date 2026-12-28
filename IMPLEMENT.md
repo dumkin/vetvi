@@ -1,60 +1,68 @@
-# Задание агенту на реализацию Gitik 1.0
+# Implementation plan for Vetvi 1.0
 
-Реализуй Gitik как полноценный открытый нативный клиент повседневного Git на Rust. Доведи его до проверяемого кандидата в выпуск для Windows, macOS и Linux по [DESIGN.md](DESIGN.md) и связанным требованиям. Пользовательский интерфейс только на английском. Работа полностью локальна до явной сетевой операции. Без браузера, WebView, встроенного веб-сервера, обязательной регистрации и внешних сервисов для базовых функций. Сохраняй лицензию проекта [AGPL-3.0-only](LICENSE) в сборках. Интеграции с PR находятся за пределами 1.0.
+English · [Russian](IMPLEMENT.ru.md)
 
-## Как приступить
+The goal is a verifiable release candidate for an open source, native Rust Git client on Windows, macOS and Linux. Use [the design](DESIGN.md) and the linked specifications for the 1.0 target. See the [validation report](docs/validation.md) for the current build. Use US English throughout the app and keep its core workflows local. Network activity requires a clear user choice. No browser, embedded web service or account is required. Ship the [AGPL-3.0-only license](LICENSE) with each build. Pull request integrations are outside this milestone.
 
-1. Проверь инструкции проекта, рабочее дерево и существующие реализации. Сохрани пользовательские изменения. Прочитай [основной документ](DESIGN.md), [определение готовности](docs/quality.ru.md) и [реестр требований](docs/acceptance.csv). Определи доступные ОС и инструменты, запиши воспроизводимые версии. Веди рабочую сводку выполненного и открытого, чтобы продолжать с того же места после смены контекста.
-2. Посмотри в исходном разрешении [ветки](docs/frames/branches.png), [историю Linux](docs/frames/linux.png), [компактное окно](docs/frames/light.png) и [ревью](docs/frames/review.png). До каждого следующего сценария открой соответствующие кадры из [UX-01](docs/experience.ru.md). Обязательно прочитай профильные документы перед реализацией их частей. Все 14 кадров — рабочие ориентиры для проверки, без копирования их пикселей или значений в клиент.
-3. Раздели реализацию на проверяемые части по порядку ниже. Самостоятельно выполни весь доступный объём в текущей задаче, переходя к следующей части после исправления обнаруженных ошибок. После каждой части собирай и запускай приложение на доступной системе, проходи реальный сценарий, добавляй тесты и повторяй затронутые проверки. Не останавливайся после каркаса окна, макета, первого работающего diff или зелёной компиляции.
-4. Используй одноразовые репозитории, отдельные конфигурации, ключи стенда, два тестовых клона и локальный bare remote. Не применяй к пользовательским проектам операции записи для испытаний. Записи вне стендов относятся только к реализации самого Gitik и его сборке. Не размещай чужие данные, локальные пути, скриншоты пользователя и ключи в артефактах. Не публикуй, не отправляй код на сервер и не используй ключи выпуска без разрешения.
+## Preparation
 
-## Порядок реализации и критерии перехода
+1. Check project instructions, local changes and existing implementations. Preserve user work. Read the [design](DESIGN.md), [acceptance criteria](docs/quality.md) and [requirements registry](docs/acceptance.csv). Record the available OS and tool versions, completed work and open checks.
+2. Inspect the original-size [branch view](docs/frames/branches.png), [wide history](docs/frames/wide.png), [compact view](docs/frames/light.png) and [patch review](docs/frames/review.png). Read the relevant specification and use the corresponding [UX-01 views](docs/experience.md) to evaluate each workflow. Keep sample data and coordinates out of production code.
+3. Build each increment, exercise the real workflow on available platforms, add regression coverage, fix issues and repeat affected checks. Include progress, empty data, failure, cancellation, tab switching, external changes, restart and keyboard access where applicable. Every visible control must perform its stated action.
+4. Test with disposable repositories, separate configurations, test credentials, two clones and a local bare remote. Restrict test writes to the fixtures. Keep private data, user screenshots, personal paths and keys out of artifacts. Publication, remote pushes and release keys require owner authorization.
 
-Каждый пункт включает обработку загрузки, отсутствия данных, ошибок, отмены, смены вкладки, внешнего изменения, повторного запуска и клавиатурного управления там, где это применимо. Не оставляй имитированные данные, пустые действия и элементы без обработчиков в сборке для пользователя.
+## Milestones and exit criteria
 
-### 1. Запускаемое окно, стенд и проверка стека
+### 1. Window, fixtures and platform viability
 
-Прочитай [ARC](docs/architecture.ru.md), [UX](docs/experience.ru.md), [KBD](docs/keyboard.ru.md) и [DIST](docs/distribution.ru.md). Создай Cargo workspace с тремя пакетами, закрепи компилятор и проверенную ревизию GPUI. Сразу настрой сборки целевых платформ, автоматические проверки и генератор репозиториев QA-02. Отдели модели и правила от GPUI, работы с диском и запуска Git.
+Follow [ARC](docs/architecture.md), [UX](docs/experience.md), [KBD](docs/keyboard.md) and [DIST](docs/distribution.md). Use a three-crate Cargo workspace, a pinned compiler and a verified GPUI revision. Set up builds, automated checks and QA-02 test repositories early. Keep domain rules independent of GPUI, storage and Git execution.
 
-На реальном окне проверь риски GPUI. Нужны собственная отрисовка графа поверх виртуального списка, текст с выделением и копированием, IME, экранный диктор, видимый фокус, масштабирование, сон в покое и отсутствие консольных вспышек. Если потребуется платформенный адаптер, локализуй его и проверь на той же задаче. Не переключайся молча на веб-стек. Сохрани результат на каждой доступной ОС и явно отметь недоступные среды.
+Test graph painting over a virtual list, selection and copying, IME, screen readers, visible focus, scaling, idle wakeups and console flashes in a real window. Isolate platform adapters and repeat the same workflow after changes. Record unavailable platforms explicitly.
 
-**Контроль.** Из чистого профиля можно открыть доверенную папку и увидеть реальные ветки и первую страницу, перейти в другую вкладку во время проверки статуса. В недоверенной папке до решения пользователя ничего не исполняется из репозитория. Ошибка Git или повреждённый профиль оставляют доступ к выбору репозитория.
+**Exit check.** A clean profile can open a trusted folder, show real branches and history, and switch tabs during status checks. Untrusted repository code cannot run before consent. Git failure and profile corruption leave the repository picker available.
 
-### 2. Основной экран и история
+### 2. Workspace and history
 
-Прочитай [GR](docs/graph.ru.md) и части GIT о чтении ссылок и рабочих деревьях. Реализуй общий реестр команд, панель вкладок с восстановлением, дерево ссылок, независимые состояния HEAD, выбора, фокуса и базы сравнения. Реализуй оба порядка истории, расчёт слотов и соединений, выделение маршрута, группировку локальных и удалённых меток, авторов, переходы за край, стабильный инспектор, поиск и возврат.
+Use [GR](docs/graph.md) and the ref and worktree rules in [GIT](docs/operations.md). Implement a shared command registry, restored tabs, ref tree, independent HEAD, selection, focus and pinned base, both history orders, lane layout, route highlighting, grouped labels, author nodes, offscreen navigation, stable inspection, search and return.
 
-**Контроль.** Свойства графа проверяются на ручном ромбе, нескольких родителях, случайных разрезах страниц, очень широких историях и референсе GR-08, когда он доступен. Для малых историй задай ожидаемый ответ вручную. Сверяй родителей с независимым выводом Git. [graph-check.rs](docs/graph-check.rs) измеряет ожидаемых родителей, проверку рендера выполняй отдельно. Сопоставь скриншоты живого окна с UX-01 при 1366 × 768, 1920 × 1080 и 3840 × 2088. Исправь прыжки текста, разрывы дорожек, ложные метки и недоступные с клавиатуры объекты до расширения интерфейса.
+**Exit check.** Exercise a hand-verified diamond, multiple parents, random page boundaries, wide histories and GR-08 when available. Cross-check parents with Git. The [frontier probe](docs/graph-check.rs) measures expected parents. Verify the renderer independently. Compare live captures with UX-01 at 1366 × 768, 1920 × 1080 and 3840 × 2088. Fix jumping text, broken lanes, incorrect labels and keyboard gaps.
 
-### 3. Ревью от графа до строки
+### 3. Review from graph to line
 
-Прочитай [REV](docs/review.ru.md). Реализуй все пять сравнений и выбор конкретных сторон, общих баз и родителей. Добавь просмотр файлов списком и деревом, раздельный и единый diff, поиск, историю пути и blame, прогресс с проверкой актуальности, сохранение стороны и позиции. Проверь большие файлы, двоичные данные, изменения прав, переименование, модули, пустые и неполные результаты.
+Implement the five [review modes](docs/review.md) with explicit sides, bases and parents. Support lists and trees, split and unified views, search, path history, blame, validated progress and restoration of side and position. Cover large files, binary data, mode changes, renames, submodules, empty results and incomplete reads.
 
-**Контроль.** Воспроизведи пять коммитов относительно main, два неопубликованных и четыре файла на диске. Подтверди отдельно список коммитов, пары деревьев, список файлов и содержимое патча в каждом режиме. После изменения версии извне устаревший ответ не попадает в новое сравнение. Восстанови незавершённое ревью после перезапуска. Пройди весь маршрут с клавиатуры, включая скрытую панель и возврат к графу.
+**Exit check.** Reproduce five commits since main, two outgoing commits and four working files. Verify the commit set, tree pair, file list and patch independently in each mode. Exclude stale responses after external changes. Resume an unfinished review after restart. Traverse the entire workflow by keyboard, including a hidden pane and return to the graph.
 
-### 4. Рабочая папка, ветки и безопасные записи
+### 4. Working tree, branches and writes
 
-Прочитай [GIT](docs/operations.ru.md) полностью. Сначала введи общий механизм плана операции, повторной проверки, сериализации записей, наблюдения и сверки с диском. Используй его для всех входов, включая перетаскивание, меню, палитру и быстрые клавиши. Затем реализуй init, clone, рабочие файлы и индекс по строкам и блокам, commit, amend, подписи, ветки, теги, remotes, stash, worktrees, fetch, pull и push с проверкой цели.
+Use [GIT](docs/operations.md) for every write. Share planning, revalidation, serialization, monitoring and reconciliation across drag and drop, menus, palette and shortcuts. Cover init, clone, working files, hunk and line staging, commit, amend, signing, branches, tags, remotes, stash, worktrees, fetch, pull and destination-checked push.
 
-**Контроль.** Для каждой операции сравни HEAD, ссылки, индекс, файлы, состояние sequencer и remote до и после успеха, отмены и ошибки в затронутой области. Подмени состояние между планом и запуском. Проверь второй worktree, конкурирующий клон, неоднозначные пути GIT-25, занятые файлы, отказы hooks и неопределённый результат сети. Проверь, что повтор клавиши, устаревший ответ и закрытие вкладки не создают вторую запись.
+**Exit check.** Compare HEAD, refs, index, files, sequencer and remote state before and after success, cancellation and failure. Change state between preview and execution. Exercise linked worktrees, competing clones, GIT-25 paths, locked files, hook rejection and unknown network outcomes. Verify that key repeat, late replies and tab closure cannot cause a second write.
 
-### 5. История, конфликты и восстановление
+### 5. History editing, conflicts and recovery
 
-Реализуй merge, rebase, полноценный интерактивный план линейной серии, cherry-pick, revert, reset и восстановление через reflog. Свяжи редактор конфликтов с реальным состоянием индекса и текущей операции. Поддержи операции, начатые из терминала, и возобновление после закрытия. Заверши специальные случаи GIT и возможности управления репозиториями, настройки и помощь по клавишам из UX и KBD.
+Cover merge, rebase, linear interactive plans, cherry-pick, revert, reset and reflog recovery. Bind conflict editing to the actual index and operation. Discover operations started in a terminal and restore them after restart. Complete the special cases in GIT and the repository management, settings and keyboard help workflows in UX and KBD.
 
-**Контроль.** Переставь шаги, объедини, исправь и исключи коммиты с последующей сверкой дерева и сообщений. Прерви работу при конфликте, перезапусти клиент, проверь стороны, внешнюю правку, сохранение, продолжение и отдельный путь отмены. Сравни результаты каждой команды с назначением и оценкой последствий из плана. Проверь тот же путь без мыши, включая подтверждение.
+**Exit check.** Reorder, combine, edit and drop commits. Verify resulting trees and messages. Restart during a conflict. Check side identity, external edits, save, continuation and a separate abort path. Compare each outcome with the plan and repeat the sequence by keyboard through confirmation.
 
-### 6. Производительность и выпуск
+### 6. Performance and distribution
 
-Собери оптимизированные артефакты. Пройди [QA-01…09](docs/quality.ru.md) и [DIST-01…06](docs/distribution.ru.md), включая отдельные установочные проверки, холодные и повторные запуски, сессии с 30 вкладками, широкие истории, миллион коммитов, отказы и восстановление. Измерь путь от ввода до показанного кадра, работу в покое, память процесса и дочерних процессов. При превышении бюджета локализуй задержку трассировкой, исправь и повтори на том же снимке. Не ослабляй критерии ради прохождения.
+Use optimized artifacts for [QA-01 through QA-09](docs/quality.md) and [DIST-01 through DIST-06](docs/distribution.md). Verify installation separately. Cover cold and warm launches, 30 tabs, wide histories, a million commits, failures and recovery. Measure input to frame, idle cost and memory for the app and child processes. Trace missed budgets, fix the source and rerun on the same snapshot. Retain the original criteria.
 
-Поставь вместе с кодом понятную документацию на английском, команды проверки из чистой копии, матрицу CI, подготовку пакетов, описание поддержки платформ, ограничений и восстановления. Сохрани выпускные материалы локально. В публичной документации используй снимки собственной сборки с тестовыми данными.
+Provide US English documentation, clean-checkout commands, CI coverage, packaging, platform support, limits and recovery guidance. Keep candidate artifacts local. Use captures of the app with synthetic data in public documentation.
 
-## Как фиксировать результат
+## Evidence and handoff
 
-- [acceptance.csv](docs/acceptance.csv) — исходный перечень 107 пронумерованных разделов и сценариев. `source` и `line` указывают место в исходной спецификации. Стабильный ключ — `id`. Для строк, называющих раздел, обязательны все требования внутри, включая таблицы и граничные случаи. Для строк приёмки обязательны также правила из соответствующего документа.
-- В каталоге результатов конкретной сборки создай рабочую копию реестра с дополнительными полями для платформы, сборки, варианта, шагов, ожидания и факта по QA-09. Для нескольких вариантов допускаются отдельные строки с общим ID. Храни результаты запусков раздельно. Краткие назначения статусов — `not_run` не проверено, `pass` пройдено, `fail` ошибка, `n/a` неприменимо с обоснованием. Нет доступа к ОС означает `not_run`.
-- Прикрепляй к результату проверяемое доказательство. Для записи нужны снимки состояния, для UI — живой проход, фокус и скриншоты, для производительности — сырые интервалы и характеристики стенда. Скриншот макета, вывод сборки и перечень тестов не заменяют результаты прогона. Итоговый статус по ID учитывает все обязательные варианты. Сводка проверяет полное покрытие ID, пропуски, причины исключений и наличие файлов доказательств.
-- После каждой части выполняй как минимум `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` и `cargo build --release --locked`. Добавь единые команды запуска остальных проверок и повтори их из чистого профиля. Проверь работоспособность установленных пакетов вне дерева сборки.
-- При недоступном окружении, ключе или внешнем решении выполни остальные независимые работы, подготовь воспроизводимый запуск оставшихся проверок и укажи конкретный пробел. В финале дай пути к коду, исполняемым файлам, скриншотам и отчётам, перечень проверенных платформ, фактические цифры и вывод о готовности по QA-01. Не объявляй выпуск готовым при открытых обязательных проверках и не публикуй его самостоятельно.
+- [acceptance.csv](docs/acceptance.csv) lists 107 sections and scenarios. Use `id` as the stable key. Keep `source` and `line` synchronized with the English specification. A section requires its entire contents, including tables and boundary cases. Scenario rows also inherit the rules in the enclosing document.
+- Create a separate working registry per build. Include platform, build, variant, steps, expected and actual outcomes as specified in QA-09. Use separate rows for variants. Record `pass`, `fail`, `not_run` or `n/a` with justification. An unavailable platform is `not_run`.
+- Attach before and after state for writes, real interactions, focus and captures for UI, and raw intervals and host details for timing. Aggregate every required variant. Verify that each ID is covered, exclusions have reasons and referenced evidence files exist.
+- Run the following checks after each increment. Repeat the [remaining checks](docs/testing.md) from a clean profile and verify installed packages outside the build tree.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked
+```
+
+When a platform, key or owner decision is unavailable, complete independent work and give reproducible steps for each open check. Report source, binaries, screenshots, results, verified platforms, measurements and the QA-01 decision. Keep the release private while mandatory checks remain open.

@@ -2,7 +2,7 @@
 # Capture only the test process. No repository, network or installation is required.
 param(
     [Parameter(Mandatory)][string]$Output,
-    [string]$Binary = 'target/release/gitik.exe'
+    [string]$Binary = 'target/release/vetvi.exe'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $Binary).FullName
 $folder = (New-Item -ItemType Directory -Path $Output).FullName
 $frames = [ordered]@{}
-$previous = [GitikSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$previous = [VetviSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
     foreach ($scenario in @('missing-git','newer-profile','broken-profile')) {
         $profile = (New-Item -ItemType Directory -Path (Join-Path $folder $scenario)).FullName
@@ -48,17 +48,17 @@ try {
                 $window = $app.MainWindowHandle
             } until ($window -ne [IntPtr]::Zero)
             Start-Sleep -Milliseconds 1400
-            [void][GitikSmoke]::Check($window,$app.Id)
-            $rect = [GitikSmoke+Rect]::new()
-            if (![GitikSmoke]::GetClientRect($window,[ref]$rect)) { throw 'No client area' }
+            [void][VetviSmoke]::Check($window,$app.Id)
+            $rect = [VetviSmoke+Rect]::new()
+            if (![VetviSmoke]::GetClientRect($window,[ref]$rect)) { throw 'No client area' }
             $image = [Drawing.Bitmap]::new($rect.right,$rect.bottom)
             try {
                 $graphics = [Drawing.Graphics]::FromImage($image)
                 try {
                     $dc = $graphics.GetHdc()
                     try {
-                        [void][GitikSmoke]::Check($window,$app.Id)
-                        if (![GitikSmoke]::PrintWindow($window,$dc,3)) { throw 'No frame' }
+                        [void][VetviSmoke]::Check($window,$app.Id)
+                        if (![VetviSmoke]::PrintWindow($window,$dc,3)) { throw 'No frame' }
                     } finally { $graphics.ReleaseHdc($dc) }
                 } finally { $graphics.Dispose() }
                 $image.Save("$folder/$scenario.png",[Drawing.Imaging.ImageFormat]::Png)
@@ -76,6 +76,6 @@ try {
         }
         $frames[$scenario] = (Get-FileHash -LiteralPath "$folder/$scenario.png").Hash
     }
-} finally { [void][GitikSmoke]::SetThreadDpiAwarenessContext($previous) }
+} finally { [void][VetviSmoke]::SetThreadDpiAwarenessContext($previous) }
 [ordered]@{binary = (Get-FileHash -LiteralPath $exe).Hash; unchanged_profiles = 2; frames = $frames} |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$folder/startup.json" -Encoding utf8

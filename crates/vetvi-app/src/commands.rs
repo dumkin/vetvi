@@ -1,0 +1,2755 @@
+use super::*;
+use ops::{ChangeKind, ResetMode as Reset, Resolution as Side};
+mod files;
+pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
+#[derive(Clone)]
+pub enum Action {
+    Resume(String),
+    Review(Review),
+    Run(&'static str),
+    Pin(PathBuf),
+    CloseOthers(PathBuf),
+    EditGroup(PathBuf),
+    ViewGroup(Option<String>),
+    ProjectFetch(PathBuf),
+    ProjectError(PathBuf),
+    Forget(PathBuf),
+    Open(PathBuf),
+    Close(PathBuf),
+    Ref(usize),
+    Checkout(usize),
+    Go(String),
+    File(usize),
+    PickFile(usize, usize),
+    IndexFile(usize),
+    IndexFolder(String),
+    EditPatch(PatchTarget),
+    Parent(usize),
+    Bind(&'static str),
+    Group(String),
+    Nav(navigation::Command),
+    Folder(String),
+    InspectStash(String),
+    InspectTree(PathBuf),
+    Stash(usize, bool),
+    StashFiles(usize, String),
+    Plan(Op),
+    Indexed(String, String),
+    IndexedAgainst(std::sync::Arc<[String]>, usize),
+    AliasedFolders(String),
+    Block(Choice),
+    MoveBlock(isize),
+    PickSource(usize, usize),
+    Copy(String),
+    RevealGap,
+    Prompt(&'static str, Vec<(&'static str, String)>),
+    Reorder(isize),
+    Step(usize),
+    Choose(usize),
+    Worktree(PathBuf),
+    DiffLine(usize, bool),
+    Syntax(Option<String>),
+    Page,
+}
+impl Action {
+    fn requires_worktree(&self) -> bool {
+        match self {
+            Self::Prompt(title, _) | Self::Run(title) => {
+                bindings::requires_worktree(title) || *title == "Track remote branch"
+            }
+            Self::Plan(op) => !matches!(op, Op::Clone { .. } | Op::Init { .. }),
+            Self::Checkout(_)
+            | Self::Stash(..)
+            | Self::StashFiles(..)
+            | Self::Review(Review::Push { .. } | Review::Worktree(_)) => true,
+            _ => false,
+        }
+    }
+}
+pub enum Menu {
+    Quit(String, Option<Box<Menu>>, Option<FocusHandle>),
+    FetchGroup(Vec<sync::Fetch>),
+    Bind(&'static str),
+    Cycle,
+    Forget(PathBuf),
+    Clear,
+    Trust(read::Location, String),
+    List(&'static str),
+    Form(&'static str, Vec<&'static str>),
+    Confirm,
+    Mark(progress::Confirmation),
+    Rebase,
+    RebaseMessage(&'static str),
+    Conflict,
+    DiscardResolution,
+    Notice(String, String),
+}
+
+fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Vec<usize> {
+    let query = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if query.is_empty() {
+        return (0..options.len()).collect();
+    }
+    let mut hits: Vec<_> = options
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (label, _))| {
+            let label = label.to_lowercase();
+            query
+                .split_whitespace()
+                .all(|q| label.contains(q))
+                .then_some(i)
+        })
+        .collect();
+    if rank {
+        // An exact title must beat a token match, especially for "Delete
+        // branch" vs "Delete remote branch". Preserve scope order on ties.
+        hits.sort_by_cached_key(|&i| {
+            let title = match &options[i].1 {
+                Action::Run(t) | Action::Bind(t) => t.to_lowercase(),
+                _ => return 3,
+            };
+            if title == query {
+                0
+            } else if title.starts_with(&query) {
+                1
+            } else if title.contains(&query) {
+                2
+            } else {
+                3
+            }
+        });
+    }
+    hits
+}
+
+impl Vetvi {
+    pub fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.menu, Some(Menu::Quit(..))) {
+            if let Some(Menu::Quit(_, previous, focus)) = self.menu.take() {
+                self.menu = previous.map(|m| *m);
+                if let Some(handle) = focus {
+                    handle.focus(w, cx);
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if matches!(self.menu, Some(Menu::Bind(_))) {
+            self.return_to_help(w, cx);
+            return;
+        }
+        if matches!(self.menu, Some(Menu::Conflict)) {
+            if let Some(editor) = &self.resolution {
+                if editor.dirty {
+                    self.dialog(Menu::DiscardResolution, w, cx);
+                    return;
+                }
+                self.remember_resolution(&editor.original);
+            }
+            self.close_resolution(w, cx);
+        } else if matches!(self.menu, Some(Menu::DiscardResolution)) {
+            self.resume_resolution(String::new(), w, cx);
+            return;
+        }
+        let return_to_plan = matches!(self.menu, Some(Menu::RebaseMessage(_)))
+            || matches!(self.pending, Some(Op::InteractiveRebase { .. }));
+        if matches!(self.menu, Some(Menu::Rebase)) {
+            self.rebase = Default::default();
+        }
+        let pick = self.pick;
+        let resume = matches!(
+            self.pending,
+            Some(Op::SaveConflict { .. } | Op::Resolve { .. })
+        ) && self.resolution.is_some();
+        let prior = self.menu_focus.take();
+        self.dismiss(w, cx);
+        if let Some(handle) = prior {
+            handle.focus(w, cx);
+        }
+        if resume {
+            self.resume_resolution(String::new(), w, cx);
+        }
+        if return_to_plan {
+            self.message.clear();
+            self.show_rebase(pick, w, cx);
+        }
+    }
+    pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.ui_seq += 1;
+        self.context = None;
+        self.file_target = None;
+        self.menu_focus = None;
+        self.menu = None;
+        self.plan = None;
+        self.pending = None;
+        self.fields.clear();
+        self.options.clear();
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    pub fn dialog(&mut self, m: Menu, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_none() && self.draft.read(cx).focus_handle(cx).is_focused(w) {
+            self.menu_focus = Some(self.draft.read(cx).focus_handle(cx));
+        }
+        self.ui_seq += 1;
+        self.pull_picker = None;
+        self.edit_branch = None;
+        self.expanded_refs = None;
+        self.context = None;
+        self.file_target = None;
+        self.menu = Some(m);
+        self.dialog_scroll = ScrollHandle::new();
+        self.pick = 0;
+        self.palette_scroll = Default::default();
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn inputs(
+        &mut self,
+        fields: Vec<(&'static str, String)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial = usize::from(
+            matches!(
+                self.menu,
+                Some(Menu::Form(
+                    "Rename branch" | "Rename remote" | "Push tag",
+                    _
+                ))
+            ) && fields.len() >= 2
+                && !fields[0].1.is_empty(),
+        );
+        self.fields = fields
+            .into_iter()
+            .map(|(hint, v)| field(hint, v, w, cx))
+            .collect();
+        for f in &self.fields {
+            cx.subscribe(f, |s, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) && matches!(s.menu, Some(Menu::List(_))) {
+                    s.pick = 0;
+                    s.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        if let Some(f) = self.fields.get(initial) {
+            f.update(cx, |v, cx| {
+                v.focus(w, cx);
+                v.select_all(w, cx);
+            });
+        }
+    }
+    pub fn list(
+        &mut self,
+        title: &'static str,
+        entries: Vec<(String, Action)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.options = entries;
+        self.dialog(Menu::List(title), w, cx);
+        self.inputs(vec![("Type to filter…", String::new())], w, cx);
+    }
+    pub fn context_menu(
+        &mut self,
+        title: &'static str,
+        mut entries: Vec<(String, Action)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.t.bare() {
+            entries.retain(|(_, action)| !action.requires_worktree());
+            if entries.is_empty() {
+                self.message = Tab::BARE_HINT.into();
+                return;
+            }
+        }
+        self.dialog(Menu::List(title), w, cx);
+        self.context = Some((
+            w.mouse_position(),
+            view::context::arrange(title, &mut entries),
+        ));
+        self.options = entries;
+        self.fields.clear();
+        if self.options.len() > 11 {
+            self.inputs(vec![("Filter actions", String::new())], w, cx);
+        }
+    }
+    pub fn filtered(&self, cx: &App) -> Vec<usize> {
+        let query = self
+            .fields
+            .first()
+            .map(|f| f.read(cx).value())
+            .unwrap_or_default();
+        let rank = matches!(
+            self.menu,
+            Some(Menu::List(
+                "Commands" | "Keyboard shortcuts" | "Assign shortcut"
+            ))
+        );
+        filtered_options(&self.options, &query, rank)
+    }
+    pub fn menu_commands(
+        &mut self,
+        title: &'static str,
+        commands: &[&'static str],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = commands
+            .iter()
+            .map(|&label| (self.binding_label(label), Action::Run(label)))
+            .collect();
+        if matches!(title, "Commit & branch actions" | "File actions") {
+            self.context_menu(title, entries, w, cx)
+        } else {
+            self.list(title, entries, w, cx)
+        }
+    }
+    pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let v = self
+            .fields
+            .iter()
+            .map(|v| v.read(cx).value().to_string())
+            .collect::<Vec<_>>();
+        match &self.menu {
+            Some(Menu::List(_)) => {
+                if let Some(&i) = self.filtered(cx).get(self.pick) {
+                    self.action(Action::Choose(i), w, cx)
+                }
+            }
+            Some(Menu::Trust(loc, key)) => self.accept(loc.clone(), key.clone(), w, cx),
+            Some(Menu::Quit(..)) => {
+                if self.can_close(true, w, cx) {
+                    w.remove_window();
+                } else {
+                    self.cancel(w, cx);
+                }
+            }
+            Some(Menu::Confirm) => self.execute(v.first().cloned().unwrap_or_default(), w, cx),
+            Some(Menu::FetchGroup(jobs)) => {
+                for job in jobs.iter().cloned() {
+                    self.transfers.enqueue(job);
+                }
+                self.dismiss(w, cx);
+                self.start_fetches(w, cx);
+            }
+            Some(Menu::Forget(p)) => {
+                let path = p.clone();
+                self.dismiss(w, cx);
+                if self.writes.progress(&path).is_some() {
+                    self.message =
+                        "Wait for the current operation before forgetting this repository.".into();
+                    return;
+                }
+                if let Err(e) = self.db.forget(&path) {
+                    self.message = e.to_string();
+                    return;
+                }
+                self.tabs.retain(|v| *v != path);
+                self.parked.remove(&path);
+                self.projects.remove(&path);
+                self.transfers.forget(&path);
+                self.writes.forget(&path);
+                if self.last.as_ref() == Some(&path) {
+                    self.last = None;
+                }
+                // Going home starts project status queries immediately. Drop
+                // this path from all lists before creating that work.
+                if self.t.path == path {
+                    self.home(w, cx);
+                }
+                self.save_tab_order();
+            }
+            Some(Menu::Clear) => {
+                self.dismiss(w, cx);
+                if let Err(e) = self.db.clear_history(&self.t.key) {
+                    self.message = e.to_string();
+                }
+            }
+            Some(Menu::Mark(target)) => {
+                let target = target.clone();
+                self.dismiss(w, cx);
+                self.mark(Some(target), w, cx);
+            }
+            Some(Menu::DiscardResolution) => {
+                self.close_resolution(w, cx);
+                self.dismiss(w, cx);
+            }
+            Some(Menu::Conflict) => {
+                let Some(editor) = self.resolution.as_ref().filter(|v| v.matches(&self.t)) else {
+                    self.message = "The file selection has changed. Reopen the conflict.".into();
+                    return;
+                };
+                let path = editor.path.clone();
+                let original = editor.original.clone();
+                let contents = self.edit.read(cx).value().as_bytes().to_vec();
+                self.prepare(
+                    Op::SaveConflict {
+                        path,
+                        original,
+                        contents,
+                    },
+                    w,
+                    cx,
+                )
+            }
+            Some(Menu::Rebase) => {
+                if let Err(e) = ops::validate_rebase(&self.rebase.steps) {
+                    self.message = e.to_string();
+                    return;
+                }
+                let base = self.rebase.base.clone();
+                let steps = self.rebase.steps.clone();
+                self.dismiss(w, cx);
+                self.prepare(
+                    Op::InteractiveRebase {
+                        base: base.clone(),
+                        onto: base,
+                        steps,
+                        backup: Some(self.rebase.backup.clone()),
+                    },
+                    w,
+                    cx,
+                )
+            }
+            Some(Menu::RebaseMessage(k)) => self.set_step_message(k, w, cx),
+            Some(Menu::Form(k, _)) => {
+                let k = *k;
+                self.dismiss(w, cx);
+                if let Err(e) = self.form(k, v, w, cx) {
+                    self.message = e.to_string();
+                }
+            }
+            _ => self.dismiss(w, cx),
+        }
+    }
+    fn form(
+        &mut self,
+        k: &'static str,
+        v: Vec<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let a = |i: usize| v.get(i).map(|s| s.trim().to_owned()).unwrap_or_default();
+        let a0 = a(0);
+        let a1 = a(1);
+        let a2 = a(2);
+        if k == "Repository group" {
+            return self.assign_group(a0, w, cx);
+        }
+        anyhow::ensure!(!a0.is_empty(), "A value is required");
+        let op = match k {
+            "Open folder" => {
+                self.open(a0.into(), w, cx);
+                return Ok(());
+            }
+            "Clone" | "Initialize" => {
+                let dest = if k == "Clone" { a1.clone() } else { a0.clone() };
+                anyhow::ensure!(
+                    Path::new(&dest).is_absolute(),
+                    "Enter an absolute destination folder"
+                );
+                self.destination = dest.into();
+                if k == "Clone" {
+                    Op::Clone {
+                        url: a0,
+                        branch: (!a2.is_empty()).then_some(a2),
+                        depth: if a(3).is_empty() {
+                            None
+                        } else {
+                            Some(a(3).parse()?)
+                        },
+                    }
+                } else {
+                    Op::Init { branch: a1 }
+                }
+            }
+            "Compare trees" | "Compare branch" => {
+                self.review(
+                    if k == "Compare trees" {
+                        Review::Trees { from: a0, to: a1 }
+                    } else {
+                        Review::Branch {
+                            base: a0,
+                            tip: a1,
+                            merge_base: (!a2.is_empty()).then_some(a2),
+                        }
+                    },
+                    w,
+                    cx,
+                );
+                return Ok(());
+            }
+            "Create branch" | "Create branch at revision" => Op::CreateBranch {
+                name: a0,
+                start: a1,
+                switch: true,
+            },
+            "Switch" => Op::Switch(a0),
+            "Track remote branch" => {
+                let remote = self
+                    .t
+                    .refs
+                    .iter()
+                    .find(|r| r.kind == RefKind::Remote && r.name == a1 && r.symbolic.is_none())
+                    .context("Select a remote branch from this repository first.")?;
+                Op::Checkout {
+                    name: a0,
+                    tip: remote.oid.clone(),
+                    track: Some(remote.full_name.clone()),
+                }
+            }
+            "Rename branch" => Op::RenameBranch { old: a0, new: a1 },
+            "Delete branch" => Op::DeleteBranch(a0),
+            "Set upstream" | "Remove upstream" => Op::SetUpstream {
+                branch: a0,
+                upstream: (k == "Set upstream").then_some(a1),
+            },
+            "Create tag" | "Annotated tag" | "Signed tag" => Op::CreateTag {
+                name: a0,
+                target: a1,
+                message: (k != "Create tag").then_some(a2),
+                sign: k == "Signed tag",
+            },
+            "Delete tag" => Op::DeleteTag(a0),
+            "Push tag" => Op::PushTag {
+                remote: a0,
+                tag: a1,
+            },
+            "Add worktree" => Op::AddWorktree {
+                path: a0.into(),
+                branch: a1,
+                start: a2,
+            },
+            "Remove worktree" => Op::RemoveWorktree(a0.into()),
+            "Stash selected files" => Op::StashSelected {
+                message: a0,
+                paths: self.working_selection(k)?.0,
+            },
+            "Stash" | "Stash including untracked" | "Stash keeping index" => Op::Stash {
+                message: a0,
+                untracked: k == "Stash including untracked",
+                keep_index: k == "Stash keeping index",
+            },
+            "Prune" => Op::Prune(a0),
+            "Pull" => self.prefs.pull.operation(a0),
+            "Push destination" | "Change push destination" => {
+                self.review_push(
+                    k == "Change push destination",
+                    ops::PushTarget {
+                        remote: a0,
+                        branch: a1,
+                    },
+                    w,
+                    cx,
+                );
+                return Ok(());
+            }
+            "Push with lease" => Op::PushWithLease {
+                remote: a0,
+                branch: a1,
+                expected: a2,
+            },
+            "Delete remote branch" => Op::DeleteRemoteBranch {
+                remote: a0,
+                branch: a1,
+                expected: a2,
+            },
+            "Add remote" | "Edit remote" => {
+                anyhow::ensure!(
+                    k == "Add remote" || self.t.nav.editing.as_ref() == Some(&a0),
+                    "Use Rename remote to change the remote name."
+                );
+                Op::ConfigureRemote {
+                    name: a0,
+                    fetch: a1,
+                    push: (!a2.is_empty()).then_some(a2),
+                    create: k == "Add remote",
+                }
+            }
+            "Remove remote" => Op::RemoveRemote(a0),
+            "Rename remote" => Op::RenameRemote { old: a0, new: a1 },
+            "Change remote URL" => Op::SetRemoteUrl {
+                name: a0,
+                url: a1,
+                push: false,
+            },
+            "Deepen" => Op::Deepen {
+                remote: a0,
+                depth: a1.parse()?,
+            },
+            "Unshallow" => Op::Unshallow(a0),
+            "Download LFS files" => Op::LfsPull(a0),
+            "Update submodule" => Op::UpdateSubmodule(a0.into()),
+            "Repository identity" => Op::SetIdentity {
+                name: a0,
+                email: a1,
+            },
+            "Merge" => Op::Merge(a0),
+            "Rebase" => Op::Rebase(a0),
+            "Interactive rebase" => {
+                self.start_rebase(ops::RebaseFrom::Base(a0), k, w, cx);
+                return Ok(());
+            }
+            "Reset soft" | "Reset mixed" | "Reset hard" => Op::Reset {
+                target: a0,
+                mode: match k {
+                    "Reset hard" => Reset::Hard,
+                    "Reset mixed" => Reset::Mixed,
+                    _ => Reset::Soft,
+                },
+            },
+            "Cherry-pick" if !a1.is_empty() => Op::CherryPickMerge {
+                target: a0,
+                parent: a1.parse()?,
+            },
+            "Revert" if !a1.is_empty() => Op::RevertMerge {
+                target: a0,
+                parent: a1.parse()?,
+            },
+            "Cherry-pick" => Op::CherryPick(a0),
+            "Revert" => Op::Revert(a0),
+            _ => anyhow::bail!("Unknown form"),
+        };
+        self.prepare(op, w, cx);
+        Ok(())
+    }
+    pub(super) fn commit_list(
+        &mut self,
+        title: &'static str,
+        r: Result<Vec<Commit>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match r {
+            Ok(items) => self.list(
+                title,
+                items
+                    .into_iter()
+                    .map(|c| {
+                        (
+                            format!("{}    {}    {}", short(&c.oid), c.subject, c.author),
+                            Action::Go(c.oid),
+                        )
+                    })
+                    .collect(),
+                w,
+                cx,
+            ),
+            Err(e) => self.message = e.to_string(),
+        }
+    }
+    fn prepare(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        self.plan_action(op, false, w, cx);
+    }
+    pub(super) fn plan_action(
+        &mut self,
+        op: Op,
+        inline: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.writing() {
+            self.message =
+                "Git is still working in this repository. You can read another tab.".into();
+            return;
+        }
+        if self.busy {
+            return;
+        }
+        if let Some(linked) = &self.t.linked
+            && !matches!(op, Op::Clone { .. } | Op::Init { .. })
+        {
+            self.message = format!(
+                "Read-only preview. Open {} before making changes.",
+                linked.work.root.display()
+            );
+            return;
+        }
+        let existing = !matches!(op, Op::Clone { .. } | Op::Init { .. });
+        if existing {
+            if self.t.bare() {
+                self.message = Tab::BARE_HINT.into();
+                return;
+            }
+            if self.t.health.issue().is_some() {
+                self.run("Repository problem", w, cx);
+                return;
+            }
+            if !self.db.trusted(&self.t.path, &self.t.key) {
+                self.message = "Open the repository again to verify trust.".into();
+                return;
+            }
+            if !self.preview
+                && let Op::FetchAll | Op::Fetch(_) = &op
+            {
+                self.fetch(
+                    if let Op::Fetch(remote) = op {
+                        Some(remote)
+                    } else {
+                        None
+                    },
+                    w,
+                    cx,
+                );
+                return;
+            }
+            if self.fetching() {
+                self.message =
+                    "Fetch is still running in this repository. You can continue in another tab."
+                        .into();
+                return;
+            }
+        }
+        if matches!(op, Op::Clone { .. }) && self.cloning.is_some() {
+            self.message =
+                "Another clone is running. Wait for completion before cloning again.".into();
+            return;
+        }
+        if existing && self.t.stale && self.t.working {
+            self.message = "Working tree changed. Refresh before continuing.".into();
+            return;
+        }
+        if self.preview && !matches!(op, Op::Clone { .. } | Op::Init { .. }) {
+            self.message = "Wait for repository verification before changing files or refs.".into();
+            return;
+        }
+        let path = if matches!(op, Op::Clone { .. } | Op::Init { .. }) {
+            self.destination.clone()
+        } else {
+            self.t.path.clone()
+        };
+        if path.as_os_str().is_empty() {
+            self.message = "Open a repository first".into();
+            return;
+        }
+        let selected_stash = match &op {
+            Op::ApplyStash { index, .. } | Op::DropStash(index) => {
+                let Some(stash) = self.t.stashes.get(*index) else {
+                    self.message = "Stash list changed. Refresh and select the stash again.".into();
+                    return;
+                };
+                Some((*index, stash.oid.clone()))
+            }
+            _ => None,
+        };
+        self.undo_notice = None;
+        self.busy = true;
+        self.message = "Checking operation…".into();
+        // Whole-file staging can include lines hidden by the current view.
+        // Keep a review step when it cannot show everything that will change.
+        let limited_file = matches!(op, Op::Stage(_) | Op::Unstage(_))
+            && self.t.viewing
+            && (self.ignore
+                || self.t.reader.summary.whole_file()
+                || self.t.reader.full.is_some()
+                || self
+                    .t
+                    .patch
+                    .as_ref()
+                    .is_none_or(|p| p.truncated || p.binary || p.invalid_utf8));
+        let pending = op.clone();
+        let trusted = existing.then(|| self.t.key.clone());
+        let rebase_checkout = matches!(op, Op::InteractiveRebase { .. })
+            .then(|| (self.rebase.branch.clone(), self.rebase.tip.clone()));
+        let conflict_token = if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. }) {
+            self.resolution
+                .as_ref()
+                .filter(|v| v.matches(&self.t))
+                .map(|v| v.token.clone())
+        } else {
+            None
+        };
+        if matches!(self.menu, Some(Menu::Conflict)) {
+            self.dismiss(w, cx);
+        }
+        let req = self.ui_seq;
+        self.worker(
+            w,
+            cx,
+            move || {
+                if let Some(key) = trusted {
+                    profile::verified(&path, &key)?;
+                }
+                let plan = ops::plan(&path, op)?;
+                if let Some((branch,tip))=rebase_checkout {plan.check_checkout(&branch,&tip)?;}
+                if let Some(token)=conflict_token {plan.check_conflict(&token)?;}
+                // Execution also rechecks the plan. The selection may predate the preview.
+                if let Some((index, oid)) = selected_stash {
+                    anyhow::ensure!(
+                        read::stashes(&path)?
+                            .get(index)
+                            .is_some_and(|s| s.oid == oid),
+                        "Stash list changed. Refresh and select the stash again."
+                    );
+                }
+                Ok(plan)
+            },
+            move |s, r, w, cx| {
+                s.busy = false;
+                if req != s.ui_seq {
+                    s.message = "Operation preview canceled".into();
+                    return;
+                }
+                match r {
+                    Ok(plan) => {
+                        let direct = if let Some(status) = &s.t.status {
+                            match plan.direct_for(status) {
+                                Ok(direct) => direct,
+                                Err(e) => {
+                                    s.message = e.to_string();
+                                    s.pending_changes.index = true;
+                                    return;
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if direct && (s.pending_changes.worktree || s.pending_changes.index || s.pending_changes.refs || s.t.stale) {
+                            s.message="The selection may have changed. Review the latest files and retry.".into();
+                            return;
+                        }
+                        s.message.clear();
+                        s.pending = Some(pending);
+                        let typed = plan.confirm_name.is_some();
+                        s.plan = Some(plan);
+                        if !typed
+                            && (direct && !limited_file
+                                || (inline && matches!(s.pending, Some(Op::CreateBranch { .. }))))
+                        {
+                            s.edit_branch = None;
+                            s.execute(String::new(), w, cx);
+                            return;
+                        }
+                        let step = s.pick;
+                        s.dialog(Menu::Confirm, w, cx);
+                        if matches!(s.pending, Some(Op::InteractiveRebase { .. })) { s.pick = step; }
+                        if typed {
+                            s.inputs(
+                                vec![("Type the exact name to confirm", String::new())],
+                                w,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        s.pending = None;
+                        if e.is::<ops::AlreadyInitialized>() {
+                            s.message.clear();
+                            let path = s.destination.clone();
+                            s.list("Repository already exists", vec![(format!("Open {}", path.display()), Action::Open(path))], w, cx);
+                            return;
+                        }
+                        s.message = format!("Cannot proceed: {e:#}");
+                        if matches!(pending, Op::Partial { .. }) {
+                            s.pending_changes.worktree = true;
+                        }
+                        if matches!(pending,Op::InteractiveRebase{..}) {s.show_rebase(s.pick,w,cx);}
+                        if matches!(pending,Op::Resolve{..}|Op::SaveConflict{..}) {
+                            s.resume_resolution(s.message.clone(),w,cx);
+                        }
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+    fn execute(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.writing() {
+            return;
+        }
+        if self.writes.full() && !matches!(self.pending, Some(Op::Clone { .. })) {
+            self.message = "Two Git operations are running. Wait for one to finish.".into();
+            cx.notify();
+            return;
+        }
+        let Some(plan) = self.plan.take() else { return };
+        if plan.confirm_name.as_ref().is_some_and(|s| *s != name) {
+            self.plan = Some(plan);
+            self.message = "The confirmation name does not match.".into();
+            return;
+        }
+        let Some(op) = self.pending.take() else {
+            return;
+        };
+        if matches!(op, Op::InteractiveRebase { .. }) {
+            self.rebase = Default::default();
+        }
+        self.dismiss(w, cx);
+        if matches!(op, Op::Clone { .. }) {
+            let log = self.db.log_start(&self.t.key, op.kind()).ok();
+            self.start_clone(plan, log, w, cx);
+            return;
+        }
+        self.message = "Running Git…".into();
+        self.write_task(op, plan, name, w, cx);
+    }
+
+    pub fn finish_write(
+        &mut self,
+        op: Op,
+        r: Result<String>,
+        log_ok: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index_only = r.is_ok()
+            && match &op {
+                Op::Stage(_) | Op::Unstage(_) => true,
+                Op::Partial { chunk, .. } => chunk.kind != ChangeKind::Discard,
+                _ => false,
+            };
+        match r {
+            Ok(output) => {
+                let undoable = !output.contains("Undo unavailable")
+                    && !output.contains("Undo is unavailable")
+                    && !output.contains("Undo history could not");
+                self.message = if output.trim().is_empty() {
+                    "Operation completed".into()
+                } else {
+                    output
+                };
+                if undoable && (index_only || matches!(op, Op::Commit { .. })) {
+                    let label = match &op {
+                        Op::Stage(paths) | Op::Unstage(paths) => {
+                            let verb = if matches!(op, Op::Stage(_)) {
+                                "Staged"
+                            } else {
+                                "Unstaged"
+                            };
+                            let noun = if paths.len() == 1 { "file" } else { "files" };
+                            format!("{verb} {} {noun}", paths.len())
+                        }
+                        Op::Partial { chunk, lines } => {
+                            let name = if chunk.kind == ChangeKind::Stage {
+                                "Staged"
+                            } else {
+                                "Unstaged"
+                            };
+                            match lines.len() {
+                                0 => format!("{name} hunk"),
+                                1 => format!("{name} one line"),
+                                n => format!("{name} {n} lines"),
+                            }
+                        }
+                        _ => format!("{} completed", op.kind()),
+                    };
+                    self.message.clear();
+                    self.undo_notice = Some((
+                        label,
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(6)).await;
+                            let _ = this.update(cx, |s, cx| {
+                                s.undo_notice = None;
+                                cx.notify();
+                            });
+                        }),
+                    ));
+                }
+                if let Op::Commit { message, .. } = &op {
+                    self.finish_draft(message, w, cx);
+                }
+                if let Op::SaveConflict { contents, .. } = &op {
+                    self.remember_resolution(contents);
+                }
+                if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. }) {
+                    self.close_resolution(w, cx);
+                }
+                if (index_only || matches!(op, Op::Partial { .. }))
+                    && self.t.working
+                    && self.t.viewing
+                    && self.t.focus == Focus::Diff
+                {
+                    self.t.after_index = AfterIndex::capture(&self.t);
+                }
+                if matches!(op, Op::Init { .. }) {
+                    self.open(self.destination.clone(), w, cx);
+                    return;
+                }
+                if matches!(
+                    op,
+                    Op::Undo
+                        | Op::Redo
+                        | Op::Switch(_)
+                        | Op::Checkout { .. }
+                        | Op::Integrate { .. }
+                        | Op::CreateBranch { switch: true, .. }
+                        | Op::Commit { .. }
+                        | Op::Reset { .. }
+                        | Op::Pull(_)
+                        | Op::PullRebase(_)
+                        | Op::PullMerge(_)
+                        | Op::Merge(_)
+                        | Op::Rebase(_)
+                        | Op::InteractiveRebase { .. }
+                        | Op::DropStash(_)
+                        | Op::ApplyStash { pop: true, .. }
+                ) {
+                    self.t.nav.retarget = true;
+                    self.t.target = None;
+                    self.t.resume = None;
+                    self.t.viewing = false;
+                }
+                self.t.picked.clear();
+                if self.t.working {
+                    self.t.viewing = false;
+                }
+            }
+            Err(e) => {
+                // A write can fail because the file changed during confirmation.
+                // The refresh below consumes pending watcher events, and the
+                // porcelain status may still say M for the same path.
+                if self.t.working
+                    && self.t.viewing
+                    && matches!(
+                        op,
+                        Op::Partial { .. } | Op::Stage(_) | Op::Unstage(_) | Op::Discard(_)
+                    )
+                {
+                    self.t.stale = true;
+                }
+                if let Some(check) = e.downcast_ref::<ops::PushCheck>() {
+                    self.t.uncertain_push = Some((check.clone(), format!("{e:#}")));
+                    self.message.clear();
+                } else {
+                    self.message = format!("{} · {e:#}", op.kind());
+                }
+                if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. })
+                    && self.resolution.is_some()
+                {
+                    self.resume_resolution(self.message.clone(), w, cx);
+                    return;
+                }
+            }
+        }
+        if !log_ok {
+            self.message
+                .push_str(" · Operation history could not be saved.");
+        }
+        if index_only && self.t.ongoing.is_none() && !self.pending_changes.refs {
+            self.pending_changes = Default::default();
+            self.t.undo_status = None;
+            let p = self.t.path.clone();
+            self.worker(
+                w,
+                cx,
+                move || ops::undo_status(&p),
+                |s, r, _, _| s.t.undo_status = r.ok(),
+            );
+            self.read_status(w, cx);
+        } else {
+            self.refresh(w, cx)
+        }
+    }
+    fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
+        let stash = k == "Stash selected files";
+        let whole_file = matches!(k, "Stage file" | "Unstage file");
+        if self.t.stale {
+            anyhow::bail!("Working tree changed. Refresh before editing the index.");
+        }
+        if self.t.viewing && self.t.collision {
+            anyhow::bail!("Colliding index paths are read only");
+        }
+        if !stash && !whole_file && self.t.viewing && self.t.reader.full.is_some() {
+            anyhow::bail!("Switch to Diff before staging or discarding changes.");
+        }
+        if !self.t.working {
+            anyhow::bail!("Select a working tree file first.");
+        }
+        let all = matches!(k, "Stage all" | "Unstage all");
+        let unstage = k.starts_with("Unstage");
+        let mut paths = Vec::new();
+        let Some(st) = self.t.status.as_ref() else {
+            anyhow::bail!("Read the working tree before continuing.");
+        };
+        if all && !st.collisions.is_empty() {
+            anyhow::bail!("Review colliding index paths first.");
+        }
+        let ex = &self.t.explorer;
+        let selected = &ex.selected_files;
+        let folder = match ex.files.get(ex.pos) {
+            Some(explorer::FileRow::Heading { key, .. })
+                if self.t.focus == Focus::Files
+                    && selected.is_empty()
+                    && !k.ends_with("hunk")
+                    && !k.ends_with("lines") =>
+            {
+                Some(key)
+            }
+            _ => None,
+        };
+        let bulk = !selected.is_empty() || folder.is_some();
+        if whole_file && (!self.t.viewing || bulk || self.t.patch.is_none()) {
+            anyhow::bail!("Open one file before staging all of its changes.");
+        }
+        let collisions = explorer::Collisions::new(st);
+        for (i, item) in self.t.files.iter().enumerate() {
+            let included = if let Some(key) = folder {
+                item.in_folder(key)
+            } else if !selected.is_empty() {
+                selected.contains(&i)
+            } else {
+                i == self.t.file
+            };
+            if !all && !included {
+                continue;
+            }
+            if item.conflict || !stash && unstage != (item.mode == Some(Mode::Staged)) {
+                continue;
+            }
+            let Some(source) = st.files.get(item.index).filter(|f| f.path == item.path) else {
+                anyhow::bail!("Selection changed. Refresh the working tree.");
+            };
+            let Ok(path) = source.path_buf() else {
+                anyhow::bail!("This path cannot be represented by the OS");
+            };
+            if collisions.contains(&item.path) {
+                anyhow::bail!("Review the colliding index paths first.");
+            }
+            if (stash || unstage) && source.index == 'R' {
+                let Ok(Some(old_path)) = source.original_path_buf() else {
+                    anyhow::bail!("The original path is unavailable. Refresh the working tree.");
+                };
+                paths.push(old_path);
+            }
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            anyhow::bail!("Select a file in the matching group.");
+        }
+        if stash {
+            paths.sort();
+            paths.dedup();
+        }
+        Ok((paths, bulk))
+    }
+    pub fn file_op(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.health.issue().is_some() {
+            self.run("Repository problem", w, cx);
+            return;
+        }
+        let all = matches!(k, "Stage all" | "Unstage all");
+        let unstage = k.starts_with("Unstage");
+        if all
+            && self
+                .t
+                .status
+                .as_ref()
+                .is_some_and(|s| !s.collisions.is_empty())
+        {
+            self.run("Path collisions", w, cx);
+            return;
+        }
+        let (mut paths, bulk) = match self.working_selection(k) {
+            Ok(value) => value,
+            Err(e) => {
+                self.message = e.to_string();
+                return;
+            }
+        };
+        let discard = k.starts_with("Discard");
+        let partial = k.ends_with("hunk") || k.ends_with("lines");
+        if partial && (bulk || paths.len() != 1) {
+            self.message = "Open one modified file to select individual lines.".into();
+            return;
+        }
+        if partial
+            || (!all
+                && !bulk
+                && self.t.viewing
+                && self.t.focus == Focus::Diff
+                && k != "Discard"
+                && !matches!(k, "Stage file" | "Unstage file")
+                && self.t.item().is_some_and(|f| f.status == 'M'))
+        {
+            if self.t.reader.summary.whole_file() {
+                self.message =
+                    "Use a whole-file action for mode changes, links, submodules or LFS pointers."
+                        .into();
+                return;
+            }
+            if !self.t.viewing
+                || self.ignore
+                || self
+                    .t
+                    .patch
+                    .as_ref()
+                    .is_none_or(|p| p.truncated || p.binary || p.invalid_utf8)
+            {
+                self.message =
+                    "Partial changes require a complete patch with whitespace visible.".into();
+                return;
+            }
+            let (hunk, lines) = match self.t.patch_selection(self.split) {
+                Some(sel) if !k.ends_with("hunk") => {
+                    match sel.changed_lines(&self.t.diff, self.split) {
+                        Ok(value) => value,
+                        Err(e) => {
+                            self.message = e.into();
+                            return;
+                        }
+                    }
+                }
+                _ if k.ends_with("lines") => {
+                    self.message = "Select changed lines first.".into();
+                    return;
+                }
+                _ => {
+                    let Some(row) = self.t.diff.row(self.split, self.t.cursor, self.t.right) else {
+                        self.message = "Choose a text hunk first.".into();
+                        return;
+                    };
+                    (row.hunk, vec![])
+                }
+            };
+            let (hunk, lines) = if let Some(compact) = self.t.reader.compact.as_ref() {
+                let mapped = reader::compact_selection(&self.t.diff, compact, hunk, &lines);
+                match mapped {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.message = e.to_string();
+                        return;
+                    }
+                }
+            } else {
+                (hunk, lines)
+            };
+            let path = paths.remove(0);
+            let kind = if discard {
+                ChangeKind::Discard
+            } else if unstage {
+                ChangeKind::Unstage
+            } else {
+                ChangeKind::Stage
+            };
+            let Some(preview) = &self.t.patch else { return };
+            match ops::ChangeChunk::from_preview(preview, path, kind, hunk) {
+                Ok(chunk) => self.prepare(Op::Partial { chunk, lines }, w, cx),
+                Err(e) => self.message = e.to_string(),
+            }
+            return;
+        }
+        self.prepare(
+            if unstage {
+                Op::Unstage(paths)
+            } else if discard {
+                Op::Discard(paths)
+            } else {
+                Op::Stage(paths)
+            },
+            w,
+            cx,
+        )
+    }
+    pub fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.bare() && a.requires_worktree() {
+            self.message = Tab::BARE_HINT.into();
+            return;
+        }
+        match a {
+            Action::InspectTree(path) => self.inspect_tree(path, w, cx),
+            Action::InspectStash(oid) => {
+                if !self.t.nav_visible(&format!("Stashes/{oid}")) {
+                    self.message =
+                        "This stash is hidden. Use the eye or Show all to inspect it.".into();
+                    return;
+                }
+                self.info_visible = true;
+                self.jump(oid, w, cx);
+            }
+            Action::Resume(value) => {
+                self.t.resume = resume::Bookmark::decode(&value);
+                self.start_resume(w, cx)
+            }
+            Action::Review(req) => self.review(req, w, cx),
+            Action::Bind(label) => {
+                self.binding_error.clear();
+                self.dialog(Menu::Bind(label), w, cx);
+            }
+            Action::Run(k) => self.run(k, w, cx),
+            Action::RevealGap => self.read_context(2000, w, cx),
+            Action::Choose(i) => {
+                if let Some((_, a)) = self.options.get(i).cloned() {
+                    if let Action::Bind(title) = &a {
+                        self.remember_help(title, cx);
+                    }
+                    let target = self.file_target.take();
+                    self.dismiss(w, cx);
+                    if let Some(target) = target
+                        && !self.activate_file_target(target, &a, w, cx)
+                    {
+                        return;
+                    }
+                    self.action(a, w, cx);
+                }
+            }
+            Action::Open(p) | Action::Worktree(p) => self.open(p, w, cx),
+            Action::CloseOthers(p) => self.close_others(p, w, cx),
+            Action::EditGroup(p) => {
+                let previous = self.projects.group(&p).to_owned();
+                self.projects.edit = Some(p);
+                self.action(
+                    Action::Prompt(
+                        "Repository group",
+                        vec![("Group name (leave blank to remove)", previous)],
+                    ),
+                    w,
+                    cx,
+                );
+            }
+            Action::ViewGroup(group) => {
+                self.projects.filter = group;
+                self.scan_projects(w, cx);
+            }
+            Action::ProjectFetch(p) => self.fetch_project(&p, w, cx),
+            Action::ProjectError(p) => self.show_project_error(&p, w, cx),
+            Action::Pin(p) => {
+                if let Err(e) = self.db.toggle_pin(&p) {
+                    self.message = e.to_string();
+                } else {
+                    self.projects.set_pin(&p, self.db.pinned(&p));
+                    if self.t.key.is_empty() {
+                        self.projects.cursor = Some(p);
+                        self.projects.move_cursor(0);
+                    }
+                    self.save_tab_order();
+                }
+            }
+            Action::Forget(p) => self.dialog(Menu::Forget(p), w, cx),
+            Action::Close(p) => self.close_tab(p, w, cx),
+            Action::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                // A clipboard acknowledgment should not move the content under the pointer.
+                self.copy_notice = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1400))
+                        .await;
+                    let _ = this.update(cx, |s, cx| {
+                        s.copy_notice = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            Action::Group(name) => {
+                let opening_trees = name == "Worktrees" && self.t.collapsed.contains("Worktrees");
+                self.toggle_group(name);
+                if opening_trees {
+                    self.scan_trees(None, w, cx)
+                }
+            }
+            Action::Nav(command) => self.navigate(command, w, cx),
+            Action::Folder(key) => self.t.folder(key, self.tree),
+            Action::Go(oid) => self.jump(oid, w, cx),
+            Action::Checkout(i) => self.checkout_reference(i, w, cx),
+            Action::Ref(i) => {
+                self.expanded_refs = None;
+                self.t.reveal_reference(i);
+                if let Some(r) = self.t.refs.get(i) {
+                    if let Some(pos) = self
+                        .t
+                        .explorer
+                        .rows
+                        .iter()
+                        .position(|r| matches!(r.kind,explorer::Kind::Ref(j) if j==i))
+                    {
+                        self.t.explorer.row = pos;
+                        self.t
+                            .explorer
+                            .scroll
+                            .scroll_to_item(pos, ScrollStrategy::Nearest);
+                    }
+                    if r.object_type != "commit" {
+                        self.message = format!("{} points to a {} object.", r.name, r.object_type);
+                        return;
+                    }
+                    if !self.t.visible_ref(r) {
+                        self.nav_visible = true;
+                        self.t.focus = Focus::Refs;
+                        self.message = format!("{} is hidden. Use the eye to show it.", r.name);
+                        return;
+                    }
+                    let oid = r.oid.clone();
+                    self.jump(oid.clone(), w, cx);
+                    if self.t.target.as_ref() == Some(&oid) {
+                        self.t.history.reference = Some(i);
+                    } else if self.t.oid() == oid {
+                        self.t.selected_ref = Some(i);
+                    }
+                }
+            }
+            Action::File(i) => self.open_file(i, w, cx),
+            Action::PickFile(i, pos) => {
+                let m = w.modifiers();
+                let add = m.control || cfg!(target_os = "macos") && m.platform;
+                if self.t.working && (m.shift || add) {
+                    self.t.explorer.extend_selection(pos, m.shift, add);
+                    self.t.file = i;
+                    self.t.focus = Focus::Files;
+                    self.t.viewing = false;
+                    self.patch_seq += 1;
+                    self.focus.focus(w, cx);
+                    cx.notify();
+                } else {
+                    self.open_file(i, w, cx)
+                }
+            }
+            Action::IndexFile(i) => {
+                if let Some(cmd) = self.t.files.get(i).and_then(FileItem::index_action) {
+                    self.t.explorer.clear_files();
+                    self.t.file = i;
+                    self.t.show_file(self.tree);
+                    self.t.viewing = false;
+                    self.t.focus = Focus::Files;
+                    self.patch_seq += 1;
+                    self.file_op(cmd, w, cx);
+                }
+            }
+            Action::IndexFolder(key) => {
+                let ids: HashSet<_> = self
+                    .t
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.in_folder(&key) && f.index_action().is_some())
+                    .map(|(i, _)| i)
+                    .collect();
+                if let Some(cmd) = ids
+                    .iter()
+                    .next()
+                    .and_then(|i| self.t.files.get(*i))
+                    .and_then(FileItem::index_action)
+                {
+                    self.t.explorer.clear_files();
+                    self.t.explorer.selected_files = ids;
+                    self.t.focus = Focus::Files;
+                    self.t.viewing = false;
+                    self.patch_seq += 1;
+                    self.file_op(cmd, w, cx);
+                }
+            }
+            Action::EditPatch(target) => {
+                if let Some(cmd) = target.select(&mut self.t, self.split, self.ignore) {
+                    self.focus.focus(w, cx);
+                    self.file_op(cmd, w, cx);
+                } else {
+                    self.message =
+                        "The displayed change is no longer editable. Check the diff and retry."
+                            .into();
+                }
+            }
+            Action::Parent(parent) => self.review(
+                Review::Commit {
+                    oid: self.t.oid(),
+                    parent,
+                },
+                w,
+                cx,
+            ),
+            Action::StashFiles(index, oid) => self.pick_stashed_file(index, oid, w, cx),
+            Action::Stash(index, pop) => self.prepare(
+                Op::ApplyStash {
+                    index,
+                    pop,
+                    restore_index: false,
+                },
+                w,
+                cx,
+            ),
+            Action::Plan(op) => self.prepare(op, w, cx),
+            Action::Prompt(title, fields) => {
+                self.dialog(
+                    Menu::Form(title, fields.iter().map(|f| f.0).collect()),
+                    w,
+                    cx,
+                );
+                self.inputs(fields, w, cx);
+            }
+            Action::Reorder(d) => {
+                let i = self.pick;
+                let j = i.saturating_add_signed(d);
+                self.move_step(i, j);
+            }
+            Action::Step(i) => {
+                if i < self.rebase.steps.len() {
+                    self.pick = i;
+                }
+            }
+            Action::Syntax(name) => {
+                self.t.syntax.forced = name;
+                self.highlight_patch(w, cx);
+            }
+            Action::DiffLine(i, right) => {
+                self.t.cursor = i;
+                self.t.right = right;
+                self.t.anchor = None;
+                self.t.focus = Focus::Diff;
+            }
+            Action::AliasedFolders(names) => {
+                self.dialog(Menu::Notice("Overlapping paths".into(), format!(
+                    "These paths overlap on this volume.\n\n{names}\n\nA folder has no single blob to compare. Use a worktree on a case-sensitive volume to view and edit the files separately."
+                )), w, cx);
+            }
+            Action::IndexedAgainst(group, index) => {
+                let entries = group
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != index)
+                    .map(|(_, b)| (b.clone(), Action::Indexed(group[index].clone(), b.clone())))
+                    .collect();
+                self.list("Compare with another index entry", entries, w, cx);
+            }
+            Action::Indexed(a, b) => {
+                let path = self.t.path.clone();
+                let ignore = self.ignore;
+                self.patch_seq += 1;
+                let seq = self.patch_seq;
+                self.worker(
+                    w,
+                    cx,
+                    move || {
+                        let (file, patch) = read::compare_indexed(&path, &a, &b, ignore)?;
+                        Ok(inspector::RenderedPatch::prepare(&path, file, patch))
+                    },
+                    move |s, r, w, cx| {
+                        if s.patch_seq != seq {
+                            return;
+                        }
+                        match r {
+                            Ok(view) => {
+                                s.working(w, cx);
+                                s.t.collision = true;
+                                s.t.viewing = true;
+                                s.t.focus = Focus::Diff;
+                                s.t.cursor = 0;
+                                s.t.anchor = None;
+                                s.t.pan = 0;
+                                s.t.patch_file = Some(view.file);
+                                s.t.patch = Some(view.patch);
+                                s.t.right = s.split
+                                    && view.diff.lines.iter().any(|line| line.new.is_some());
+                                s.t.diff = view.diff;
+                                s.t.syntax = Default::default();
+                                s.t.reader = Default::default();
+                                s.t.reader.metrics = view.metrics;
+                                s.t.reader.summary = view.summary;
+                                s.highlight_patch(w, cx);
+                                s.t.code = Default::default();
+                            }
+                            Err(e) => s.message = e.to_string(),
+                        }
+                    },
+                );
+            }
+            Action::Page => self.next_page(w, cx),
+            Action::Block(choice) => self.accept_block(Some(choice), w, cx),
+            Action::MoveBlock(delta) => self.move_block(delta, w, cx),
+            Action::PickSource(side, line) => {
+                if let Some(editor) = &mut self.resolution {
+                    editor.toggle(side, line);
+                }
+                self.edit.update(cx, |v, cx| v.focus(w, cx));
+            }
+        }
+        cx.notify()
+    }
+    pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(available) = view::pictures::available(&self.t, k) {
+            if available && let Some(image) = self.t.reader.summary.image.as_ref() {
+                self.t.reader.picture.command(k, image);
+                self.t.focus = Focus::Diff;
+                self.focus.focus(w, cx);
+                cx.notify();
+            }
+            return;
+        }
+        if self.t.bare() && bindings::requires_worktree(k) {
+            self.message = Tab::BARE_HINT.into();
+            return;
+        }
+        let p = self.t.path.clone();
+        let oid = self.t.command_oid().unwrap_or_default().to_owned();
+        if oid.is_empty()
+            && matches!(
+                k,
+                "Copy SHA" | "Pin base" | "Quick compare" | "Highlight path" | "Add to selection"
+            )
+        {
+            self.message = "Select a reference or commit first.".into();
+            return;
+        }
+        let branch = self.t.branch();
+        let reference = self.t.command_ref();
+        let local = reference.filter(|r| r.kind == RefKind::Local);
+        let current = if let Some(r) = local {
+            r.name.clone()
+        } else if reference.is_none() && self.t.focus != Focus::Refs {
+            self.t.branch_name().unwrap_or_default().to_owned()
+        } else {
+            String::new()
+        };
+        let tag = reference
+            .filter(|r| r.kind == RefKind::Tag)
+            .map(|r| r.name.clone())
+            .unwrap_or_default();
+        let target = reference
+            .map(|r| r.full_name.clone())
+            .unwrap_or_else(|| oid.clone());
+        let remote = self.t.remote();
+        let blank = String::new();
+        let h = self.t.head().unwrap_or_else(|| "HEAD".into());
+        let upstream = self
+            .t
+            .status
+            .as_ref()
+            .and_then(|s| s.upstream.clone())
+            .unwrap_or_else(|| format!("{remote}/{branch}"));
+        let track = match local {
+            Some(r) => r
+                .upstream
+                .clone()
+                .unwrap_or_else(|| format!("{remote}/{}", r.name)),
+            None if current.is_empty() => String::new(),
+            None => upstream.clone(),
+        };
+        let mut prompt = |s: &mut Self, fields| s.action(Action::Prompt(k, fields), w, cx);
+        match k {
+            "Cancel" => self.cancel(w, cx),
+            "Copy report" => {
+                if let Some(Menu::Notice(_, text)) = &self.menu {
+                    self.action(Action::Copy(text.clone()), w, cx);
+                }
+            }
+            "Accept" => self.submit(w, cx),
+            "Open repository" => self.choose(w, cx),
+            "Open in editor" | "Terminal here" | "Reveal in folder" => self.external(k, w, cx),
+            "Choose editor" | "Choose terminal" => {
+                self.choose_tool(k == "Choose editor", false, w, cx)
+            }
+            "Open folder" => prompt(self, vec![("Repository folder", blank)]),
+            "Find recent repository" => self.run("Repositories", w, cx),
+            "Repository actions" | "Pin recent repository" | "Fetch repository" => {
+                self.recent_action(k, w, cx)
+            }
+            "New tab" => self.home(w, cx),
+            "Close other tabs" => self.close_others(p, w, cx),
+            "Pin tab" => self.action(Action::Pin(p), w, cx),
+            "Repository groups" => self.pick_group(w, cx),
+            "Change repository group" if !p.as_os_str().is_empty() => {
+                self.action(Action::EditGroup(p), w, cx)
+            }
+            "Change repository group" if self.projects.active().is_some() => {
+                self.recent_action(k, w, cx)
+            }
+            "Change repository group" => self.list(
+                k,
+                self.db
+                    .paths(false)
+                    .into_iter()
+                    .map(|p| (p.display().to_string(), Action::EditGroup(p)))
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Fetch group" => self.confirm_group(w, cx),
+            "Refresh" if self.t.key.is_empty() => self.scan_projects(w, cx),
+            "Close tab" => self.close_tab(p, w, cx),
+            "Stop clone" => {
+                if let Some(job) = &self.cloning {
+                    if !job.control.cancel() && job.control.phase() == ops::ClonePhase::Checkout {
+                        self.message = "Checkout is already running. Wait for it to finish.".into();
+                    }
+                } else {
+                    self.message = "No clone is running.".into();
+                }
+            }
+            "Clone" => prompt(
+                self,
+                vec![
+                    ("Remote URL or path", blank.clone()),
+                    ("Destination folder", blank.clone()),
+                    ("Branch (optional)", blank.clone()),
+                    ("Depth (optional)", blank),
+                ],
+            ),
+            "Initialize" => {
+                let ticket = self.ui_seq;
+                self.worker(
+                    w,
+                    cx,
+                    || Ok(ops::initial_branch()),
+                    move |s, result, w, cx| {
+                        if ticket == s.ui_seq {
+                            s.action(
+                                Action::Prompt(
+                                    "Initialize",
+                                    vec![
+                                        ("Destination folder", blank),
+                                        (
+                                            "Initial branch",
+                                            result.unwrap_or_else(|_| "main".into()),
+                                        ),
+                                    ],
+                                ),
+                                w,
+                                cx,
+                            );
+                        }
+                    },
+                );
+            }
+            "Pin repository" | "Forget repository" => self.list(
+                k,
+                self.db
+                    .paths(false)
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            p.display().to_string(),
+                            if k == "Pin repository" {
+                                Action::Pin(p)
+                            } else {
+                                Action::Forget(p)
+                            },
+                        )
+                    })
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Repositories" => self.list(
+                k,
+                self.db
+                    .paths(false)
+                    .into_iter()
+                    .map(|p| (format!("{}    {}", name(&p), p.display()), Action::Open(p)))
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Refresh" => {
+                if self.t.working && self.t.viewing {
+                    if self.t.collision {
+                        self.working(w, cx);
+                    } else {
+                        self.t.recheck_file = true;
+                    }
+                }
+                self.refresh(w, cx);
+            }
+            "Commands" => self.palette(w, cx),
+            "Reopen tab" => {
+                if let Some(p) = self.last.clone() {
+                    self.open(p, w, cx)
+                }
+            }
+            "Recent tab" | "Previous recent tab" => {
+                self.cycle_tabs(k == "Previous recent tab", w, cx)
+            }
+            "Focus branches" | "Focus graph" | "Focus files" | "Focus diff" => {
+                if self.t.viewing && matches!(k, "Focus branches" | "Focus graph") {
+                    self.run("Back to graph", w, cx);
+                }
+                match k {
+                    "Focus branches" => {
+                        self.nav_visible = true;
+                        self.t.focus = Focus::Refs;
+                    }
+                    "Focus graph" => self.t.focus = Focus::Graph,
+                    "Focus files" => {
+                        self.info_visible = true;
+                        self.t.focus = Focus::Files;
+                    }
+                    _ if self.t.viewing => self.t.focus = Focus::Diff,
+                    _ => self.navigate_key(bindings::Navigation::Activate, w, cx),
+                }
+                self.focus.focus(w, cx);
+            }
+            "Center node" => self.center(),
+            "Column settings" => {
+                if !self.columns.dismiss() {
+                    self.columns.picker = Some(0);
+                }
+            }
+            "Edit commit message" => {
+                if self.t.working && self.draft_key.is_some() {
+                    self.info_visible = true;
+                    self.draft.update(cx, |d, cx| d.focus(w, cx));
+                }
+            }
+            "Filter branches" => self.run("Find branch", w, cx),
+            "Next match" | "Previous match" => self.next_text(k == "Previous match", w, cx),
+            "Find file" => self.list(
+                "Find file",
+                self.t
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (self.t.file_label(f), Action::File(i)))
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Next file" | "Previous file" => self.adjacent_file(k == "Next file", w, cx),
+            "Previous conflict" | "Next conflict" => self.action(
+                Action::MoveBlock(if k == "Next conflict" { 1 } else { -1 }),
+                w,
+                cx,
+            ),
+            "Save resolution" => self.submit(w, cx),
+            "Accept selected lines" => self.accept_block(None, w, cx),
+            "Toggle base" => {
+                if let Some(editor) = &mut self.resolution {
+                    editor.base = !editor.base;
+                }
+            }
+            "Accept current"
+            | "Accept incoming"
+            | "Accept both"
+            | "Accept base"
+            | "Accept incoming first" => self.action(
+                Action::Block(match k {
+                    "Accept current" => Choice::Current,
+                    "Accept base" => Choice::Base,
+                    "Accept incoming" => Choice::Incoming,
+                    "Accept both" => Choice::Both,
+                    _ => Choice::IncomingFirst,
+                }),
+                w,
+                cx,
+            ),
+            "Move step up" | "Move step down" => self.action(
+                Action::Reorder(if k == "Move step up" { -1 } else { 1 }),
+                w,
+                cx,
+            ),
+            "Actions" if self.t.focus == Focus::Refs => self.nav_menu(self.t.explorer.row, w, cx),
+            "Rebase selection" | "Squash selection" | "Fixup selection" => {
+                self.rebase_selection(k, w, cx)
+            }
+            "Actions"
+                if matches!(self.t.request, Some(Review::Selection { .. }))
+                    && self.t.selected_rows().len() > 1 =>
+            {
+                self.menu_commands(
+                    "Commit & branch actions",
+                    &[
+                        "Rebase selection",
+                        "Squash selection",
+                        "Fixup selection",
+                        "Compare",
+                        "Comparison mode",
+                        "Create branch",
+                        "Copy SHA",
+                        "Commands",
+                    ],
+                    w,
+                    cx,
+                )
+            }
+            "Actions" => self.menu_commands(
+                "Commit & branch actions",
+                &[
+                    "Compare",
+                    "Highlight path",
+                    "Pin base",
+                    "Create branch",
+                    "Switch",
+                    "Merge",
+                    "Rebase",
+                    "Rebase selection",
+                    "Interactive rebase",
+                    "Cherry-pick",
+                    "Revert",
+                    "Reset soft",
+                    "Reset mixed",
+                    "Reset hard",
+                    "Create tag",
+                    "Add worktree",
+                    "Rename branch",
+                    "Delete branch",
+                    "Solo",
+                    "Hide branch",
+                    "Show all",
+                    "Copy SHA",
+                    "Branch labels",
+                    "Terminal here",
+                    "Reveal in folder",
+                    "Commands",
+                ],
+                w,
+                cx,
+            ),
+            "File actions" => self.file_menu(None, w, cx),
+            "Settings" => self.open_preferences(w, cx),
+            "Activity logs" => self.open_activity(w, cx),
+            "Undo" => self.prepare(Op::Undo, w, cx),
+            "Redo" => self.prepare(Op::Redo, w, cx),
+            "Fetch all" | "Fetch" => self.prepare(Op::FetchAll, w, cx),
+            "Last fetch" => {
+                if let Some(text) = self.transfers.report(&self.t.path) {
+                    self.dialog(Menu::Notice("Last fetch".into(), text.to_string()), w, cx);
+                } else {
+                    self.message = "No fetch report for this repository in this session.".into();
+                }
+            }
+            "Pull mode" => {
+                self.pull_picker = self
+                    .pull_picker
+                    .is_none()
+                    .then_some(self.prefs.pull.index());
+                self.focus.focus(w, cx);
+            }
+            "Pull" => {
+                let source = self
+                    .t
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.upstream.as_ref())
+                    .and_then(|u| u.split_once('/'))
+                    .map(|(r, _)| r.to_owned())
+                    .unwrap_or(remote);
+                self.prepare(self.prefs.pull.operation(source), w, cx);
+            }
+            "Dark" | "Light" => {
+                self.dark = k == "Dark";
+                self.save("theme", k.to_lowercase());
+                Theme::change(
+                    if self.dark {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                    Some(w),
+                    cx,
+                );
+            }
+            "Compact" | "Standard" | "Comfortable" => {
+                self.density = match k {
+                    "Compact" => 23.,
+                    "Standard" => 27.,
+                    _ => 33.,
+                };
+                self.save("density", self.density.to_string());
+            }
+            "Larger text" | "Smaller text" | "Reset text size" => {
+                self.font = match k {
+                    "Larger text" => self.font + 1.,
+                    "Smaller text" => self.font - 1.,
+                    _ => 13.,
+                }
+                .clamp(11., 19.);
+                self.save("font", self.font.to_string());
+            }
+            "Toggle sidebar" => {
+                self.nav_visible = !self.nav_visible;
+                if !self.nav_visible && self.t.focus == Focus::Refs {
+                    self.t.focus = Focus::Graph;
+                }
+            }
+            "Toggle inspector" => {
+                self.info_visible = !self.info_visible;
+                if !self.info_visible && self.t.focus == Focus::Files {
+                    self.t.focus = if self.t.viewing {
+                        Focus::Diff
+                    } else {
+                        Focus::Graph
+                    };
+                    self.focus.focus(w, cx);
+                }
+            }
+            "Wider sidebar" | "Narrower sidebar" | "Wider inspector" | "Narrower inspector"
+            | "Reset layout" => {
+                let d = if k.starts_with("Wider") { 20. } else { -20. };
+                if k == "Reset layout" {
+                    self.side = 0.;
+                    self.inspector = 0.;
+                    self.diff_inspector = 0.;
+                } else {
+                    self.step_panel(k.ends_with("sidebar"), d, w);
+                }
+                self.save_panels();
+            }
+            "Syntax highlighting" => self.choose_language(w, cx),
+            "Copy selected text" => self.copy_diff(false, w, cx),
+            "Copy patch lines" => self.copy_diff(true, w, cx),
+            "Select all code" => self.select_code(),
+            "File view" => self.toggle_file_view(w, cx),
+            "Expand context" | "Collapse context" => {
+                self.context_lines(k == "Expand context", w, cx)
+            }
+            "Toggle split" if self.t.reader.full.is_some() => self.toggle_file_view(w, cx),
+            "Word wrap" => {
+                self.wrap = !self.wrap;
+                self.save("wrap", if self.wrap { "yes" } else { "no" });
+            }
+            "Toggle split" => {
+                self.end_patch_search(w, cx);
+                let restored = self.t.patch_selection(self.split).and_then(|sel| {
+                    sel.relocate(&self.t.diff, self.split, &self.t.diff, !self.split)
+                });
+                self.t.reader.clear();
+                self.t.anchor = None;
+                let old = self
+                    .t
+                    .diff
+                    .row(self.split, self.t.cursor, self.t.right)
+                    .map(|r| (r.hunk, r.offset));
+                self.split_auto = false;
+                self.split = !self.split;
+                self.t.right = self.split
+                    && old
+                        .and_then(|pos| {
+                            self.t
+                                .diff
+                                .lines
+                                .iter()
+                                .find(|line| (line.hunk, line.offset) == pos)
+                        })
+                        .is_none_or(|line| line.kind != '-');
+                self.save("split", if self.split { "yes" } else { "no" });
+                if let Some(selection) = restored {
+                    self.t.right = selection.right;
+                    self.t.reader.selection = Some(selection);
+                }
+                if let Some(old) = old {
+                    self.t.cursor = (0..self.t.diff.count(self.split))
+                        .find(|&i| {
+                            self.t
+                                .diff
+                                .row(self.split, i, self.t.right)
+                                .is_some_and(|l| (l.hunk, l.offset) == old)
+                        })
+                        .unwrap_or(0);
+                    self.t.code.scroll_to_item(
+                        self.t.reader.wrap.visual(self.t.cursor),
+                        ScrollStrategy::Nearest,
+                    );
+                }
+            }
+            "Toggle tree" => {
+                self.tree = !self.tree;
+                self.t.build_files(self.tree);
+                self.t
+                    .files_scroll
+                    .scroll_to_item(self.t.explorer.pos, ScrollStrategy::Nearest);
+                self.save("tree", if self.tree { "yes" } else { "no" });
+            }
+            "Collapse all folders" | "Expand all folders" => {
+                if self.tree && self.t.explorer.has_folders {
+                    self.t.fold_folders(k == "Collapse all folders");
+                }
+            }
+            "Toggle whitespace" => {
+                self.ignore = !self.ignore;
+                if self.t.viewing {
+                    if self.t.collision
+                        && let Some(f) = &self.t.patch_file
+                    {
+                        self.action(
+                            Action::Indexed(
+                                f.original_path.clone().unwrap_or_default(),
+                                f.path.clone(),
+                            ),
+                            w,
+                            cx,
+                        );
+                    } else {
+                        self.open_file(self.t.file, w, cx);
+                    }
+                }
+            }
+            "Assign shortcut" => self.show_shortcuts(true, w, cx),
+            "Shortcuts" => self.show_shortcuts(false, w, cx),
+            "Open keymap" => self.open_shortcuts_file(cx),
+            "Reload shortcuts" => self.reload_shortcuts(cx),
+            "Details" => self.dialog(Menu::Notice("Activity".into(), self.message.clone()), w, cx),
+            "Repository problem" => self.dialog(
+                Menu::Notice("Repository unavailable".into(), self.t.health.details()),
+                w,
+                cx,
+            ),
+            "Focus next panel" | "Focus previous panel" => {
+                let reverse = k == "Focus previous panel";
+                let previous = self.t.focus;
+                self.advance_focus(reverse);
+                if self.t.working
+                    && self.info_visible
+                    && !self.t.viewing
+                    && self.draft_key.is_some()
+                    && (if reverse { self.t.focus } else { previous }) == Focus::Files
+                {
+                    self.t.focus = Focus::Files;
+                    self.draft.update(cx, |d, cx| d.focus(w, cx));
+                }
+            }
+            "Dismiss" => self.message.clear(),
+            "Mark reviewed" => self.mark(None, w, cx),
+            "Retry saving reviews" => self.retry_reviews(),
+            "Retry saving drafts" => self.retry_drafts(w, cx),
+            "Update review" => self.update_review(w, cx),
+            "Review changes since update" => self.show_review_update(w, cx),
+            "Compare moved revisions" => self.compare_revisions(w, cx),
+            "Filter review" => self.progress_filter(self.t.progress.filter.next(), w, cx),
+            "All review files" => self.progress_filter(progress::Filter::All, w, cx),
+            "Unreviewed" => self.progress_filter(progress::Filter::Unread, w, cx),
+            "Changed since review" => self.progress_filter(progress::Filter::Changed, w, cx),
+            "Stop locating" => self.t.stop_jump(),
+            "Back to graph" if self.t.history.busy() => self.t.stop_jump(),
+            "Back to graph" => {
+                // A temporary full-width diff must not leave keyboard focus
+                // (or the selected working file) behind a hidden inspector.
+                self.info_visible = true;
+                if self.t.working && self.t.stale {
+                    self.working(w, cx);
+                    return;
+                }
+                self.leave_file_view();
+                self.patch_seq += 1;
+                self.t.clear_patch();
+                self.t.viewing = false;
+                self.t.focus = if self.t.working || self.t.linked.is_some() {
+                    Focus::Files
+                } else {
+                    Focus::Graph
+                };
+                self.focus.focus(w, cx);
+            }
+            "Working tree" => self.working(w, cx),
+            "Worktree changes" => self.changes_picker(w, cx),
+            "Open previewed worktree" => {
+                if let Some(preview) = &self.t.linked {
+                    self.open(preview.work.root.clone(), w, cx);
+                } else {
+                    self.tree_overview(w, cx);
+                }
+            }
+            "Commit graph" => self.select(self.t.row, false, w, cx),
+            "Top of history" | "Newer commits" => self.newer_history(k == "Top of history", w, cx),
+            "Go to HEAD" => {
+                if let Some(head) = self.t.head() {
+                    self.jump(head, w, cx)
+                } else {
+                    self.working(w, cx);
+                }
+            }
+            "Back" | "Forward" => self.navigate_history(k == "Back", w, cx),
+            "Date order" | "Topology" => {
+                self.t.topo = k == "Topology";
+                self.save(
+                    format!("order/{}", self.t.key),
+                    if self.t.topo { "topo" } else { "date" },
+                );
+                self.refresh(w, cx);
+            }
+            "Solo" | "Hide branch" | "Show all" | "Stop solo" => self.visibility_command(k, w, cx),
+            "Pan left" => self.t.offset = self.t.offset.saturating_sub(1),
+            "Pan right" => {
+                self.t.offset =
+                    (self.t.offset + 1).min(self.t.graph.width().saturating_sub(self.lanes))
+            }
+            "Find branch" | "Branch labels" => self.list(
+                k,
+                self.t
+                    .refs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        r.symbolic.is_none()
+                            && (k == "Find branch" || r.oid == oid && self.t.visible_ref(r))
+                    })
+                    .map(|(i, r)| {
+                        let state = if self.t.visible_ref(r) {
+                            ""
+                        } else {
+                            " · hidden"
+                        };
+                        (
+                            format!("{}    {}    {:?}{state}", r.name, short(&r.oid), r.kind),
+                            Action::Ref(i),
+                        )
+                    })
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Find in patch" => self.find_text(w, cx),
+            "Search full file" => {
+                self.find_text(w, cx);
+                if self.t.reader.full.is_none() {
+                    self.toggle_file_view(w, cx);
+                }
+            }
+            "Find commit" => self.find_commits(w, cx),
+            "Next matching commit" => self.step_commit_match(1, w, cx),
+            "Previous matching commit" => self.step_commit_match(-1, w, cx),
+            "Go to parent" | "Compare with parent" => {
+                if let Some(c) = self.t.commits.get(self.t.row) {
+                    if c.parents.is_empty() {
+                        self.message = "This commit has no parent in the available history.".into();
+                        return;
+                    }
+                    let items = c
+                        .parents
+                        .iter()
+                        .enumerate()
+                        .map(|(i, oid)| {
+                            (
+                                format!(
+                                    "Parent {}    {}    {}",
+                                    i + 1,
+                                    short(oid),
+                                    self.t
+                                        .graph
+                                        .positions
+                                        .get(oid)
+                                        .and_then(|i| self.t.commits.get(*i))
+                                        .map(|r| r.subject.as_str())
+                                        .unwrap_or_default()
+                                ),
+                                if k == "Go to parent" {
+                                    Action::Go(oid.clone())
+                                } else {
+                                    Action::Parent(i)
+                                },
+                            )
+                        })
+                        .collect();
+                    self.list(k, items, w, cx)
+                }
+            }
+            "Highlight path" => {
+                self.t.highlight = if self.t.highlight.as_ref() == Some(&oid) {
+                    None
+                } else {
+                    Some(oid)
+                };
+            }
+            "Pin base" => {
+                self.t.pin = if self.t.pin.as_ref() == Some(&oid) {
+                    None
+                } else {
+                    Some(oid)
+                };
+            }
+            "Compare" => self.menu_commands(
+                "Compare",
+                &[
+                    "Compare branch",
+                    "Compare trees",
+                    "Compare with parent",
+                    "Before push",
+                    "All tracked changes",
+                    "Swap sides",
+                    "Highlight path",
+                    "Pin base",
+                    "Resume review",
+                    "Reset review marks",
+                ],
+                w,
+                cx,
+            ),
+            "Quick compare" => self.review(
+                if let Some(base) = self.t.pin.clone() {
+                    Review::Trees {
+                        from: base,
+                        to: oid,
+                    }
+                } else {
+                    Review::Branch {
+                        base: oid,
+                        tip: h,
+                        merge_base: None,
+                    }
+                },
+                w,
+                cx,
+            ),
+            "Compare branch" => prompt(
+                self,
+                vec![
+                    ("Base branch / revision", target),
+                    ("Review branch", branch),
+                    ("Merge base (optional)", blank),
+                ],
+            ),
+            "Compare trees" => prompt(
+                self,
+                vec![
+                    ("From", self.t.pin.clone().unwrap_or(target)),
+                    ("To", if self.t.pin.is_some() { oid } else { h }),
+                ],
+            ),
+            "Comparison mode" => self.comparison_mode(w, cx),
+            "Swap sides" => match self.t.request.clone() {
+                Some(Review::Branch { base, tip, .. }) => self.review(
+                    Review::Branch {
+                        base: tip,
+                        tip: base,
+                        merge_base: None,
+                    },
+                    w,
+                    cx,
+                ),
+                Some(Review::Trees { from, to }) => {
+                    self.review(Review::Trees { from: to, to: from }, w, cx)
+                }
+                _ => self.message = "Choose two trees or branches first".into(),
+            },
+            "Resume review" => self.restore_review(w, cx),
+            "Reset review marks" => self.clear_marks(w, cx),
+            "Choose merge base" => {
+                if let Some(c) = &self.t.comparison
+                    && let Review::Branch { base, tip, .. } = &c.request
+                {
+                    let entries = c
+                        .bases
+                        .iter()
+                        .map(|id| {
+                            (
+                                id.to_owned(),
+                                Action::Review(Review::Branch {
+                                    base: base.clone(),
+                                    tip: tip.clone(),
+                                    merge_base: Some(id.clone()),
+                                }),
+                            )
+                        })
+                        .collect();
+                    self.list(k, entries, w, cx);
+                }
+            }
+            "Compare commits" => {
+                if let Some(c) = &self.t.comparison {
+                    let entries = c
+                        .commits
+                        .iter()
+                        .map(|v| ("Outgoing", v))
+                        .chain(c.incoming.iter().map(|v| ("Incoming", v)))
+                        .map(|(side, c)| {
+                            (
+                                format!("{side}   {}   {}", short(&c.oid), c.subject),
+                                Action::Go(c.oid.clone()),
+                            )
+                        })
+                        .collect();
+                    self.list("Commits", entries, w, cx);
+                }
+            }
+            "All tracked changes" => self.review(Review::Worktree(Mode::Combined), w, cx),
+            "Before push" | "Push" => self.before_push(w, cx),
+            "Change push target" => self.choose_push_target(true, w, cx),
+            "Check push result" => self.check_push_result(w, cx),
+            "Dismiss push warning" => self.t.uncertain_push = None,
+            "Push failure details" => {
+                if let Some((_, text)) = &self.t.uncertain_push {
+                    self.dialog(Menu::Notice("Push".into(), text.clone()), w, cx);
+                }
+            }
+            "Track destination" => {
+                if let Some(review) = self.t.push_review.as_mut() {
+                    review.set_upstream = !review.set_upstream;
+                }
+            }
+            "Check remote" => {
+                if let Some(review) = self.t.push_review.clone()
+                    && self.t.comparison.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.push_state,
+                            Some(read::PushState::FastForward | read::PushState::Unknown)
+                        )
+                    })
+                {
+                    self.prepare(Op::Publish(review), w, cx);
+                }
+            }
+            "Create branch" => self.start_branch(w, cx),
+            "Create branch at revision" => prompt(
+                self,
+                vec![
+                    ("New branch (switch after creation)", blank),
+                    ("Start at", target),
+                ],
+            ),
+            "Check out selection" => {
+                if let Some(Action::Ref(i)) = self.t.nav_action(self.t.explorer.row) {
+                    self.checkout_reference(i, w, cx);
+                } else {
+                    self.message = "Choose a branch first.".into();
+                }
+            }
+            "Switch" | "Delete branch" | "Remove upstream" => {
+                prompt(self, vec![("Local branch", current)])
+            }
+            "Rename branch" => prompt(
+                self,
+                vec![("Local branch", current.clone()), ("New name", current)],
+            ),
+            "Set upstream" => prompt(self, vec![("Local branch", current), ("Upstream", track)]),
+            "Create tag" => prompt(self, vec![("Tag name", blank), ("Target", target)]),
+            "Annotated tag" | "Signed tag" => prompt(
+                self,
+                vec![
+                    ("Tag name", blank.clone()),
+                    ("Target", target),
+                    ("Message", blank),
+                ],
+            ),
+            "Delete tag" => prompt(self, vec![("Tag name", tag)]),
+            "Push tag" => prompt(self, vec![("Remote", remote), ("Tag", tag)]),
+            "Add worktree" => prompt(
+                self,
+                vec![
+                    ("New folder", blank.clone()),
+                    ("Branch (empty for detached HEAD)", blank),
+                    ("Start at (empty for existing branch)", target),
+                ],
+            ),
+            "Remove worktree" | "Lock worktree" | "Unlock worktree" => {
+                self.worktree_picker(k, w, cx)
+            }
+            "Worktrees" => self.tree_overview(w, cx),
+            "Refresh worktrees" => self.scan_trees(None, w, cx),
+            "Worktree from existing branch" => self.existing_worktree(w, cx),
+            "Stash" | "Stash including untracked" | "Stash keeping index" => {
+                prompt(self, vec![("Message", format!("WIP on {branch}"))])
+            }
+            "Stash selected files" => match self.working_selection(k) {
+                Err(e) => self.message = e.to_string(),
+                Ok((paths, _)) => prompt(
+                    self,
+                    vec![(
+                        "Message",
+                        format!("WIP on {branch} ({} files)", paths.len()),
+                    )],
+                ),
+            },
+            "Restore file from stash" => self.choose_stash(w, cx),
+            "Stashes" => self.list(
+                k,
+                self.t
+                    .stashes
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, r)| {
+                        [
+                            (format!("Apply    {}", r.subject), Action::Stash(i, false)),
+                            (
+                                format!("Restore file    {}", r.subject),
+                                Action::StashFiles(i, r.oid.clone()),
+                            ),
+                            (format!("Pop    {}", r.subject), Action::Stash(i, true)),
+                            (
+                                format!("Restore index    {}", r.subject),
+                                Action::Plan(Op::ApplyStash {
+                                    index: i,
+                                    pop: false,
+                                    restore_index: true,
+                                }),
+                            ),
+                            (
+                                format!("Drop    {}", r.subject),
+                                Action::Plan(Op::DropStash(i)),
+                            ),
+                        ]
+                    })
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Prune" | "Remove remote" | "Unshallow" | "Download LFS files" => {
+                prompt(self, vec![("Remote", remote)])
+            }
+            "Deepen" => prompt(
+                self,
+                vec![("Remote", remote), ("Additional commits", "1000".into())],
+            ),
+            "Update submodule" => prompt(
+                self,
+                vec![(
+                    "Submodule path",
+                    self.t
+                        .modules
+                        .first()
+                        .and_then(|v| v.link.path_buf().ok()?.into_os_string().into_string().ok())
+                        .unwrap_or_default(),
+                )],
+            ),
+            "Add remote" => self.prompt_remote(None, w, cx),
+            "Edit remote" => self.list(
+                "Edit remote",
+                self.t
+                    .remotes
+                    .iter()
+                    .map(|name| {
+                        (
+                            name.clone(),
+                            Action::Nav(navigation::Command::EditRemote(name.clone())),
+                        )
+                    })
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Change remote URL" => prompt(self, vec![("Name", remote), ("URL", blank)]),
+            "Rename remote" => prompt(self, vec![("Remote", remote), ("New name", blank)]),
+            "Repository identity" => prompt(self, vec![("Name", blank.clone()), ("Email", blank)]),
+            "Push with lease" | "Delete remote branch" => {
+                let (remote, branch) = upstream
+                    .split_once('/')
+                    .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                    .unwrap_or((remote, branch));
+                let mut fields = vec![("Remote", remote), ("Destination branch", branch)];
+                {
+                    fields.push((
+                        "Expected remote OID",
+                        self.t
+                            .refs
+                            .iter()
+                            .find(|r| r.kind == RefKind::Remote && r.name == upstream)
+                            .map(|r| r.oid.clone())
+                            .unwrap_or_default(),
+                    ));
+                }
+                prompt(self, fields)
+            }
+            "Merge" | "Rebase" | "Interactive rebase" | "Reset soft" | "Reset mixed"
+            | "Reset hard" => prompt(
+                self,
+                vec![(
+                    match k {
+                        "Merge" => "Merge into checked-out branch",
+                        "Rebase" | "Interactive rebase" => "Rebase current branch onto",
+                        _ => "Reset current branch to",
+                    },
+                    target,
+                )],
+            ),
+            "Cherry-pick" | "Revert" => prompt(
+                self,
+                vec![
+                    ("Commit", oid),
+                    ("Mainline parent number (merges only)", blank),
+                ],
+            ),
+            "Add to selection" => {
+                if !self.t.picked.contains(&oid) {
+                    self.t.picked.push(oid);
+                }
+                self.message = format!("{} commits selected for cherry-pick", self.t.picked.len());
+            }
+            "Clear selection" => self.t.picked.clear(),
+            "Cherry-pick selection" => {
+                self.prepare(Op::CherryPickSeries(self.t.picked.clone()), w, cx)
+            }
+            "Continue" => self.prepare(Op::Continue, w, cx),
+            "Abort" => self.prepare(Op::Abort, w, cx),
+            "Skip" => self.prepare(Op::Skip, w, cx),
+            "History" => match self.db.history(&self.t.key) {
+                Ok(text) => self.dialog(Menu::Notice("Operation history".to_string(), text), w, cx),
+                Err(e) => self.message = e.to_string(),
+            },
+            "Clear history" => {
+                if !self.writing() {
+                    self.dialog(Menu::Clear, w, cx);
+                }
+            }
+            "Reflog" => self.worker(
+                w,
+                cx,
+                move || read::reflog(&p, 500),
+                |s, r, w, cx| match r {
+                    Ok(items) => s.list(
+                        "Reflog · recover to a new branch",
+                        items
+                            .into_iter()
+                            .map(|r| {
+                                (
+                                    format!("{}    {}    {}", r.selector, short(&r.oid), r.subject),
+                                    Action::Prompt(
+                                        "Create branch",
+                                        vec![
+                                            (
+                                                "Recovery branch",
+                                                format!("recover-{}", short(&r.oid)),
+                                            ),
+                                            ("Start at", r.oid),
+                                        ],
+                                    ),
+                                )
+                            })
+                            .collect(),
+                        w,
+                        cx,
+                    ),
+                    Err(e) => s.message = e.to_string(),
+                },
+            ),
+            "Stage" | "Unstage" | "Stage file" | "Unstage file" | "Stage all" | "Unstage all"
+            | "Stage hunk" | "Unstage hunk" | "Discard" | "Discard hunk" | "Stage lines"
+            | "Unstage lines" | "Discard lines" => self.file_op(k, w, cx),
+            "Amend" => self.toggle_amend(w, cx),
+            "Sign commit" => self.sign = !self.sign,
+            "Commit" => {
+                if self.draft_key.is_none() {
+                    self.message = if self.draft_unavailable {
+                        "Cannot read the commit draft. Retry before committing."
+                    } else {
+                        "Waiting for repository metadata."
+                    }
+                    .into();
+                    return;
+                }
+                let message = self.draft.read(cx).value().to_string();
+                if !message.trim().is_empty() && self.t.working {
+                    self.prepare(
+                        Op::Commit {
+                            message,
+                            amend: self.amend,
+                            sign: self.sign,
+                        },
+                        w,
+                        cx,
+                    )
+                } else {
+                    self.message = "Enter a commit message first".into();
+                }
+            }
+            "Path collisions" => {
+                if let Some(s) = &self.t.status {
+                    let mut entries = Vec::new();
+                    for group in &s.collisions {
+                        if group.iter().any(|name| name.ends_with('/')) {
+                            entries.push((
+                                format!("Review   {}", group.join("   ·   ")),
+                                Action::AliasedFolders(group.join("\n")),
+                            ));
+                        } else if let [a, b] = group.as_slice() {
+                            entries.push((
+                                format!("{a}   ↔   {b}"),
+                                Action::Indexed(a.clone(), b.clone()),
+                            ));
+                        } else {
+                            // Keep the picker linear for many spellings of one path.
+                            let names: std::sync::Arc<[String]> = group.clone().into();
+                            for (i, name) in group.iter().enumerate() {
+                                entries.push((
+                                    format!("{name}   ↔   Choose…"),
+                                    Action::IndexedAgainst(names.clone(), i),
+                                ));
+                            }
+                        }
+                    }
+                    if entries.is_empty() {
+                        self.message = "No path collisions detected".into();
+                    } else {
+                        self.list("Path collisions · Review index entries", entries, w, cx);
+                    }
+                }
+            }
+            "Resolve conflict" | "Use ours" | "Use theirs" | "Use working file"
+            | "Resolve as deleted" => {
+                if self.t.linked.is_some() {
+                    self.message = "Open the worktree to resolve its conflicts.".into();
+                    return;
+                }
+                let Some(path) = self
+                    .t
+                    .file_path()
+                    .filter(|_| self.t.item().is_some_and(|f| f.conflict))
+                else {
+                    self.message = "Select an unresolved file".into();
+                    return;
+                };
+                if k == "Resolve conflict" {
+                    self.open_conflict(path, w, cx);
+                } else {
+                    if k == "Resolve as deleted"
+                        && let Some(editor) = &mut self.resolution
+                        && (editor.dirty || (editor.present[1] && editor.present[2]))
+                    {
+                        editor.warning =
+                            "Deletion requires a missing side and no unsaved edits.".into();
+                        return;
+                    }
+                    if k == "Use working file"
+                        && let Some(editor) = &mut self.resolution
+                        && !editor.can_stage()
+                    {
+                        editor.warning =
+                            "Resolve all blocks and save the result before staging.".into();
+                        return;
+                    }
+                    self.prepare(
+                        Op::Resolve {
+                            path,
+                            side: match k {
+                                "Use ours" => Side::Ours,
+                                "Use theirs" => Side::Theirs,
+                                "Use working file" => Side::Working,
+                                _ => Side::Delete,
+                            },
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }
+            "File history" | "Blame line" => self.source_history(k, w, cx),
+            "Copy SHA" => self.action(Action::Copy(oid), w, cx),
+            "Copy path" => {
+                if let Some(item) = self.t.item() {
+                    self.action(Action::Copy(item.path.clone()), w, cx)
+                }
+            }
+            "Pick" | "Edit" | "Fixup" | "Drop" | "Reword" | "Squash" => self.change_step(k, w, cx),
+            "Next hunk" | "Previous hunk" => self.hunk(k == "Next hunk"),
+            _ => self.message = format!("Unavailable command: {k}"),
+        }
+        cx.notify()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, filtered_options};
+
+    #[test]
+    fn exact_command_precedes_a_remote_or_partial_match_in_help_and_palette() {
+        let options = [
+            (
+                "Delete remote branch".into(),
+                Action::Run("Delete remote branch"),
+            ),
+            (
+                "Delete branch     Alt+9".into(),
+                Action::Run("Delete branch"),
+            ),
+            (
+                "Graph   Create branch   branch.create".into(),
+                Action::Bind("Create branch"),
+            ),
+            (
+                "Graph   Create branch at revision".into(),
+                Action::Bind("Create branch at revision"),
+            ),
+        ];
+        assert_eq!(filtered_options(&options, " DELETE  branch ", true), [1, 0]);
+        assert_eq!(
+            filtered_options(&options, "delete remote branch", true),
+            [0]
+        );
+        assert_eq!(filtered_options(&options, "delete br", true), [1, 0]);
+        assert_eq!(filtered_options(&options, "branch.create", true), [2]);
+        assert_eq!(filtered_options(&options, "Alt+9", true), [1]);
+        assert_eq!(filtered_options(&options, "delete branch", false), [0, 1]);
+        assert_eq!(filtered_options(&options, "", true), [0, 1, 2, 3]);
+    }
+}

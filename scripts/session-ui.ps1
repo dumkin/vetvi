@@ -1,6 +1,6 @@
 #requires -Version 7.2
 # Open a dedicated fixture family through real second-instance activation.
-param([Parameter(Mandatory)][string]$Output, [string]$Binary='target/release/gitik.exe')
+param([Parameter(Mandatory)][string]$Output, [string]$Binary='target/release/vetvi.exe')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 & "$PSScriptRoot/smoke-ui.ps1" -CheckOnly | Out-Null
@@ -40,7 +40,7 @@ function Wait-SessionWindow($App,[string]$Name){
         $App.Refresh()
         if($App.HasExited){throw 'Window owner exited prematurely'}
         if($App.MainWindowHandle -ne 0 -and (!$Name -or $App.MainWindowTitle.StartsWith($Name))){
-            [void][GitikSmoke]::Check($App.MainWindowHandle,$App.Id)
+            [void][VetviSmoke]::Check($App.MainWindowHandle,$App.Id)
             return $watch.ElapsedMilliseconds
         }
     }while($watch.ElapsedMilliseconds -lt 15000)
@@ -48,7 +48,7 @@ function Wait-SessionWindow($App,[string]$Name){
 }
 function Stop-SessionClient($App){
     if(!$App.HasExited){[void]$App.CloseMainWindow()}
-    if(!$App.WaitForExit(8000) -or $App.ExitCode -ne 0){throw 'Gitik did not exit cleanly'}
+    if(!$App.WaitForExit(8000) -or $App.ExitCode -ne 0){throw 'Vetvi did not exit cleanly'}
 }
 $events=[Collections.Generic.List[object]]::new()
 $hostApp=Start-SessionClient $paths[0]
@@ -62,7 +62,7 @@ try{
             $child.Dispose()
             Start-Sleep -Milliseconds 430
         }
-        [GitikSmoke]::Press($hostApp.MainWindowHandle,$hostApp.Id,13,17)
+        [VetviSmoke]::Press($hostApp.MainWindowHandle,$hostApp.Id,13,17)
         $wait=Wait-SessionWindow $hostApp (Split-Path -Leaf $paths[$i])
         $events.Add(@($i,$wait,$hostApp.WorkingSet64))
     }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/gitik-core", "crates/gitik-git", "crates/gitik-app"]
+members = ["crates/vetvi-core", "crates/vetvi-git", "crates/vetvi-app"]
 resolver = "3"
 
 [workspace.package]
@@ -8,12 +8,12 @@ edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
 authors = ["Danil Dumkin"]
-repository = "https://github.com/dumkin/gitik"
+repository = "https://github.com/dumkin/vetvi"
 publish = false
 
 [workspace.dependencies]
-gitik-core = { path = "crates/gitik-core" }
-gitik-git = { path = "crates/gitik-git" }
+vetvi-core = { path = "crates/vetvi-core" }
+vetvi-git = { path = "crates/vetvi-git" }
 anyhow = "1"
 tempfile = "3"
 sha2 = "0.11"

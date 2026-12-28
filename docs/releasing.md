@@ -1,13 +1,13 @@
-# Releasing Gitik
+# Releasing Vetvi
 
 The [Release workflow](../.github/workflows/release.yml) builds one revision on four native hosts. A manual run stops at a downloadable artifact. Pushing a matching version tag also prepares one **draft** on GitHub. The owner reviews and publishes it separately.
 
 ## Repository setup
 
-- Check that the repository URL in `Cargo.toml`, the download link in [README](../README.md) and the destination in `git remote -v` refer to the intended project. The first release uses `dumkin/gitik`. Update the metadata before tagging a different project.
+- Check that the repository URL in `Cargo.toml`, the download link in [README](../README.md) and the destination in `git remote -v` refer to the intended project. The first release uses `dumkin/vetvi`. Update the metadata before tagging a different project.
 - Enable Actions, allow the hosted runners listed in [CI](../.github/workflows/ci.yml) and let the tag job request `contents: write`. Builds and manual rehearsals use read access. Only the draft job uses the built-in GitHub token to write a release. No personal token or signing material is required.
 - Protect the default branch and release tags. Enable and test private vulnerability reporting before offering public downloads. Check [SECURITY.md](../SECURITY.md).
-- Gitik 0.1.0 uses manual updates. Windows packages are unsigned. The macOS app is ad hoc signed and has no notarization. The workflow does not install an updater, submit packages to stores or change repository settings.
+- Vetvi 0.1.0 uses manual updates. Windows packages are unsigned. The macOS app is ad hoc signed and has no notarization. The workflow does not install an updater, submit packages to stores or change repository settings.
 
 ## Prepare the revision
 
@@ -44,7 +44,7 @@ Check the destination and commit again. Once the release owner authorizes the ta
 git status --short
 git remote -v
 git log -1 --oneline
-git tag -a v0.1.0 -m "Gitik 0.1.0"
+git tag -a v0.1.0 -m "Vetvi 0.1.0"
 git push origin refs/tags/v0.1.0
 ```
 
@@ -66,4 +66,4 @@ For a transient upload failure, rerun only the failed draft job while the origin
 
 A public release, a changed tag, a foreign draft or unexpected assets stop the job. Inspect the draft and resolve the discrepancy before retrying. The workflow never overwrites a release asset or removes a release. For an incorrect public build, announce the problem and prepare a corrected version on a new tag.
 
-Before **Publish release**, inspect the notes, verify installation and removal on each target, review licenses, signatures, the private reporting channel and the [release checklist](distribution.ru.md). Record remaining limitations. Keep the draft private until review is complete. For recovery, retain the previous verified installer and a compatible profile backup as described in the [rollback rehearsal](packaging.md#update-and-rollback-rehearsal).
+Before **Publish release**, inspect the notes, verify installation and removal on each target, review licenses, signatures, the private reporting channel and the [release checklist](distribution.md). Record remaining limitations. Keep the draft private until review is complete. For recovery, retain the previous verified installer and a compatible profile backup as described in the [rollback rehearsal](packaging.md#update-and-rollback-rehearsal).

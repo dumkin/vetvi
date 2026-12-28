@@ -32,7 +32,7 @@ class Build(unittest.TestCase):
 
 class Assembly(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="gitik release ")
+        tmp = tempfile.TemporaryDirectory(prefix="vetvi release ")
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         env = fixtures.isolated(root / "home")
@@ -62,9 +62,9 @@ class Assembly(unittest.TestCase):
         for name in release.assets(host):
             if name.endswith(".cdx.json"):
                 package.as_json(folder / name, {"metadata": {
-                    "component": {"name": "gitik-app", "version": release.VERSION,
+                    "component": {"name": "vetvi-app", "version": release.VERSION,
                                   "licenses": [{"expression": license_id}]},
-                    "properties": [{"name": "gitik:target", "value": target}],
+                    "properties": [{"name": "vetvi:target", "value": target}],
                 }})
             else:
                 (folder / name).write_bytes(f"Test fixture {host} {name}".encode())
@@ -122,6 +122,11 @@ class Assembly(unittest.TestCase):
                 folder = self.build("linux-x64", **{field: value})
                 release.validate_build(folder, "linux-x64", self.commit)
 
+    def test_stale_repository_link(self):
+        with patch.dict(package.WORKSPACE, {"repository": "https://example.org/other"}):
+            with self.assertRaisesRegex(ValueError, "download link"):
+                release.check_version(release.TAG)
+
     def test_wrong_version_notes_and_dirty_checkout(self):
         with self.assertRaisesRegex(ValueError, "tag"):
             release.check_version("v0.0.0-wrong-tag")
@@ -136,7 +141,7 @@ class Draft(unittest.TestCase):
     commit = "a" * 40
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="gitik draft ")
+        tmp = tempfile.TemporaryDirectory(prefix="vetvi draft ")
         self.addCleanup(tmp.cleanup)
         self.files = [Path(tmp.name) / name for name in ("package.zip", "SHA256SUMS")]
         for file in self.files:

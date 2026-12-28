@@ -1,4 +1,4 @@
-"""Exercise the installed Gitik keyboard path and verify the results with Git.
+"""Exercise the installed Vetvi keyboard path and verify the results with Git.
 
 Always creates a private X server, profile, clipboard and repository. No
 user-supplied project path, remote, external app or credential is used.
@@ -50,7 +50,7 @@ def fixture(home):
     repo = home / "keyboard"
     repo.mkdir()
     git(repo, "init", "--quiet", "-b", "main")
-    git(repo, "config", "user.name", "Gitik keyboard check")
+    git(repo, "config", "user.name", "Vetvi keyboard check")
     git(repo, "config", "user.email", "keyboard@example.invalid")
     file = repo / "sample.rs"
     original = source()
@@ -73,7 +73,7 @@ def exercise(binary, output, pause, cycles=0):
     require(os.environ.get("XAUTHORITY") == str(home / "auth")
             and re.fullmatch(r":\d+", os.environ.get("DISPLAY", ""))
             and (home / "auth").is_file() and home.parent == Path("/tmp")
-            and home.name.startswith("gitik-keys-") and not profile.exists(),
+            and home.name.startswith("vetvi-keys-") and not profile.exists(),
             "Requires the private display and fresh profile from the launcher")
     before = snapshot(repo, os.environ)
     old = git(repo, "rev-parse", "HEAD").strip()
@@ -82,7 +82,7 @@ def exercise(binary, output, pause, cycles=0):
     working = (repo / "sample.rs").read_bytes()
     # Observe only our own instance. Record a call count, never argv or URLs.
     # The marker and the hook below are synthetic and belong to this fixture.
-    marker = "gitik-probe-test"
+    marker = "vetvi-probe-test"
     tools = home / "observer"
     tools.mkdir()
     observer = tools / "git"
@@ -103,12 +103,12 @@ def exercise(binary, output, pause, cycles=0):
     delay = float(pause)
 
     def alive():
-        require(app.poll() is None, f"Gitik exited early ({app.returncode})")
+        require(app.poll() is None, f"Vetvi exited early ({app.returncode})")
 
     def find_window():
         alive()
         tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True, timeout=5)
-        windows = re.findall(r'^\s*(0x[\da-fA-F]+)\s+"Gitik', tree, re.MULTILINE)
+        windows = re.findall(r'^\s*(0x[\da-fA-F]+)\s+"Vetvi', tree, re.MULTILINE)
         if len(windows) != 1:
             return None
         info = subprocess.check_output(["xwininfo", "-id", windows[0]], text=True, timeout=5)
@@ -202,7 +202,7 @@ def exercise(binary, output, pause, cycles=0):
         picture("cycles-return")
 
     try:
-        window = wait_for(find_window, "Expected one private Gitik window", 40)
+        window = wait_for(find_window, "Expected one private Vetvi window", 40)
         xd("windowfocus", window)
         time.sleep(max(1.5, 3 * delay))
         keys("ctrl+Return", factor=4)  # Trust only the generated repository.
@@ -485,7 +485,7 @@ def main():
     binary = args.binary.resolve()
     output = args.output.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
-        parser.error("Provide an executable Gitik binary")
+        parser.error("Provide an executable Vetvi binary")
     if not 0 <= args.review_cycles <= 1000:
         parser.error("Choose 0 to 1000 review cycles")
     if not .1 <= args.delay <= 10 or output.exists():
@@ -494,7 +494,7 @@ def main():
         if not shutil.which(name):
             parser.error(f"Missing {name}")
     output.mkdir(mode=0o700, parents=True)
-    with tempfile.TemporaryDirectory(prefix="gitik-keys-", dir="/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="vetvi-keys-", dir="/tmp") as tmp:
         home = Path(tmp)
         env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH") if k in os.environ}
         env.update(HOME=tmp, XDG_RUNTIME_DIR=tmp, XDG_CONFIG_HOME=tmp, XDG_DATA_HOME=tmp,

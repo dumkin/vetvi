@@ -8,7 +8,7 @@ In this guide, use ⌘ for Ctrl and Option for Alt on macOS. The recent-tab swit
 
 ## Get around
 
-Drafts belong to their own worktree, branch and operation. Gitik keeps a failed draft write in memory across tab switches. Use **Ctrl+K** and search for **Retry saving drafts** or use the warning bar. A temporary profile is session-only. Copy any messages you need before exiting.
+Drafts belong to their own worktree, branch and operation. Vetvi keeps a failed draft write in memory across tab switches. Use **Ctrl+K** and search for **Retry saving drafts** or use the warning bar. A temporary profile is session-only. Copy any messages you need before exiting.
 
 | Task | Default keys |
 | --- | --- |
@@ -57,7 +57,7 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 
 Scroll to zoom at the pointer, drag to pan and double-click to switch between fit and actual pixels. A single changed pixel has coordinates relative to the top left, which is (0, 0). Opening a new, deleted or unchanged image shows one version. **N** and **P** still move between files.
 
-Gitik compares the first decoded frame in 8-bit RGBA, including transparency. It aligns both images at the top left without stretching either one. Pixels outside both images are excluded. The preview supports PNG, JPEG, WebP, GIF, BMP and ICO. Each side is limited to 16 MiB. The shared canvas must fit within 12 million pixels and 8192 pixels per edge. LFS pointers stay local. Animation, metadata and higher bit depth still need separate review.
+Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It aligns both images at the top left without stretching either one. Pixels outside both images are excluded. The preview supports PNG, JPEG, WebP, GIF, BMP and ICO. Each side is limited to 16 MiB. The shared canvas must fit within 12 million pixels and 8192 pixels per edge. LFS pointers stay local. Animation, metadata and higher bit depth still need separate review.
 
 ## Make changes
 
@@ -100,5 +100,5 @@ Open **Settings → Keyboard → Assign** or pick a row in Shortcuts. Press a ne
 - Put only the commands you want to change in this UTF-8 JSON file. Each ID has a group and a name. For `workspace.working_tree` nest `working_tree` under `workspace`. A string or array of up to eight shortcuts replaces the defaults. `null` or `[]` removes a binding. Removing an entry restores the assignment made in the UI, then the built-in default if there is no assignment.
 - Use `mod` for Ctrl or ⌘, `ctrl` for physical Control, `alt` for Alt or Option, and `shift` for Shift. Combine modifiers with a key such as `enter`, `space`, `pageup`, `f8`, `plus` or `/`. Ctrl+Alt stays available for AltGr. Core navigation and text editing have reserved keys. The same shortcut can have different meanings in disjoint scopes.
 - The hint delay accepts 100 through 3000 ms. Set `enabled` to `false` to disable badges. Shortcut help remains available.
-- Saving reloads the file. **Reload shortcuts** requests another read. An invalid update leaves the last valid map active. On startup Gitik falls back to the profile assignments and defaults. Check the error, including duplicate groups, unknown IDs and overlapping bindings. The file must be a regular file up to 128 KiB.
-- Run `gitik --default-keymap` for the built-in JSON with all IDs. Use `gitik --check-keymap FILE` to check a file against those defaults without opening a window or modifying a profile. The live reload also checks your in-app assignments. The CLI exits with status 1 on a rejected file.
+- Saving reloads the file. **Reload shortcuts** requests another read. An invalid update leaves the last valid map active. On startup Vetvi falls back to the profile assignments and defaults. Check the error, including duplicate groups, unknown IDs and overlapping bindings. The file must be a regular file up to 128 KiB.
+- Run `vetvi --default-keymap` for the built-in JSON with all IDs. Use `vetvi --check-keymap FILE` to check a file against those defaults without opening a window or modifying a profile. The live reload also checks your in-app assignments. The CLI exits with status 1 on a rejected file.

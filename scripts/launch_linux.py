@@ -20,7 +20,7 @@ def stop(process):
 
 
 def main(mode):
-    with tempfile.TemporaryDirectory(prefix="gitik-probe-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="vetvi-probe-") as tmp:
         server = app = None
         env = {**os.environ, "HOME": tmp, "XDG_RUNTIME_DIR": tmp,
                "XDG_CONFIG_HOME": tmp, "XDG_CACHE_HOME": tmp, "XDG_DATA_HOME": tmp}
@@ -31,8 +31,8 @@ def main(mode):
         try:
             if mode == "wayland":
                 # Weston 13's headless backend lacks the wl_seat GPUI requires.
-                # Only Weston sees Xvfb. Gitik must connect to its Wayland socket.
-                socket = "gitik-nested"
+                # Only Weston sees Xvfb. Vetvi must connect to its Wayland socket.
+                socket = "vetvi-nested"
                 server = subprocess.Popen(["weston", "--backend=x11-backend.so",
                                            "--renderer=pixman", "--shell=kiosk-shell.so",
                                            f"--socket={socket}", "--idle-time=0"], env=env)
@@ -48,7 +48,7 @@ def main(mode):
                     raise TimeoutError("Weston did not create its socket")
             elif mode != "x11":
                 raise ValueError(mode)
-            app = subprocess.Popen([env["GITIK_BIN"], "--profile", tmp + "/profile",
+            app = subprocess.Popen([env["VETVI_BIN"], "--profile", tmp + "/profile",
                                     str(Path("target/fixtures/demo").resolve())], env=env)
             try:
                 code = app.wait(timeout=10)

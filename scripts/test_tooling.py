@@ -19,7 +19,7 @@ import ui_fixture
 
 class Isolated(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="gitik tooling ")
+        tmp = tempfile.TemporaryDirectory(prefix="vetvi tooling ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         fixtures.ENV.update(fixtures.isolated(self.root / "profile"))
@@ -47,6 +47,15 @@ class Acceptance(Isolated):
         self.assertTrue(summary["incomplete"])
         with self.assertRaises(FileExistsError):
             acceptance.initialize(self.folder, "repeat")
+
+    def test_registry_matches_the_english_definition(self):
+        rows = list(acceptance.registry().values())
+        for override, error in (({"scope": "Stale text"}, "stale source or scope"),
+                                ({"source": "docs/experience.ru.md"}, "invalid source")):
+            with self.subTest(override=override), patch.object(
+                    acceptance, "read_csv", return_value=[dict(rows[0], **override), *rows[1:]]):
+                with self.assertRaisesRegex(ValueError, error):
+                    acceptance.registry()
 
     def test_one_id_needs_every_platform(self):
         (self.folder / "evidence/sample.txt").write_text("Sample", encoding="utf-8")
@@ -91,7 +100,7 @@ class Acceptance(Isolated):
         candidate, ui = self.root / "candidate", self.root / "ui"
         candidate.mkdir()
         ui.mkdir()
-        installer = candidate / f"gitik-{package.VERSION}-windows-x64-setup.exe"
+        installer = candidate / f"vetvi-{package.VERSION}-windows-x64-setup.exe"
         installer.write_bytes(b"mock installer")
         digest = package.sha256(installer)
         manifest = {"platform": "windows-x64", "mode": "native", "version": package.VERSION,
@@ -99,7 +108,7 @@ class Acceptance(Isolated):
                         "bytes": installer.stat().st_size, "sha256": digest}}}
         package.as_json(candidate / "manifest.json", manifest)
         data = {"binary": digest, "installer": digest, "installation_count": 2, "uninstalled": True,
-                "version": "Gitik " + package.VERSION, "help": "--profile"}
+                "version": "Vetvi " + package.VERSION, "help": "--profile"}
         installer_log = self.root / "result.json"
         package.as_json(installer_log, data)
         frames = []
@@ -251,12 +260,12 @@ class Packaging(Isolated):
     def test_mac_bundle_metadata_and_icon(self):
         stage = self.root / "stage"
         stage.mkdir()
-        (stage / "gitik").write_bytes(b"test executable")
+        (stage / "vetvi").write_bytes(b"test executable")
         with patch("package.subprocess.run") as commands:
             package.mac(stage, self.root, "test")
         self.assertEqual([call.args[0][0] for call in commands.call_args_list],
                          ["codesign", "codesign", "hdiutil"])
-        bundle = self.root / "volume/Gitik.app/Contents"
+        bundle = self.root / "volume/Vetvi.app/Contents"
         info = plistlib.loads((bundle / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleShortVersionString"], package.NUMERIC_VERSION)
         self.assertIn(package.WORKSPACE["license"], info["NSHumanReadableCopyright"])
@@ -279,29 +288,29 @@ class Packaging(Isolated):
                     continue
                 ref = (doc.parent / link.split("#")[0]).resolve()
                 self.assertTrue(ref.is_relative_to(stage.resolve()) and ref.is_file(), (doc, link))
-        (stage / "gitik").write_bytes(b"demo")
-        binary, resources = self.root / "bin/gitik", self.root / "resources"
+        (stage / "vetvi").write_bytes(b"demo")
+        binary, resources = self.root / "bin/vetvi", self.root / "resources"
         package.install_stage(stage, binary, resources)
         self.assertEqual(binary.read_bytes(), b"demo")
-        self.assertFalse((resources / "gitik").exists())
+        self.assertFalse((resources / "vetvi").exists())
         package.win(stage, self.root, "guides", True)
         with zipfile.ZipFile(self.root / "guides.zip") as archive:
             for name in files:
                 expected = (stage / name).read_bytes()
-                self.assertEqual(archive.read("Gitik/" + name), expected)
+                self.assertEqual(archive.read("Vetvi/" + name), expected)
                 self.assertEqual((resources / name).read_bytes(), expected)
 
     def test_portable_archive(self):
         stage = self.root / "portable"
         stage.mkdir()
-        files = {"gitik.exe": b"test-only", "THIRD-PARTY-NOTICES.md": b"Sample"}
+        files = {"vetvi.exe": b"test-only", "THIRD-PARTY-NOTICES.md": b"Sample"}
         for name, content in files.items():
             (stage / name).write_bytes(content)
         package.win(stage, self.root, "test", True)
         with zipfile.ZipFile(self.root / "test.zip") as archive:
-            self.assertEqual(set(archive.namelist()), {"Gitik/" + name for name in files})
+            self.assertEqual(set(archive.namelist()), {"Vetvi/" + name for name in files})
             for name, content in files.items():
-                self.assertEqual(archive.read("Gitik/" + name), content)
+                self.assertEqual(archive.read("Vetvi/" + name), content)
 
     def test_tamper_and_extra_file(self):
         folder = self.root / "candidate"
@@ -320,7 +329,7 @@ class Packaging(Isolated):
 
     def test_inventory(self):
         packages = []
-        for name in ("gitik-app", "regular", "test-only"):
+        for name in ("vetvi-app", "regular", "test-only"):
             packages.append({"id": name, "name": name, "version": package.VERSION,
                              "manifest_path": str(self.root / "Cargo.toml"), "source": None})
         nodes = [{"id": item["id"], "deps": [], "features": []} for item in packages]
@@ -328,7 +337,7 @@ class Packaging(Isolated):
                             for name, kind in (("regular", None), ("test-only", "dev"))]
         packages[0]["license"] = "AGPL-3.0-only"
         data, _ = package.inventory({"packages": packages, "resolve": {"nodes": nodes},
-                                     "workspace_members": ["gitik-app"]}, "fixture-target")
+                                     "workspace_members": ["vetvi-app"]}, "fixture-target")
         self.assertEqual(data["metadata"]["component"]["licenses"], [{"expression": "AGPL-3.0-only"}])
         self.assertEqual([c["name"] for c in data["components"]], ["regular"])
         self.assertNotIn(str(self.root), json.dumps(data))

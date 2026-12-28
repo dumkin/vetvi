@@ -1,4 +1,4 @@
-# Testing Gitik
+# Testing Vetvi
 
 Use a fresh workspace, a current system Git and Python 3.11 or later. The commands below use the Python standard library. The optional SBOM validator also requires `jsonschema`. Run these commands from the workspace root.
 
@@ -10,13 +10,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The optional Git LFS and SSH signing cases use local file transport and a disposable key pair. With `git-lfs` and `ssh-keygen` available, run `cargo test --locked -p gitik-git --test ops_special -- --include-ignored`. To inspect keyboard defaults or validate a custom file without opening the application, see [Keyboard shortcuts](shortcuts.md).
+The optional Git LFS and SSH signing cases use local file transport and a disposable key pair. With `git-lfs` and `ssh-keygen` available, run `cargo test --locked -p vetvi-git --test ops_special -- --include-ignored`. To inspect keyboard defaults or validate a custom file without opening the application, see [Keyboard shortcuts](shortcuts.md).
 
 ## Disposable repositories
 
 ```sh
 python scripts/fixtures.py demo
-cargo run --locked -p gitik-app -- --profile target/qa/demo-profile target/fixtures/demo
+cargo run --locked -p vetvi-app -- --profile target/qa/demo-profile target/fixtures/demo
 ```
 
 The generator uses private Git configuration, fixed identities, UTC timestamps and local file transport. It writes the preset under `target/fixtures` and checks the result before writing `<preset>.json`. Existing fixture destinations are refused. For another run use `--output target/fixtures-02`. Never use a personal repository as a fixture. Regenerate the entire demo family for write tests because worktrees and remotes refer to other directories by path.
@@ -33,15 +33,15 @@ The generator uses private Git configuration, fixed identities, UTC timestamps a
 | `regular` | 100,000 commits, 500 local branches and a verified commit-graph. |
 | `million` | 1,000,000 commits and 10,000 branches. Compare `million` and `million-no-graph` with identical branch tips. |
 
-For the load presets, the manifest records object and worktree counts, pack bytes, reference fingerprint and benchmark OIDs. `<preset>-tips.json` lists all branches. The last comparison changes 1,000 lines on each side in `src/settings.txt`. These histories stress traversal and preserve a deliberately small tree. Measure large worktrees separately. Follow [QA-07](quality.ru.md) for performance work, including raw timings, visible-frame boundaries, failure counts and the client plus child processes on reference hardware.
+For the load presets, the manifest records object and worktree counts, pack bytes, reference fingerprint and benchmark OIDs. `<preset>-tips.json` lists all branches. The last comparison changes 1,000 lines on each side in `src/settings.txt`. These histories stress traversal and preserve a deliberately small tree. Measure large worktrees separately. Follow [QA-07](quality.md) for performance work, including raw timings, visible-frame boundaries, failure counts and the client plus child processes on reference hardware.
 
 ## Linux keyboard capture
 
 On Ubuntu 24.04, use Git, Python 3.11+ and the packages `xvfb`, `xauth`, `x11-utils`, `xdotool`, `imagemagick` and `weston`. Point `--binary` at the build to test and choose a new output directory.
 
 ```sh
-python3 -B scripts/review_linux.py --binary target/release/gitik --output target/qa/linux-review-01
-python3 -B scripts/keyboard_linux.py --binary target/release/gitik --output target/qa/linux-keys-01
+python3 -B scripts/review_linux.py --binary target/release/vetvi --output target/qa/linux-review-01
+python3 -B scripts/keyboard_linux.py --binary target/release/vetvi --output target/qa/linux-keys-01
 ```
 
 The script starts a private Xvfb display, profile and disposable `demo` for each route. Wayland runs through nested Weston. Use `--mode x11` or `--mode wayland` to run one route, or `--delay 4` for slower machines. Inspect the four PNGs per route for the trust prompt, graph, selected commit and split diff of `crates/app/src/files.rs` with two added lines. The log records the keys. The JSON records the executable hash and checks for repository changes. A successful capture still needs visual review.
@@ -52,7 +52,7 @@ The same run uses an artificial credential marker in hook output and a rejected 
 
 The last steps use a temporary SQLite trigger in the disposable profile to reject draft writes. The test switches tabs, copies the unsaved text, verifies the previous value on disk, removes the trigger and runs **Retry saving drafts**. Both new messages must appear in separate slots.
 
-Add `--review-cycles 200` to reopen the diff, switch modes, find changing text, copy it and return to the graph repeatedly. The test checks every copy and writes process samples to `cycles.jsonl` every ten cycles. CPU includes reaped children. Memory and descriptor counts cover the Gitik process. The X server and driver run separately. Event delays synchronize the test and should be excluded from interaction latency measurements.
+Add `--review-cycles 200` to reopen the diff, switch modes, find changing text, copy it and return to the graph repeatedly. The test checks every copy and writes process samples to `cycles.jsonl` every ten cycles. CPU includes reaped children. Memory and descriptor counts cover the Vetvi process. The X server and driver run separately. Event delays synchronize the test and should be excluded from interaction latency measurements.
 
 ## Windows keyboard capture
 
@@ -69,7 +69,7 @@ On an idle Windows x64 QA desktop, generate `demo` above and build the release e
 ./scripts/smoke-ui.ps1 -Theme dark -Images -Output target/qa/capture-06
 ```
 
-`-CheckOnly` compiles the helper without launching Gitik. The interactive run opens a new process with an isolated profile and local-only Git transport. It checks window ownership before each key event, posts messages directly to that process and uses PrintWindow on its client area. Modifier state is scoped to the test input queue. For another build pass `-Binary path/to/gitik.exe`. Use `-Width`, `-Height`, `-Delay` and `-OpenDelay` for other display sizes and slower machines.
+`-CheckOnly` compiles the helper without launching Vetvi. The interactive run opens a new process with an isolated profile and local-only Git transport. It checks window ownership before each key event, posts messages directly to that process and uses PrintWindow on its client area. Modifier state is scoped to the test input queue. For another build pass `-Binary path/to/vetvi.exe`. Use `-Width`, `-Height`, `-Delay` and `-OpenDelay` for other display sizes and slower machines.
 
 `-Theme dark` and `-Theme light` seed just the theme in the new test profile. The default follows the system. `-Workspace` adds range selection, branch creation input, pull mode, activity and settings. `-Extended` adds a pinned comparison, an unstaged diff, the file actions menu and interactive rebase preview. The script cancels the previews and verifies the demo's HEAD, branches, refs, index entries and worktree edits. Stage shortcuts can now write immediately. Use the context menu when inspecting available operations.
 
@@ -86,18 +86,18 @@ Inspect the trust prompt, graph, commit, file list, diff, working tree and comma
 Generate `regular` and `million` first. Run the release executable from the workspace root with the script below.
 
 ```powershell
-./scripts/measure-windows.ps1 -Binary target/release/gitik.exe -Output target/qa/timing-01 -SettleSeconds 60 -IdleSeconds 60
-./scripts/measure-windows.ps1 -Binary target/release/gitik.exe -Output target/qa/series-01 -Fixtures regular -Reopens 50 -SettleSeconds 60 -IdleSeconds 60
-./scripts/measure-windows.ps1 -Binary target/release/gitik.exe -Output target/qa/app-cache-01 -Fixtures regular -CacheMisses 50 -Trace
+./scripts/measure-windows.ps1 -Binary target/release/vetvi.exe -Output target/qa/timing-01 -SettleSeconds 60 -IdleSeconds 60
+./scripts/measure-windows.ps1 -Binary target/release/vetvi.exe -Output target/qa/series-01 -Fixtures regular -Reopens 50 -SettleSeconds 60 -IdleSeconds 60
+./scripts/measure-windows.ps1 -Binary target/release/vetvi.exe -Output target/qa/app-cache-01 -Fixtures regular -CacheMisses 50 -Trace
 ```
 
 With `-Reopens 50` the script starts 50 separate processes after the initial trust run, waits for each window to close and measures idle usage on the last one. It checks the executable digest, reports all 50 timings, the median, nearest-rank p95 and maximum in `regular-distribution.json`. Preserve any failed runs even if a later attempt succeeds. Use a fresh output directory for every invocation.
 
 For each fixture this launches a fresh profile followed by a new process using that profile. The fresh result separates time to the trust prompt, elapsed time to acceptance and time from acceptance to the first detected graph. The detector looks for a button or a repeated graph stroke in the captured client area. Inspect each PNG to confirm the correct state. These are upper-bound samples with window capture and polling overhead. The OS cache remains unchanged. A new profile is a first-use sample. The separate trusted cold-cache test still needs a controlled machine.
 
-The reopen result includes an idle series after the requested settling interval. CPU is the change in cumulative Windows job user and kernel time, normalized to one logical processor. The job includes Gitik and its children. The working set columns count the application and active child processes separately and together. Shared pages may be counted more than once and point samples can miss transient peaks. GPU allocations are outside the sample. Use the shorter defaults only for diagnostics. Keep raw results and failures. A single run cannot establish a p95.
+The reopen result includes an idle series after the requested settling interval. CPU is the change in cumulative Windows job user and kernel time, normalized to one logical processor. The job includes Vetvi and its children. The working set columns count the application and active child processes separately and together. Shared pages may be counted more than once and point samples can miss transient peaks. GPU allocations are outside the sample. Use the shorter defaults only for diagnostics. Keep raw results and failures. A single run cannot establish a p95.
 
-`-CacheMisses` copies only the closed fixture's trust and settings database to a new profile per attempt. The resulting `cold` series measures a Gitik graph cache miss with the existing OS cache. `-Trace` captures opt-in numeric load markers from the process. Keep those timings separate from first visible graph measurements.
+`-CacheMisses` copies only the closed fixture's trust and settings database to a new profile per attempt. The resulting `cold` series measures a Vetvi graph cache miss with the existing OS cache. `-Trace` captures opt-in numeric load markers from the process. Keep those timings separate from first visible graph measurements.
 
 ## Interaction and backend measurements
 
@@ -109,19 +109,19 @@ On the same desktop, run the following separately. The default route uses the ge
 ./scripts/interaction-windows.ps1 -Output target/qa/scroll-01 -Scroll
 ```
 
-Inspect the frames for false matches. Keep input-to-window-capture latency, GPUI update timing and sample intervals separate. The optional `GITIK_FRAME_TRACE=1` diagnostics report operations and timings without command arguments. They cannot establish presentation time on the monitor. Run with diagnostics disabled for baseline resource measurements.
+Inspect the frames for false matches. Keep input-to-window-capture latency, GPUI update timing and sample intervals separate. The optional `VETVI_FRAME_TRACE=1` diagnostics report operations and timings without command arguments. They cannot establish presentation time on the monitor. Run with diagnostics disabled for baseline resource measurements.
 
 For Git service timings, use a release build with no concurrent builds or GUI tests. The ignored tests create separate repositories and use only local file remotes. The workflow test covers reads, editing the index, Undo, commit and synchronization. The single-file test alternates two ways of reading a patch among 1,000 untracked files and checks that the metadata, bytes and index match. The integration test covers cloning, branching, stashes, conflicts and worktrees.
 
 ```sh
-cargo test --release --locked -p gitik-git --test workflows -- --ignored --exact workflow_timings --nocapture
-cargo test --release --locked -p gitik-git --test workflows -- --ignored --exact single_file_timings --nocapture
-cargo test --release --locked -p gitik-git --test workflows -- --ignored --exact integration_timings --nocapture
+cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact workflow_timings --nocapture
+cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact single_file_timings --nocapture
+cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact integration_timings --nocapture
 ```
 
-Set `GITIK_REPETITIONS` for repeated runs. Retain all `timing,run,operation,milliseconds` rows, failures and build identifiers. Set `GITIK_WORKFLOW_TRACE` for extra per-command diagnostics. Compare revisions by alternating their order. Separate planning from execution and local file transfer from real network latency. These samples exclude UI rendering.
+Set `VETVI_REPETITIONS` for repeated runs. Retain all `timing,run,operation,milliseconds` rows, failures and build identifiers. Set `VETVI_WORKFLOW_TRACE` for extra per-command diagnostics. Compare revisions by alternating their order. Separate planning from execution and local file transfer from real network latency. These samples exclude UI rendering.
 
-To supplement generated histories with a large working tree, set `GITIK_READ_ONLY_SAMPLE` to an **explicitly trusted** local checkout and run `cargo test --release --locked -p gitik-git --test trusted_reads -- --ignored --nocapture`. This opt-in test does not perform Git writes. Keep all write and damage tests on generated fixtures.
+To supplement generated histories with a large working tree, set `VETVI_READ_ONLY_SAMPLE` to an **explicitly trusted** local checkout and run `cargo test --release --locked -p vetvi-git --test trusted_reads -- --ignored --nocapture`. This opt-in test does not perform Git writes. Keep all write and damage tests on generated fixtures.
 
 ## Recording acceptance
 
@@ -137,14 +137,14 @@ Edit `results.csv` in the run directory. For `pass` or `fail` give reproducible 
 
 The [workflow](../.github/workflows/ci.yml) builds native candidates, checks the QA tools and generates incomplete evidence templates. Linux startup probes under Xvfb and Weston detect early process exits only. Scheduled or manually requested stress runs also build the large histories. Installation, rendering, accessibility, independent updates and offline behavior need testing on the exact [packaged builds](packaging.md).
 
-On Linux, point `GITIK_BIN` at the extracted executable and generate the `demo` fixture. Run each probe with its own virtual display.
+On Linux, point `VETVI_BIN` at the extracted executable and generate the `demo` fixture. Run each probe with its own virtual display.
 
 ```sh
 xvfb-run -a python3 scripts/launch_linux.py x11
 xvfb-run -a python3 scripts/launch_linux.py wayland
 ```
 
-Weston 13 needs its X11 backend to provide the virtual input seat required by GPUI. In the Wayland probe, Weston connects to Xvfb and Gitik receives only the private Wayland socket. Each probe uses a fresh profile and waits ten seconds for an early exit.
+Weston 13 needs its X11 backend to provide the virtual input seat required by GPUI. In the Wayland probe, Weston connects to Xvfb and Vetvi receives only the private Wayland socket. Each probe uses a fresh profile and waits ten seconds for an early exit.
 
 On a Windows test machine, with the release binary, Inno Setup and `demo` ready, run `./scripts/check-windows.ps1`. This packages the binary, verifies ZIP and installer contents, installs twice, checks the installed CLI, removes the isolated installation, then captures the extended dark keyboard route. It also runs `scripts/conflict-ui.ps1` on a separate disposable merge fixture. This second route writes a resolution and explicitly stages it, leaving the merge pending. Pass `-ConflictRun <folder>` to reuse matching evidence. Results go to `target/qa/windows-local/acceptance`. To repeat against identical package bytes, pass `-UseExistingCandidate -Run target/qa/windows-local-02`.
 
@@ -182,7 +182,7 @@ GR-08 needs an existing trusted Linux checkout with the specified public history
 ```sh
 rustc --edition 2024 -O docs/graph-check.rs -o target/graph-check
 target/graph-check /path/to/linux 8fa466bde077 30000 a79543c10b2022bbe6bc557a4c2f945f3b959e9e
-cargo run --release --locked -p gitik-app --example reference -- /path/to/linux
+cargo run --release --locked -p vetvi-app --example reference -- /path/to/linux
 ```
 
-Compare both orderings, the one-based position of the selected commit and the number of expected parent objects after that row and at the peak. The example exercises Gitik's paged history reader, lane allocation, sampled passing lanes, parent selection and patch reader. It checks the single changed file and line counts. Verify clipping, legibility and navigation separately in the running application.
+Compare both orderings, the one-based position of the selected commit and the number of expected parent objects after that row and at the peak. The example exercises Vetvi's paged history reader, lane allocation, sampled passing lanes, parent selection and patch reader. It checks the single changed file and line counts. Verify clipping, legibility and navigation separately in the running application.

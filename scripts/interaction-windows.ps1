@@ -13,7 +13,7 @@
 #>
 param(
     [Parameter(Mandatory)][string]$Output,
-    [string]$Binary = 'target/release/gitik.exe',
+    [string]$Binary = 'target/release/vetvi.exe',
     [ValidateRange(1, 250)][int]$Repetitions = 10,
     [switch]$Files,
     [switch]$Scroll,
@@ -22,11 +22,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot/measure-windows.ps1" -Binary $Binary -Output $Output -CheckOnly
-if (-not ('GitikFeedback' -as [type])) {
+if (-not ('VetviFeedback' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class GitikFeedback {
+public static class VetviFeedback {
     // Probe large solid bands, excluding text and the first and last 1/8.
     // Return the graph cursor Y, -1 for the working tree and -2 for a ready diff.
     public static int State(IntPtr p, int stride, int w, int h) {
@@ -62,7 +62,7 @@ if ($Files -and $Scroll) { throw 'Choose one fixture' }
 if ($CheckOnly) { return }
 
 $exe = (Get-Item -LiteralPath $Binary).FullName
-if ((Split-Path -Leaf $exe) -ne 'gitik.exe') { throw 'Expected gitik.exe' }
+if ((Split-Path -Leaf $exe) -ne 'vetvi.exe') { throw 'Expected vetvi.exe' }
 $out = (New-Item -ItemType Directory -Path $Output).FullName
 $repo = if ($Files -or $Scroll) { Join-Path $out 'sweep' } else {
     (Get-Item -LiteralPath "$PSScriptRoot/../target/fixtures/demo").FullName
@@ -88,39 +88,39 @@ $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
 $start.Environment['GIT_ATTR_NOSYSTEM'] = '1'
 $start.Environment['GIT_ALLOW_PROTOCOL'] = 'file'
 $start.Environment['GIT_TERMINAL_PROMPT'] = '0'
-$start.Environment['GITIK_FRAME_TRACE'] = '1'
-$job = [GitikMetrics]::new()
+$start.Environment['VETVI_FRAME_TRACE'] = '1'
+$job = [VetviMetrics]::new()
 $series = [Collections.Generic.List[object]]::new()
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $report = [ordered]@{ build = (Get-FileHash -LiteralPath $exe).Hash; rows = $series; success = $false }
 $report.distinct_files = [bool]$Files
 $report.wheel = [Collections.Generic.List[object]]::new()
-$previous = [GitikSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$previous = [VetviSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $app = [Diagnostics.Process]::Start($start)
 $stderr = $app.StandardError.ReadToEndAsync()
 $image = $null
 
-function Get-GitikFeedback {
-    [void][GitikSmoke]::Check($window, $app.Id)
+function Get-VetviFeedback {
+    [void][VetviSmoke]::Check($window, $app.Id)
     $graphics = [Drawing.Graphics]::FromImage($image)
     try {
         $dc = $graphics.GetHdc()
         try {
-            if (-not [GitikSmoke]::PrintWindow($window, $dc, 3)) { throw 'PrintWindow failed' }
+            if (-not [VetviSmoke]::PrintWindow($window, $dc, 3)) { throw 'PrintWindow failed' }
         } finally { $graphics.ReleaseHdc($dc) }
     } finally { $graphics.Dispose() }
     $pixels = $image.LockBits($bounds, [Drawing.Imaging.ImageLockMode]::ReadOnly, $image.PixelFormat)
     try {
-        return [GitikFeedback]::State($pixels.Scan0, $pixels.Stride, $image.Width, $image.Height)
+        return [VetviFeedback]::State($pixels.Scan0, $pixels.Stride, $image.Width, $image.Height)
     } finally { $image.UnlockBits($pixels) }
 }
 
-function Measure-GitikWheel([string]$View, [bool]$Down) {
+function Measure-VetviWheel([string]$View, [bool]$Down) {
     $name = if ($Down) { "$View-down" } else { "$View-up" }
     $stamps = [Collections.Generic.List[long]]::new()
     $x = [int]($bounds.Width * 0.46)
     $y = [int]($bounds.Height * 0.55)
-    [void](Get-GitikFeedback)
+    [void](Get-VetviFeedback)
     $crop = [Drawing.Rectangle]::new([int]($bounds.Width * 0.18), $y-120, 600, 240)
     $before = $image.Clone($crop, $image.PixelFormat)
     try {
@@ -130,14 +130,14 @@ function Measure-GitikWheel([string]$View, [bool]$Down) {
             $wait = [int]($n*17 - $clock.Elapsed.TotalMilliseconds)
             if ($wait -gt 0) { [Threading.Thread]::Sleep($wait) }
             $stamps.Add([long](([DateTime]::UtcNow.Ticks - [DateTime]::UnixEpoch.Ticks)/10))
-            [GitikSmoke]::Wheel($window, $app.Id, $x, $y, $Down)
+            [VetviSmoke]::Wheel($window, $app.Id, $x, $y, $Down)
         }
         Start-Sleep -Milliseconds 300
         $end = [long](([DateTime]::UtcNow.Ticks - [DateTime]::UnixEpoch.Ticks)/10)
         $sample = $job.Sample($app.Id)
         $report.wheel.Add([ordered]@{ action=$name; posted_us=$stamps; end_us=$end
             job_cpu_ms=($sample[4]-$cpu)/10000; app_ws_bytes=$sample[0]; child_ws_bytes=$sample[1] })
-        [void](Get-GitikFeedback)
+        [void](Get-VetviFeedback)
         $image.Save((Join-Path $out "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
         $changed = 0
         for ($i = 0; $i -lt $crop.Height; $i += 5) {
@@ -149,13 +149,13 @@ function Measure-GitikWheel([string]$View, [bool]$Down) {
     } finally { $before.Dispose() }
 }
 
-function Measure-GitikFeedback([string]$Name, [int]$Key, [int]$State) {
+function Measure-VetviFeedback([string]$Name, [int]$Key, [int]$State) {
     $cpu = $job.CpuTicks()
     $t = $timer.Elapsed.TotalMilliseconds
     $sentUs = [long](([DateTime]::UtcNow.Ticks - [DateTime]::UnixEpoch.Ticks) / 10)
-    [GitikSmoke]::Press($window, $app.Id, $Key, 0)
+    [VetviSmoke]::Press($window, $app.Id, $Key, 0)
     do {
-        $visible = Get-GitikFeedback
+        $visible = Get-VetviFeedback
         $ms = $timer.Elapsed.TotalMilliseconds - $t
         if ($visible -eq $State -or ($State -gt 0 -and $visible -gt 0 -and [Math]::Abs($visible-$State) -le 4)) {
             $sample = $job.Sample($app.Id)
@@ -181,60 +181,60 @@ try {
     do {
         Start-Sleep -Milliseconds 80
         $app.Refresh()
-        if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 30) { throw 'Gitik failed to open' }
+        if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 30) { throw 'Vetvi failed to open' }
         $window = $app.MainWindowHandle
     } until ($window -ne [IntPtr]::Zero)
-    [void][GitikSmoke]::Check($window, $app.Id)
-    $dpi = [GitikSmoke]::GetDpiForWindow($window)
-    if (-not [GitikSmoke]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, [int](1500*$dpi/96), [int](900*$dpi/96), 22)) { throw 'Resize failed' }
+    [void][VetviSmoke]::Check($window, $app.Id)
+    $dpi = [VetviSmoke]::GetDpiForWindow($window)
+    if (-not [VetviSmoke]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, [int](1500*$dpi/96), [int](900*$dpi/96), 22)) { throw 'Resize failed' }
     Start-Sleep -Milliseconds 1900
-    [GitikSmoke]::Press($window, $app.Id, 13, 17)
+    [VetviSmoke]::Press($window, $app.Id, 13, 17)
     Start-Sleep -Milliseconds 4000
-    $r = [GitikSmoke+Rect]::new()
-    if (-not [GitikSmoke]::GetClientRect($window,[ref]$r)) { throw 'No client area' }
+    $r = [VetviSmoke+Rect]::new()
+    if (-not [VetviSmoke]::GetClientRect($window,[ref]$r)) { throw 'No client area' }
     $bounds = [Drawing.Rectangle]::new(0,0,$r.right,$r.bottom)
     $image = [Drawing.Bitmap]::new($r.right,$r.bottom,[Drawing.Imaging.PixelFormat]::Format32bppRgb)
     $report.viewport = @($r.right, $r.bottom, $dpi)
-    $first = Get-GitikFeedback
+    $first = Get-VetviFeedback
     if ($first -le 0) { throw 'Graph not visible at startup' }
-    [GitikSmoke]::Press($window, $app.Id, 40, 0)
+    [VetviSmoke]::Press($window, $app.Id, 40, 0)
     Start-Sleep -Milliseconds 600
-    $next = Get-GitikFeedback
+    $next = Get-VetviFeedback
     if ($next -le $first + 9) { throw 'Could not calibrate graph selection' }
-    [GitikSmoke]::Press($window, $app.Id, 38, 0)
+    [VetviSmoke]::Press($window, $app.Id, 38, 0)
     Start-Sleep -Milliseconds 500
     $t = $timer.Elapsed.TotalMilliseconds
-    1..12 | ForEach-Object { [void](Get-GitikFeedback) }
+    1..12 | ForEach-Object { [void](Get-VetviFeedback) }
     $report.capture_ms = ($timer.Elapsed.TotalMilliseconds - $t) / 12
     $report.start_ticks = $job.CpuTicks()
     $report.start_ms = $timer.ElapsedMilliseconds
     if ($Scroll) {
         $i = 0
-        Measure-GitikWheel 'graph' $true
-        Measure-GitikWheel 'graph' $false
-        Measure-GitikFeedback 'working' 87 -1
-        Measure-GitikFeedback 'file' 13 -2
+        Measure-VetviWheel 'graph' $true
+        Measure-VetviWheel 'graph' $false
+        Measure-VetviFeedback 'working' 87 -1
+        Measure-VetviFeedback 'file' 13 -2
         Start-Sleep -Milliseconds 800
-        Measure-GitikWheel 'diff' $true
-        Measure-GitikWheel 'diff' $false
-        Measure-GitikFeedback 'close' 27 -1
+        Measure-VetviWheel 'diff' $true
+        Measure-VetviWheel 'diff' $false
+        Measure-VetviFeedback 'close' 27 -1
     }
     # Iteration zero is the warm-up and checkpoint capture.
     for ($i = 0; -not $Scroll -and $i -le $Repetitions; $i++) {
         if ($Files) {
             # W also refocuses the files in builds which go to the graph on Esc.
-            [GitikSmoke]::Press($window, $app.Id, 87, 0)
-            if ($i -gt 0) { [GitikSmoke]::Press($window, $app.Id, 40, 0) }
+            [VetviSmoke]::Press($window, $app.Id, 87, 0)
+            if ($i -gt 0) { [VetviSmoke]::Press($window, $app.Id, 40, 0) }
             Start-Sleep -Milliseconds 180
-            if ((Get-GitikFeedback) -ne -1) { throw 'Expected working files' }
+            if ((Get-VetviFeedback) -ne -1) { throw 'Expected working files' }
         } else {
-            Measure-GitikFeedback 'down' 40 $next
-            Measure-GitikFeedback 'up' 38 $first
-            Measure-GitikFeedback 'working' 87 -1
+            Measure-VetviFeedback 'down' 40 $next
+            Measure-VetviFeedback 'up' 38 $first
+            Measure-VetviFeedback 'working' 87 -1
         }
-        Measure-GitikFeedback 'file' 13 -2
-        Measure-GitikFeedback 'close' 27 -1
-        if (-not $Files) { Measure-GitikFeedback 'head' 72 $first }
+        Measure-VetviFeedback 'file' 13 -2
+        Measure-VetviFeedback 'close' 27 -1
+        if (-not $Files) { Measure-VetviFeedback 'head' 72 $first }
         Start-Sleep -Milliseconds 250
     }
     $report.finish_ms = $timer.ElapsedMilliseconds
@@ -283,7 +283,7 @@ try {
             }
         }
     }
-    [void][GitikSmoke]::SetThreadDpiAwarenessContext($previous)
+    [void][VetviSmoke]::SetThreadDpiAwarenessContext($previous)
     $report.exited = $app.HasExited
     $app.Dispose()
     $job.Dispose()

@@ -16,7 +16,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if ($PWD.Path -ne $root) { throw 'Start in the Gitik workspace root' }
+if ($PWD.Path -ne $root) { throw 'Start in the Vetvi workspace root' }
 if (Test-Path -LiteralPath $Run) { throw 'Choose a fresh -Run directory to retain prior evidence' }
 $originalPath = $env:PATH
 try {
@@ -32,7 +32,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
     }
     $manifest = Get-Content -LiteralPath "$Candidate\manifest.json" -Raw | ConvertFrom-Json
-    $exe = Join-Path $root 'target\release\gitik.exe'
+    $exe = Join-Path $root 'target\release\vetvi.exe'
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $manifest.source_binary_sha256) {
         throw 'Rebuild the package from this exact executable'
     }

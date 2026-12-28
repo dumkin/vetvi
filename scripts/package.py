@@ -31,8 +31,8 @@ HOSTS = {
 # Explicit list. In particular, never package captures, test reports or a
 # developer's untracked files by recursing through the source documentation.
 DOCS = ("README.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE",
-        "docs/shortcuts.md", "docs/undo.md", "docs/interface.md",
-        "docs/screenshots/graph.png", "docs/screenshots/review.png")
+        "assets/brand/vetvi-64.png", "docs/shortcuts.md", "docs/undo.md", "docs/interface.md",
+        "docs/screenshots/graph.png", "docs/screenshots/review.png", "docs/screenshots/images.png")
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -86,7 +86,7 @@ def inventory(metadata, triple):
     checksums = registry_checksums()
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
-    app = next(p for p in metadata["workspace_members"] if packages[p]["name"] == "gitik-app")
+    app = next(p for p in metadata["workspace_members"] if packages[p]["name"] == "vetvi-app")
     check(packages[app]["version"] == VERSION, "app and workspace versions differ")
     pending, edges = [app], {}
     while pending:
@@ -113,18 +113,18 @@ def inventory(metadata, triple):
     for key in sorted(edges, key=identifier):
         pkg = packages[key]
         link = identifier(key)
-        props = [{"name": "gitik:features", "value": ",".join(sorted(nodes[key]["features"]))}]
+        props = [{"name": "vetvi:features", "value": ",".join(sorted(nodes[key]["features"]))}]
         if pkg.get("license"):
-            props.append({"name": "gitik:declared-license", "value": pkg["license"]})
+            props.append({"name": "vetvi:declared-license", "value": pkg["license"]})
         component = {"type": "application" if key == app else "library", "bom-ref": link,
                      "name": pkg["name"], "version": pkg["version"], "properties": props}
         if pkg["source"]:
             check(pkg["source"] == CRATES_IO, f'Review package origin for {pkg["name"]}')
-            props.append({"name": "gitik:registry", "value": "crates.io"})
+            props.append({"name": "vetvi:registry", "value": "crates.io"})
             component["purl"] = f'pkg:cargo/{quote(pkg["name"])}@{quote(pkg["version"])}'
             component["hashes"] = [{"alg": "SHA-256", "content": checksums[pkg["name"], pkg["version"]]}]
         else:
-            props.append({"name": "gitik:source", "value": "workspace"})
+            props.append({"name": "vetvi:source", "value": "workspace"})
             if pkg.get("license"):
                 component["licenses"] = [{"expression": pkg["license"]}]
         dependencies.append({"ref": link, "dependsOn": sorted(identifier(i) for i in edges[key])})
@@ -145,7 +145,7 @@ def inventory(metadata, triple):
     refs = {c["bom-ref"] for c in components + [root]}
     check(len(refs) == len(edges), "ambiguous component identifier")
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
-            "metadata": {"component": root, "properties": [{"name": "gitik:target", "value": triple}]},
+            "metadata": {"component": root, "properties": [{"name": "vetvi:target", "value": triple}]},
             "components": components, "dependencies": dependencies}, "\n".join(notices)
 
 
@@ -185,7 +185,7 @@ def install_stage(stage, binary, resources):
     for file in stage.rglob("*"):
         if file.is_file():
             path = file.relative_to(stage)
-            target = binary if path == Path("gitik") else resources / path
+            target = binary if path == Path("vetvi") else resources / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file, target)
 
@@ -194,7 +194,7 @@ def win(stage, destination, stem, portable_only):
     with zipfile.ZipFile(destination / (stem + ".zip"), "w", zipfile.ZIP_DEFLATED) as archive:
         for file in sorted(stage.rglob("*")):
             if file.is_file():
-                archive.write(file, "Gitik/" + file.relative_to(stage).as_posix())
+                archive.write(file, "Vetvi/" + file.relative_to(stage).as_posix())
     if portable_only:
         return
     compiler = shutil.which("ISCC")
@@ -210,43 +210,43 @@ def win(stage, destination, stem, portable_only):
 
 def mac(stage, destination, stem):
     volume = stage.parent / "volume"
-    contents = volume / "Gitik.app/Contents"
-    binary = contents / "MacOS/gitik"
+    contents = volume / "Vetvi.app/Contents"
+    binary = contents / "MacOS/vetvi"
     binary.parent.mkdir(parents=True)
     resources = contents / "Resources"
     resources.mkdir()
     install_stage(stage, binary, resources)
-    shutil.copy2(CONFIG / "gitik.icns", resources)
+    shutil.copy2(CONFIG / "vetvi.icns", resources)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": "org.gitik.desktop", "CFBundleExecutable": "gitik",
-        "CFBundleDisplayName": "Gitik", "CFBundleName": "Gitik", "CFBundlePackageType": "APPL",
+        "CFBundleIdentifier": "io.github.dumkin.vetvi", "CFBundleExecutable": "vetvi",
+        "CFBundleDisplayName": "Vetvi", "CFBundleName": "Vetvi", "CFBundlePackageType": "APPL",
         "CFBundleVersion": NUMERIC_VERSION, "CFBundleShortVersionString": NUMERIC_VERSION,
-        "CFBundleIconFile": "gitik.icns",
+        "CFBundleIconFile": "vetvi.icns",
         "NSHumanReadableCopyright": f"Copyright 2026 {WORKSPACE['authors'][0]} ({WORKSPACE['license']})",
         "NSHighResolutionCapable": True,
     }))
     for args in (["codesign", "--force", "--sign", "-", contents.parent],
                  ["codesign", "--verify", "--strict", contents.parent],
-                 ["hdiutil", "create", "-volname", "Gitik", "-srcfolder", volume,
+                 ["hdiutil", "create", "-volname", "Vetvi", "-srcfolder", volume,
                   "-format", "UDZO", destination / (stem + ".dmg")]):
         subprocess.run(args, check=True)
 
 
 def linux(stage, destination, stem):
     with tarfile.open(destination / (stem + ".tar.gz"), "w:gz") as archive:
-        archive.add(stage, arcname="gitik")
+        archive.add(stage, arcname="vetvi")
     package = stage.parent / "deb"
     for path in ("DEBIAN", "usr/bin", "usr/share/applications",
-                 "usr/share/icons/hicolor/scalable/apps", "usr/share/doc/gitik"):
+                 "usr/share/icons/hicolor/scalable/apps", "usr/share/doc/vetvi"):
         (package / path).mkdir(parents=True)
-    install_stage(stage, package / "usr/bin/gitik", package / "usr/share/doc/gitik")
-    shutil.copy2(CONFIG / "gitik.desktop", package / "usr/share/applications")
-    shutil.copy2(CONFIG / "gitik.svg", package / "usr/share/icons/hicolor/scalable/apps")
+    install_stage(stage, package / "usr/bin/vetvi", package / "usr/share/doc/vetvi")
+    shutil.copy2(CONFIG / "vetvi.desktop", package / "usr/share/applications")
+    shutil.copy2(CONFIG / "vetvi.svg", package / "usr/share/icons/hicolor/scalable/apps")
     architecture = "amd64" if stem.endswith("x64") else "arm64"
     check(output("dpkg", "--print-architecture") == architecture, "dpkg target mismatch")
     (package / "DEBIAN/control").write_text(
-        f"Package: gitik\nVersion: {VERSION}\nArchitecture: {architecture}\n"
-        "Maintainer: Gitik contributors\nSection: devel\nPriority: optional\n"
+        f"Package: vetvi\nVersion: {VERSION}\nArchitecture: {architecture}\n"
+        "Maintainer: Vetvi contributors\nSection: devel\nPriority: optional\n"
         f"Homepage: {WORKSPACE['repository']}\n"
         "Depends: git, libfontconfig1, libwayland-client0, libxcb1, libxkbcommon0, "
         "libxkbcommon-x11-0, libvulkan1, libgcc-s1, libc6\n"
@@ -275,9 +275,9 @@ def package(args):
     check(not args.portable_only or host == "windows-x64", "--portable-only is for Windows")
     metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1",
                                  "--filter-platform", triple))
-    stem = f"gitik-{VERSION}-{host}"
+    stem = f"vetvi-{VERSION}-{host}"
     dest = (args.output or ROOT / "dist" / stem).resolve()
-    exe = "gitik.exe" if host == "windows-x64" else "gitik"
+    exe = "vetvi.exe" if host == "windows-x64" else "vetvi"
     binary = (args.binary or Path(metadata["target_directory"]) / "release" / exe).resolve()
     if not args.inventory_only:
         check(binary.is_file(), f"Missing {binary}. Build the release executable first.")
@@ -289,7 +289,7 @@ def package(args):
     as_json(dest / (stem + ".cdx.json"), sbom)
     (dest / "THIRD-PARTY-NOTICES.md").write_text(notices, encoding="utf-8")
     if not args.inventory_only:
-        with tempfile.TemporaryDirectory(prefix="gitik-package-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="vetvi-package-") as tmp:
             stage = Path(tmp) / "stage"
             stage.mkdir()
             shutil.copy2(binary, stage / exe)

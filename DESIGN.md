@@ -1,70 +1,72 @@
-# Gitik 1.0 · спецификация нативного Git-клиента
+# Vetvi 1.0 design
 
-**Стадия — проектирование.** Здесь зафиксирован целевой продукт, по которому можно начинать реализацию. [Задание агенту](IMPLEMENT.md) связывает порядок работы, [реестр приёмки](docs/acceptance.csv) и доказательства готовности. Установка, замеры клиента и выпуск ещё предстоят.
+English · [Russian](DESIGN.ru.md)
 
-**Основной сценарий** — за несколько секунд сориентироваться в чужой истории, выбрать две точки, проверить свои изменения и безопасно продолжить работу с текущей веткой. В центре окна расположен граф истории веток. Первый критерий качества — прослеживаемость конкретного коммита от метки ветки через дорожку к сообщению, родителям и файлам. Продуктом можно пользоваться без мыши, входа в аккаунт и подключения к сервису.
+This is the **target for 1.0**. For the current 0.1.0 build, see the [user guide](README.md) and [validation report](docs/validation.md). The [implementation plan](IMPLEMENT.md) connects the requirements to the [acceptance registry](docs/acceptance.csv).
 
-[![Ветки, дорожки, коммиты и файлы](docs/frames/branches.png)](docs/frames/branches.png)
+A developer opening an unfamiliar repository should be able to trace a branch tip to a commit, understand its parents, compare two revisions and get back to work in seconds. Keep the graph at the center of the window. Every step in this workflow should work with the keyboard, offline and without an account.
 
-[Linux в 4K](docs/frames/linux.png) · [Рабочая папка](docs/frames/working-tree.png) · [Ревью](docs/frames/review.png) · [Сравнение](docs/frames/compare.png) · [Ноутбук](docs/frames/light.png) · [Все 14 состояний](docs/experience.ru.md)
+[![Branches, lanes, commits and files in a test repository](docs/frames/branches.png)](docs/frames/branches.png)
 
-## Договорённости о первом выпуске
+[Wide history](docs/frames/wide.png) · [Working tree](docs/frames/working-tree.png) · [Review](docs/frames/review.png) · [Compare](docs/frames/compare.png) · [Light theme](docs/frames/light.png) · [All views](docs/experience.md)
 
-| Определено владельцем | Следствие для продукта |
+## Product decisions
+
+| Decision | Design consequence |
 | --- | --- |
-| Rust, нативное окно, без браузера | Весь интерфейс, включая diff, редактор конфликтов, настройки и помощь по клавишам, работает без WebView и локального веб-сервера. |
-| Windows, macOS и Linux с первого выпуска | Общие сценарии и одинаковая полнота операций на всех трёх ОС. Нативные меню, горячие клавиши, ввод и установка учитывают платформу. |
-| Граф веток и коммитов | Метки, топология, сообщение и метаданные читаются в одной строке. Навигатор веток, история и инспектор доступны одновременно. |
-| Повседневный Git и локальное ревью | Объём включает разрешение конфликтов, worktrees, stash и интерактивный rebase. Сравнения доступны без checkout. Интеграции с pull request остаются на следующий выпуск. |
-| Интерфейс 1.0 только на английском | В том числе ошибки приложения, меню, подсказки и доступные имена. Содержимое репозиториев, ввод и раскладки многоязычны. |
-| Открытый проект | Подготовить воспроизводимую сборку из исходников, документацию и проверки. Исходники и дистрибутивы включают [AGPL-3.0-only](LICENSE). |
+| Native Rust desktop app | Render patches, conflict editing, settings and keyboard help in the native window. No WebView, browser or local web server is required. |
+| Windows, macOS and Linux | Support the same workflows on all three. Adapt menus, input, shortcuts and installation to each OS. |
+| Branch and commit graph | Align labels, topology, message and metadata in a single row. Keep the navigator, history and inspector available together. |
+| Everyday Git and local review | Include conflict resolution, worktrees, stash and interactive rebase. Compare without checking out a branch. Defer pull request integrations. |
+| US English interface | Localize app messages, accessible names, menus and hints consistently. Preserve multilingual repository data, input and layouts. |
+| Open source | Document the build, verification and packaging process. Include [AGPL-3.0-only](LICENSE) with source and binaries. |
 
-**Рабочие решения для реализации.** Предлагаю Rust 2024, [GPUI](https://github.com/zed-industries/gpui), установленный Git и локальный SQLite. Из [архитектуры k10s](https://github.com/dumkin/k10s/blob/main/docs/architecture.md) переносим разделение ядра и UI, компактную модель строк, ленивые детали, ограниченные кэши и сохранение позиции. Команды и события передаются в памяти одного процесса. Выбор GPUI обусловлен необходимостью рисовать граф, текст и большие списки в одном нативном окне. Пригодность конкретной ревизии проверяется на всех платформах в самом начале, включая доступность, IME и дробный масштаб.
+Use Rust 2024, [GPUI](https://github.com/zed-industries/gpui), the installed Git and local SQLite. Follow the [k10s architecture](https://github.com/dumkin/k10s/blob/main/docs/architecture.md) for separation of concerns, compact rows, lazy details, bounded caches and stable scroll positions. Exchange events and commands in memory. Verify the pinned graphics framework early with native input methods, accessibility and fractional scaling.
 
-Начальная матрица поставки — Windows x64, macOS arm64, Linux x64 и arm64 с Wayland и X11. Архитектуры процессоров, бюджеты быстродействия, горячие клавиши и границы сложных операций ниже — проектные решения, которые агент проверяет на практике. Внешний вид задают оригинальные рабочие кадры.
+The initial targets are Windows x64, macOS arm64 and Linux x64 and arm64 on both X11 and Wayland. Validate the shortcut map, performance budgets and operation limits on each target.
 
-## Контрольный рабочий день
+## A day in the client
 
-1. **Вернуться в проект.** При 30 вкладках запустить клиент, сразу получить активную вкладку и выбрать репозиторий через `Ctrl/⌘+P` по части пути. Пока идёт клонирование или подсчёт статуса, работать с уже доступной историей. При повторном запуске не обходить рабочие папки всех вкладок.
-2. **Понять расхождение.** Через `Ctrl/⌘+B` найти ветку. Увидеть её вершину, локальную и удалённую стороны, оставшуюся на месте галочку HEAD. По линии отличить автора обычного коммита от узла слияния, уйти ко второму родителю и вернуться. В длинной истории `G` возвращает в поле зрения выбранную дорожку, `H` ведёт к HEAD.
-3. **Проверить ветку.** Выбрать main и нажать `=` для просмотра изменений текущей ветки от общей базы. Для прямого сравнения деревьев закрепить первую точку клавишей `V`, выбрать вторую и нажать `=`. В обоих случаях видны режим, направление, фактические OID и база. Перейти в файл, проверить изменения блоками, отметить файл пробелом, сменить вкладку и продолжить с той же строки.
-4. **Подготовить часть работы.** Вернуться через `Esc`, открыть `W`, подготовить один блок через `S`, проверить обе версии частично подготовленного файла, снять подготовку через `U` и вернуть нужное. Через `C` перейти к заголовку, `Ctrl/⌘+Enter` создаёт один коммит при выполнении условий. Остальные изменения и черновики других worktrees остаются на месте.
-5. **Понять, что уйдёт на сервер.** В контрольном примере [пять коммитов ветки](docs/frames/compare.png), из них [два к отправке](docs/frames/push.png), а четыре локальных файла в отправку не входят. Это самостоятельное состояние примера. Если коллега изменил цель, проверить её заново, показать новый результат и запросить решение. Просмотр не отправляет данные.
-6. **Разобрать сложную историю.** Открыть другую ветку в отдельном worktree. Подготовить [план переписывания](docs/frames/rebase.png), явно проверить опубликованные шаги, дойти до [конфликта](docs/frames/conflict.png), закрыть окно. После открытия определить операцию из Git, сопоставить стороны, сохранить результат и продолжить либо явно отменить операцию. Возврат к первой вкладке сохраняет положение и прогресс ревью.
+1. **Resume a project.** With 30 tabs, restore the active tab first. Use `Ctrl/⌘+P` to find a path. Read available history while cloning or calculating status. Leave inactive worktrees idle.
+2. **Understand divergence.** Find a branch with `Ctrl/⌘+B`. Follow its tip, local and remote labels and the stationary HEAD check mark. Distinguish author nodes from merges, visit a second parent and go back. Use `G` to reveal the selected lane and `H` to return to HEAD.
+3. **Review a branch.** Select main and press `=` to inspect the current branch since the common base. Pin A with `V`, select B and press `=` for an exact tree comparison. Show the mode, direction, actual object IDs and base. Read hunks, mark a file with Space, switch tabs and resume at the same line.
+4. **Stage part of the work.** Return with Escape. Use `W`, stage one hunk with `S`, inspect both versions of the file and unstage with `U`. Stage the intended changes, focus the summary with `C` and commit once with `Ctrl/⌘+Enter` when eligible. Preserve other changes and drafts.
+5. **Inspect an outgoing update.** In the demo, the branch has five commits since main, two commits to send to its upstream and four local files outside the push. Previewing the operation sends nothing. If the destination moves, refresh the preview and request a new decision.
+6. **Handle interruption.** Open a second worktree, prepare a [rewrite plan](docs/frames/rebase.png), verify published steps, reach a [conflict](docs/frames/conflict.png) and close the window. Rediscover the operation from Git, inspect both sides, save and continue or explicitly abort. Return to the first tab with the same position and review progress.
 
-## Что особенно важно сохранить в графе
+## Graph invariants
 
-- **Привязка к строке.** До дорожек идёт собственная колонка Branch / Tag. Локальная ветка и её upstream в одной точке читаются вместе. При расхождении обе вершины видны раздельно. От узла вправо проходит полупрозрачная полоса цвета линии до фиксированной границы сообщения. Автор находится на дорожке. На merge виден отдельный компактный узел. Никаких запросов к сторонним сервисам ради аватаров.
-- **Раздельные состояния.** Текущая ветка, выбранный объект, фокус клавиатуры и закреплённая база могут указывать на разные места. Клик по ссылке выбирает её. Уход в старый коммит сохраняет переход к рабочим изменениям справа. Выбор никогда сам по себе не меняет Git.
-- **Широкая история.** По горизонтали движутся только дорожки. Переход через край остаётся различимым. При чтении следующей страницы уже видимые линии не прыгают. В [реальной выборке Linux](docs/graph.ru.md) при одной локальной ветке число различных ожидаемых родителей доходило до 521 на первых 30 000 строках. Число веток в списке не годится для расчёта ширины.
-- **Порядок.** Для показанного участка выбран [Date order](https://git-scm.com/docs/git-log#_commit_ordering). Он воспроизводит последовательность строк на предоставленном примере. В [Topology](docs/frames/topology.png) тот же коммит находится в другой части истории. Оба режима сохраняют выбор по OID. Имена веток ставим на их фактических вершинах.
-- **Пути на диске.** На проверенном клоне Linux для всех 13 отображавшихся изменённых путей обнаружены пары имён с разным регистром и одинаковым физическим файлом. [Предупреждение](docs/frames/case.png) даёт сравнить версии в индексе и защищает от неоднозначной записи. Приёмка GIT-25 охватывает обе модели файловой системы.
+- Give Branch / Tag a column before the lanes. Pair local and upstream labels at the same tip. Show diverged tips independently. A translucent band connects each node to a fixed message boundary. Keep the author on the lane and use a small distinct merge node. Default to local initials.
+- Treat checkout, selection, keyboard focus and pinned base independently. Selecting a label inspects the ref. Keep a way back to working changes when reading an old commit. Selection alone never writes to Git.
+- Scroll only the lanes horizontally. Track offscreen edges and keep existing lanes stable across pages. A [Linux history sample](docs/graph.md) with a single local branch reached 521 pending parents within 30,000 rows. Size the graph from the history frontier.
+- [Date order](https://git-scm.com/docs/git-log#_commit_ordering) and [Topology](docs/frames/topology.png) can place the same object far apart. Preserve selection by object ID and always attach ref names to their tips.
+- In the original Linux checkout, all 13 changed paths had case variants sharing the same physical file. A [collision warning](docs/frames/case.png) should let the user inspect indexed versions while blocking ambiguous writes. GIT-25 covers both filesystem models.
 
-## Границы операций
+## Scope
 
-В 1.0 входят создание, открытие, клонирование и восстановление сессии, просмотр истории и поиск, история файла и blame, ветки и теги, remotes, fetch, pull, push, индекс по файлам, блокам и строкам, commit, amend, подпись, stash, worktrees, merge, rebase и интерактивный план, cherry-pick, revert, reset, конфликты и восстановление через reflog. Опасное действие показывает объект, направление, затрагиваемые данные и возможный путь восстановления. Внешние изменения инвалидируют старый план. Прогресс чтения независим от записей. Закрытие вкладки не означает отмену операции Git.
+Support init, open, clone, session restore, history, search, file history, blame, branches, tags, remotes, fetch, pull, push, file/hunk/line staging, commit, amend, signing, stash, worktrees, merge, rebase, interactive plans, cherry-pick, revert, reset, conflicts and reflog recovery. Show targets, direction, affected data and recovery options before risky writes. Invalidate stale plans. Keep reading progress independent of writes. Closing a tab must never silently cancel a Git operation.
 
-Границы 1.0 перечислены в [операциях](docs/operations.ru.md). В частности, интерактивный редактор работает с линейной серией и выявляет merge до переписывания, bare открывается для чтения. Для submodules, LFS, sparse, shallow и partial определены специальные проверки и доступные действия. Не обещаем автоматизацию любого сценария командной строки. Хостинг, комментарии к PR, задачи, облачная синхронизация и AI не входят в первый выпуск.
+Limit interactive editing to linear series and detect merges before rewriting. Open bare repositories read-only. Special checks cover submodules, LFS, sparse, shallow and partial repositories. Hosting, issue tracking, PR comments, cloud sync and AI are outside this target.
 
-## Где искать точное правило
+## Specifications
 
-| Документ | Что он определяет |
+| Area | Authority |
 | --- | --- |
-| [UX · Окно и экраны](docs/experience.ru.md) | Все кадры, размеры, темы, плотность, навигатор, пустые состояния, загрузка и ошибки, настройки |
-| [GR · История](docs/graph.ru.md) | Порядок, распределение дорожек, соединения, границы экрана, смена страницы и исследование истории Linux |
-| [KBD · Команды и фокус](docs/keyboard.ru.md) | Клавиши, области действия, возврат, системные сочетания и доступность |
-| [REV · Локальное ревью](docs/review.ru.md) | Смысл сравнений, родители, файлы и строки, восстановление прогресса, особые данные |
-| [GIT · Операции](docs/operations.ru.md) | Изменения Git и диска, план, отказ, повторная проверка, конфликт, продолжение и отмена |
-| [ARC · Архитектура](docs/architecture.ru.md) | Границы Rust-кода, потоки, отложенная загрузка, идентичность, хранение, процессы и доверие |
-| [QA · Критерии выпуска](docs/quality.ru.md) | Стенды, проверка результатов, сквозные сценарии, замеры, платформы, свидетельства |
-| [DIST · Поставка](docs/distribution.ru.md) | Установка, сборки, документация открытого проекта, проверка происхождения и обновление |
+| [UX · Window](docs/experience.md) | Views, sizes, themes, density, navigator, empty states, progress, errors and settings |
+| [GR · History](docs/graph.md) | Ordering, lanes, edges, viewport, paging and the Linux sample |
+| [KBD · Commands](docs/keyboard.md) | Bindings, scope, focus return and accessibility |
+| [REV · Review](docs/review.md) | Comparisons, parents, files, lines, progress and special content |
+| [GIT · Operations](docs/operations.md) | Writes, plans, refusal, revalidation, conflict, continuation and abort |
+| [ARC · Architecture](docs/architecture.md) | Rust boundaries, scheduling, identity, storage, subprocesses and trust |
+| [QA · Acceptance](docs/quality.md) | Fixtures, correctness, workflows, budgets, platforms and evidence |
+| [DIST · Distribution](docs/distribution.md) | Builds, installation, project documentation, provenance and updates |
 
-Для реализации действует детальное правило профильного документа. По последствиям записи определяющими являются GIT и границы доверия ARC, по вычислению сравнения — REV, по клавишам — KBD. Кадр задаёт визуальные отношения. Если правило оставляет неоднозначной цель записи, команда остаётся доступной для просмотра плана до уточнения цели. Зафиксировать принятое решение и тест, согласовать связанные документы.
+Use the detailed specification for each area. GIT and ARC govern write effects and trust, REV governs comparison semantics and KBD governs input. Screenshots show visual relationships. When a target is ambiguous, allow inspection and hold execution until it is resolved. Record the decision, test and related changes together.
 
-## Как понять, что клиент быстрый и готов
+## Measuring readiness
 
-На обычном стенде QA-02 со 100 000 коммитов и 500 ветками начальные цели p95 составляют 500 мс до доступной ветки при повторном запуске, 1 с до первых 100 готовых строк при холодном, 32 мс от клавиши до выделения, 150 мс до читаемого diff, 16,7 мс между кадрами при 60 Гц. В покое с одним репозиторием целимся в 150 МиБ резидентной памяти и менее 1% одного логического ядра. Стрессовые истории и набор из 30 вкладок проверяются отдельно. Полная методика и условия в QA-07.
+For the standard QA-02 repository with 100,000 commits and 500 branches, target p95 of 500 ms to an interactive branch on warm startup, 1 s to 100 usable rows cold, 32 ms from key to highlight, 150 ms to a readable diff and 16.7 ms between frames at 60 Hz. Target 150 MiB resident memory and under 1% of one logical core at idle with one repository. Measure stress histories and 30 tabs separately. See QA-07.
 
-**Предварительная проверка стоимости Git на Windows.** На локальном снимке k10s с 104 достижимыми коммитами выполнены 20 пар измерений после прогрева. Git 2.56.1.windows.2 запускался через .NET Process из PowerShell, вывод вычитывался без разбора. Медиана чтения ссылок, истории до 100 строк и статуса составила 190 мс последовательно и 82 мс параллельно. Для одного `git --version` медиана 56 мс. В обеих сериях были задержки свыше 500 мс, причина не установлена. Отсюда требование не ставить статус на критический путь и не запускать отдельный Git на каждую строку. Результаты клиента измеряются отдельно.
+An early Windows probe used 20 warm paired runs on a local k10s snapshot with 104 reachable commits. PowerShell launched Git 2.56.1.windows.2 through .NET Process and drained output without parsing it. Median time for refs, up to 100 history rows and status was 190 ms sequentially and 82 ms in parallel. A single `git --version` took 56 ms at the median. Both series included unexplained delays over 500 ms. Keep status off the critical path, avoid per-row subprocesses and measure the app independently.
 
-**Условие выпуска.** Реальные пользовательские сценарии должны пройти на устанавливаемых сборках каждой платформы. В отчёте нужны контрольные суммы, результаты, кадры и исходные измерения. Недоступная проверка остаётся открытой. Владелец управляет ключами и принимает решение о публикации.
+Validate real workflows on the installed builds. Retain checksums, results, captures and raw timings. Leave unavailable checks open. The owner controls signing keys and publication.

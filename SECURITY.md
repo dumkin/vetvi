@@ -1,8 +1,8 @@
-# Gitik security policy
+# Vetvi security policy
 
 ## Supported versions
 
-Gitik 0.1.0 is the first release target. Reports are welcome for the current source tree and the latest published version. Identify local builds by commit as well as version. Gitik 0.1.0 has no automatic updater.
+Vetvi 0.1.0 is the first release target. Reports are welcome for the current source tree and the latest published version. Identify local builds by commit as well as version. Vetvi 0.1.0 has no automatic updater.
 
 ## Reporting a vulnerability
 
@@ -10,7 +10,7 @@ In the project's GitHub repository, open **Security → Report a vulnerability**
 
 Once a private route is confirmed, include the following information.
 
-- Gitik version and source revision, operating system, architecture and Git version.
+- Vetvi version and source revision, operating system, architecture and Git version.
 - Affected action, whether the repository was trusted, and any required user interaction.
 - Minimal reproduction steps using a disposable repository with synthetic data.
 - Expected behavior, actual impact, and any safe workaround you observed.

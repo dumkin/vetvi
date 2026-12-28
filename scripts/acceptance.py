@@ -37,11 +37,15 @@ def registry():
     for row in read_csv(ROOT / "docs/acceptance.csv", BASE):
         key, source = row["id"], row["source"]
         require(re.fullmatch(r"[A-Z]+-\d{2}", key) and key not in ids, f"duplicate/invalid ID {key}")
-        require(re.fullmatch(r"docs/[a-z]+\.ru\.md", source), f"invalid source for {key}")
+        require(re.fullmatch(r"docs/[a-z]+\.md", source), f"invalid source for {key}")
         if source not in files:
             files[source] = (ROOT / source).read_text(encoding="utf-8").splitlines()
         index = int(row["line"]) - 1
-        require(0 <= index < len(files[source]) and key in files[source][index], f"stale source for {key}")
+        # A cross-reference can contain the ID without defining the requirement.
+        scope = row["scope"]
+        definitions = (f"## {key}. {scope}", f"| {key} | {scope} |")
+        require(0 <= index < len(files[source]) and files[source][index] in definitions,
+                f"stale source or scope for {key}")
         require(row["status"] == "not_run" and not row["evidence"], f"source must stay blank for {key}")
         ids[key] = row
     require(len(ids) == 107, f"expected 107 requirements, found {len(ids)}")
@@ -216,7 +220,7 @@ def windows_report(folder, candidate, ui, install, conflict=None, review=None, s
     manifest = load(candidate / "manifest.json")
     require(manifest["platform"] == "windows-x64" and manifest["mode"] == "native",
             "expected the complete Windows candidate")
-    stem = f'gitik-{manifest["version"]}-windows-x64'
+    stem = f'vetvi-{manifest["version"]}-windows-x64'
     install_data = load(install)
     capture = load(ui / "capture.json")
     binary = manifest["source_binary_sha256"]

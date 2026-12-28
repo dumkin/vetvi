@@ -28,27 +28,27 @@ def run(candidate):
     version = package.VERSION
     package.check(manifest["platform"] == "windows-x64" and manifest["mode"] == "native" and
                   manifest["version"] == version, "expected a matching local Windows candidate")
-    stem = f"gitik-{version}-windows-x64"
+    stem = f"vetvi-{version}-windows-x64"
     base = package.ROOT / "target/qa"
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="installer-", dir=base)).resolve()
     destination = root / "Test install"
-    installed = destination / "gitik.exe"
+    installed = destination / "vetvi.exe"
     installer = candidate / (stem + "-setup.exe")
     marker = root / "separate-profile.txt"
     marker.write_text("Preserve this file", encoding="utf-8")
     with zipfile.ZipFile(candidate / (stem + ".zip")) as archive:
         package.check(archive.testzip() is None, "invalid ZIP")
-        with archive.open("Gitik/gitik.exe") as executable:
+        with archive.open("Vetvi/vetvi.exe") as executable:
             digest = hashlib.file_digest(executable, "sha256").hexdigest()
             package.check(digest == manifest["source_binary_sha256"], "portable binary mismatch")
         docs = {"LICENSE": package.ROOT / "LICENSE", "THIRD-PARTY-NOTICES.md": candidate / "THIRD-PARTY-NOTICES.md"}
         for name, source in docs.items():
-            package.check(archive.read("Gitik/" + name) == source.read_bytes(), f"portable {name} mismatch")
+            package.check(archive.read("Vetvi/" + name) == source.read_bytes(), f"portable {name} mismatch")
     flags = ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"]
     report = {"installer": package.sha256(installer), "binary": digest}
     for attempt in (1, 2):
-        execute(installer, flags + ["/GITIKQA=1", "/NOICONS", "/NOCLOSEAPPLICATIONS",
+        execute(installer, flags + ["/VETVIQA=1", "/NOICONS", "/NOCLOSEAPPLICATIONS",
                 f"/DIR={destination}", f"/LOG={root / f'install-{attempt}.log'}"], root)
         package.check(installed.resolve() == installed and package.sha256(installed) == digest,
                       "installed binary mismatch")

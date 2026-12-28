@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Gitik
-Comment=Browse Git history and review changes locally
-Exec=gitik %f
-Terminal=false
-Icon=gitik
-Categories=Development;RevisionControl;

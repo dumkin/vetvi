@@ -17,11 +17,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'smoke-ui.ps1') -CheckOnly | Out-Null
 
-if (-not ('GitikConflictKeys' -as [type])) {
+if (-not ('VetviConflictKeys' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class GitikConflictKeys {
+public static class VetviConflictKeys {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint sender, uint receiver, bool attach);
@@ -168,8 +168,8 @@ if ($before.status -ne 'UU settings.ini' -or ($before.entries -split "`n").Count
     [regex]::Matches($original,'(?m)^\|{7} ').Count -ne 2) { throw 'Expected two real diff3 conflicts' }
 if ($FixtureOnly) { Write-Output 'Verified the isolated merge fixture.'; return }
 
-$binary = Join-Path $out 'gitik.exe'
-Copy-Item -LiteralPath (Join-Path $root 'target\release\gitik.exe') -Destination $binary
+$binary = Join-Path $out 'vetvi.exe'
+Copy-Item -LiteralPath (Join-Path $root 'target\release\vetvi.exe') -Destination $binary
 $start = New-ConflictProcess $binary $out
 foreach ($arg in @('--profile', $profileDir, $repo)) { $start.ArgumentList.Add($arg) }
 $frames = [Collections.Generic.List[object]]::new()
@@ -180,25 +180,25 @@ $passed = $false
 function Send-ConflictKey([int]$Key, [ValidateSet('Ctrl','Alt','Shift','None')][string]$Modifier = 'None',
     [int]$Wait = $Delay) {
     if ($app.HasExited) { throw 'The QA process exited' }
-    [void][GitikSmoke]::Check($window, $app.Id)
+    [void][VetviSmoke]::Check($window, $app.Id)
     if ($Modifier -eq 'Alt') {
-        [GitikConflictKeys]::Alt($window, $app.Id, $Key)
+        [VetviConflictKeys]::Alt($window, $app.Id, $Key)
     } else {
         $vk = @{Ctrl = 17; Shift = 16; None = 0}[$Modifier]
-        [GitikSmoke]::Press($window, $app.Id, $Key, $vk)
+        [VetviSmoke]::Press($window, $app.Id, $Key, $vk)
     }
     $keys.Add("$Modifier+$Key")
     Start-Sleep -Milliseconds $Wait
 }
 
 function Save-ConflictFrame([string]$Name, [switch]$WaitForDialog) {
-    if ($app.HasExited) { throw "Gitik exited before $Name" }
-    [void][GitikSmoke]::Check($window, $app.Id)
-    $previous = [GitikSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    if ($app.HasExited) { throw "Vetvi exited before $Name" }
+    [void][VetviSmoke]::Check($window, $app.Id)
+    $previous = [VetviSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
     if ($previous -eq [IntPtr]::Zero) { throw 'Cannot use native window dimensions' }
     try {
-        $rect = [GitikSmoke+Rect]::new()
-        if (-not [GitikSmoke]::GetClientRect($window, [ref]$rect)) { throw 'Cannot measure the QA window' }
+        $rect = [VetviSmoke+Rect]::new()
+        if (-not [VetviSmoke]::GetClientRect($window, [ref]$rect)) { throw 'Cannot measure the QA window' }
         $image = [Drawing.Bitmap]::new($rect.right, $rect.bottom, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
         try {
             $deadline = $clock.ElapsedMilliseconds + 30000
@@ -207,23 +207,23 @@ function Save-ConflictFrame([string]$Name, [switch]$WaitForDialog) {
                 try {
                     $dc = $g.GetHdc()
                     try {
-                        [void][GitikSmoke]::Check($window, $app.Id)
-                        if (-not [GitikSmoke]::PrintWindow($window, $dc, 3)) { throw 'Cannot capture the QA window' }
+                        [void][VetviSmoke]::Check($window, $app.Id)
+                        if (-not [VetviSmoke]::PrintWindow($window, $dc, 3)) { throw 'Cannot capture the QA window' }
                     } finally { $g.ReleaseHdc($dc) }
                 } finally { $g.Dispose() }
                 $luma = $image.GetPixel(3, 3).GetBrightness()
                 $pending = $WaitForDialog -and $luma -gt 0.75 * $frames[2].corner_luma
                 if ($pending) { Start-Sleep -Milliseconds 220 }
             } while ($pending -and $clock.ElapsedMilliseconds -lt $deadline)
-            [void][GitikSmoke]::Check($window, $app.Id)
+            [void][VetviSmoke]::Check($window, $app.Id)
             $png = Join-Path $out "$Name.png"
             $image.Save($png, [Drawing.Imaging.ImageFormat]::Png)
             $frames.Add([ordered]@{ name = $Name; corner_luma = $luma; ms = $clock.ElapsedMilliseconds
                 sha256 = (Get-FileHash -LiteralPath $png).Hash })
             Write-Output $png
-            if ($pending -or $luma -eq 0) { throw "Missing expected Gitik view at $Name" }
+            if ($pending -or $luma -eq 0) { throw "Missing expected Vetvi view at $Name" }
         } finally { $image.Dispose() }
-    } finally { [void][GitikSmoke]::SetThreadDpiAwarenessContext($previous) }
+    } finally { [void][VetviSmoke]::SetThreadDpiAwarenessContext($previous) }
 }
 
 $app = [Diagnostics.Process]::Start($start)
@@ -235,8 +235,8 @@ try {
         if ($app.HasExited -or $clock.Elapsed.TotalSeconds -gt 40) { throw 'QA window unavailable' }
         $window = $app.MainWindowHandle
     } until ($window -ne [IntPtr]::Zero)
-    [void][GitikSmoke]::Check($window, $app.Id)
-    if (-not [GitikSmoke]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, 1650, 1010, 22)) {
+    [void][VetviSmoke]::Check($window, $app.Id)
+    if (-not [VetviSmoke]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, 1650, 1010, 22)) {
         throw 'Cannot resize the QA window'
     }
     Start-Sleep -Seconds 3

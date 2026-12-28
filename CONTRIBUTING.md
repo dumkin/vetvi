@@ -1,6 +1,6 @@
-# Contributing to Gitik
+# Contributing to Vetvi
 
-Gitik is distributed under the [GNU Affero General Public License, version 3 only](LICENSE). This guide covers local development and review.
+Vetvi is distributed under the [GNU Affero General Public License, version 3 only](LICENSE). This guide covers local development and review.
 
 ## Set up a development machine
 
@@ -20,7 +20,7 @@ Run from the workspace root. Use `cargo fmt --all` to format edited Rust files b
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo build --release --locked -p gitik-app
+cargo build --release --locked -p vetvi-app
 python scripts/test_tooling.py -v
 python scripts/test_release.py -v
 python scripts/release.py check
@@ -31,7 +31,7 @@ Start a disposable checkout with a separate application profile.
 
 ```sh
 python scripts/fixtures.py demo
-cargo run --release --locked -p gitik-app -- --profile target/dev-profile target/fixtures/demo
+cargo run --release --locked -p vetvi-app -- --profile target/dev-profile target/fixtures/demo
 ```
 
 The generator writes repositories and JSON manifests under `target/fixtures`. For a fresh run, pass `--output target/another-run` and adjust the checkout path. Try `wide` for merge-heavy history, `review` for comparisons and `edge` for unusual Git states. Use disposable local remotes for write tests.
@@ -41,7 +41,7 @@ For optional history benchmarks, generate both large presets in the default dire
 ```sh
 python scripts/fixtures.py regular
 python scripts/fixtures.py million
-cargo test --release --locked -p gitik-git --test read read_latency -- --ignored --nocapture
+cargo test --release --locked -p vetvi-git --test read read_latency -- --ignored --nocapture
 ```
 
 These timings cover Git reads only. Measure input to visible frame separately for UI changes.
