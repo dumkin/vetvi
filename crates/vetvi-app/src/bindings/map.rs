@@ -517,6 +517,13 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Keymap files use "alt" on every platform. The UI uses Option on macOS.
+    #[cfg(target_os = "macos")]
+    const ALT: &str = "⌥";
+    #[cfg(not(target_os = "macos"))]
+    const ALT: &str = "Alt";
+
     #[test]
     fn bare_history_keeps_navigation_and_filters_checkout_actions() {
         for title in [
@@ -592,8 +599,9 @@ mod tests {
         assignments.insert(cmd.id, vec!["alt+9".into()]);
         let map = Map::build(TEMPLATE, &assignments).unwrap();
         let text = map.search_text(cmd);
-        assert!(text.contains(cmd.id) && text.contains("Alt+9") && text.contains("alt+9"));
-        assert!(map.binding_label(cmd.title).contains("Alt+9"));
+        let shortcut = format!("{ALT}+9");
+        assert!(text.contains(cmd.id) && text.contains(&shortcut) && text.contains("alt+9"));
+        assert!(map.binding_label(cmd.title).contains(&shortcut));
         assignments.insert(cmd.id, vec![]);
         let map = Map::build(TEMPLATE, &assignments).unwrap();
         assert!(!map.search_text(cmd).contains('9'));
@@ -634,7 +642,13 @@ mod tests {
         assert_eq!(keys.lookup("alt+5", GRAPH).unwrap().title, "Fetch all");
         assert!(keys.lookup("s", WORKINGFILES).is_none() && keys.lookup("v", GRAPH).is_none());
         assert!(keys.labels("Settings").is_empty());
-        assert_eq!(keys.first("Fetch all", GRAPH).as_deref(), Some("Alt+5"));
+        assert_eq!(keys.first("Fetch all", GRAPH), Some(format!("{ALT}+5")));
+        let primary = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        };
+        assert_eq!(keys.labels("Fetch all"), format!("{ALT}+5  /  {primary}+9"));
         assert!(keys.first("Fetch all", DRAFT).is_none());
         assert!(keys.first("Fetch all", HOME).is_none());
     }
@@ -671,7 +685,7 @@ mod tests {
         assert!(map.lookup("j", GRAPH).is_none());
         assert!(map.lookup("f6", GRAPH).is_none());
         assert_eq!(map.lookup("tab", GRAPH).unwrap().title, "Focus next panel");
-        assert_eq!(map.labels("Move down"), "↓  /  Alt+9");
+        assert_eq!(map.labels("Move down"), format!("↓  /  {ALT}+9"));
         assert_eq!(
             map.lookup("alt+9", WORKINGDIFF).unwrap().navigation,
             Some(Navigation::Rows {
