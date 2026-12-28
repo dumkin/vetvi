@@ -18,6 +18,18 @@ import package
 import release
 
 
+class Build(unittest.TestCase):
+    def test_remap_preserves_flags_and_nested_paths_with_spaces(self):
+        home = Path("Builder profile")
+        cargo = home / ".cargo"
+        for env, expected in [({"RUSTFLAGS": "-C opt-level=2"}, "-C\x1fopt-level=2"),
+                              ({"CARGO_ENCODED_RUSTFLAGS": "--cfg\x1fextra"}, "--cfg\x1fextra")]:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                actual = release.build_environment({cargo: "cargo", home: "builder"})
+                self.assertEqual(actual["CARGO_ENCODED_RUSTFLAGS"], "\x1f".join([
+                    expected, f"--remap-path-prefix={home}=builder", f"--remap-path-prefix={cargo}=cargo"]))
+
+
 class Assembly(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="gitik release ")

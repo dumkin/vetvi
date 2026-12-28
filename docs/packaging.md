@@ -8,12 +8,14 @@ Use the workspace Rust toolchain, the checked-in lockfile, Git and Python 3.11 o
 
 ```sh
 python scripts/package.py --check-lock
-cargo build --locked --release -p gitik-app
+python scripts/release.py build
 python scripts/package.py --output dist/candidate
 python scripts/package.py --verify dist/candidate
 ```
 
-The script selects the host target, resolves Cargo's target directory and checks the executable version. Pass `--binary` for another path to a trusted local build. Packaging executes that binary with `--version`. Build the binary and inventory from the same sources and configuration.
+The release build calls Cargo with the locked dependency graph. It remaps local paths in Rust diagnostics and checks the executable for the original home, registry, workspace and target prefixes. Use this command before packaging a build for distribution.
+
+The packaging script selects the host target, resolves Cargo's target directory and checks the executable version. Pass `--binary` for another path to a trusted local build. Packaging executes that binary with `--version`. Build the binary and inventory from the same sources and configuration.
 
 | Native target | Build tools | Outputs |
 | --- | --- | --- |

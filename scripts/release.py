@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -74,6 +75,38 @@ def revision():
     check(not package.output("git", "--no-optional-locks", "status", "--porcelain"),
           "Assemble a release from a clean checkout. Put artifacts under target/ or dist/.")
     return package.output("git", "rev-parse", "--verify", "HEAD")
+
+
+def build_environment(paths):
+    """Pass each rustc option intact, including Windows paths containing spaces."""
+    env = os.environ.copy()
+    flags = env.get("CARGO_ENCODED_RUSTFLAGS")
+    if flags is None:
+        flags = "\x1f".join(env.get("RUSTFLAGS", "").split())
+    # Rust uses the last matching prefix. Put nested directories last.
+    options = [f"--remap-path-prefix={p}={name}"
+               for p, name in sorted(paths.items(), key=lambda entry: len(entry[0].parts))]
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(filter(None, [flags, *options]))
+    return env
+
+
+def build():
+    check_version(TAG)
+    metadata = json.loads(package.output("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"))
+    target = Path(metadata["target_directory"])
+    home = Path.home()
+    cargo = Path(os.environ.get("CARGO_HOME", home / ".cargo")).resolve()
+    paths = {home: "builder", cargo: "cargo", ROOT: "gitik", target: "target"}
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "gitik-app"],
+                   cwd=ROOT, env=build_environment(paths), check=True)
+    # Stripping debug info leaves diagnostic source paths in the executable.
+    binary = target / "release" / ("gitik.exe" if os.name == "nt" else "gitik")
+    data = binary.read_bytes()
+    for path, name in paths.items():
+        for prefix in (str(path) + os.sep, path.as_posix() + "/"):
+            check(prefix.encode() not in data and prefix.encode("utf-16-le") not in data,
+                  f"Found a local {name} path in the release executable")
+    print(f"Built Gitik {VERSION} with remapped source paths")
 
 
 def validate_build(folder, platform, commit):
@@ -168,6 +201,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check").add_argument("--tag", default=TAG)
+    commands.add_parser("build", help="Build a native release with local source paths remapped")
     collect = commands.add_parser("assemble")
     collect.add_argument("inputs", type=Path, help="Directory of package-<platform> subdirectories")
     for sub in (collect, commands.add_parser("verify")):
@@ -177,6 +211,8 @@ if __name__ == "__main__":
     if args.command == "check":
         check_version(args.tag)
         print(f"Checked {TAG} metadata and release notes")
+    elif args.command == "build":
+        build()
     elif args.command == "assemble":
         assemble(args.inputs, args.folder, partial=args.partial)
     else:
