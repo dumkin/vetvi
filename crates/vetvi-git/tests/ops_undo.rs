@@ -7,8 +7,7 @@ use vetvi_git::ops::{Operation::*, *};
 fn run(r: &Fixture, op: Operation) -> Result<()> {
     let name = op.kind();
     let p = plan(r.root(), op).with_context(|| format!("{name} preview"))?;
-    let typed = p.confirm_name.clone().unwrap_or_default();
-    let result = execute_confirmed(p, &typed).with_context(|| format!("{name} execution"))?;
+    let result = execute_confirmed(p).with_context(|| format!("{name} execution"))?;
     assert!(!result.contains("Undo unavailable"), "{name} {result}");
     Ok(())
 }

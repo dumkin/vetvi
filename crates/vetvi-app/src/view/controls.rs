@@ -182,6 +182,17 @@ pub(super) fn button(
     c: Paint,
     cx: &Context<Vetvi>,
 ) -> Stateful<Div> {
+    button_base(id, a, c, cx).hover(move |s| s.bg(rgb(c.hover)))
+}
+
+/// GPUI permits one hover style per element. Variants with their own
+/// background start here instead of overriding the default hover twice.
+pub(super) fn button_base(
+    id: impl Into<ElementId>,
+    a: Action,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
     let hint = if c.hints { hints::title_for(&a) } else { None };
     line()
         .id(id)
@@ -197,7 +208,6 @@ pub(super) fn button(
                 title,
             })
         })
-        .hover(move |s| s.bg(rgb(c.hover)))
         .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
             cx.stop_propagation();
             if event.click_count() == 2
@@ -278,7 +288,7 @@ pub(super) fn call(
     c: Paint,
     cx: &Context<Vetvi>,
 ) -> Stateful<Div> {
-    primary(btn(label, k, c, cx), c)
+    primary(k, c, cx).aria_label(label).child(label)
 }
 
 /// A small labeled switch uses the same active and selected colors in
@@ -313,8 +323,8 @@ pub(super) fn check_option(
         .child(label)
 }
 
-pub(super) fn primary(action: Stateful<Div>, c: Paint) -> Stateful<Div> {
-    action
+pub(super) fn primary(k: &'static str, c: Paint, cx: &Context<Vetvi>) -> Stateful<Div> {
+    button_base(k, Action::Run(k), c, cx)
         .bg(rgb(c.accent))
         .hover(move |v| v.bg(rgb(tint(c.accent, c.txt, 12))))
         .text_color(rgb(c.bg))

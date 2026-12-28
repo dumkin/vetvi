@@ -169,7 +169,7 @@ pub(super) fn finish_switch(git: &Git, op: &Operation, cmd: &Cmd) -> Result<Stri
     );
     let prepared = super::prepare(git, &next, &now)?;
     ensure!(
-        prepared.commands.as_slice() == [cmd.clone()] && prepared.confirm.is_none(),
+        prepared.commands.as_slice() == [cmd.clone()] && prepared.confirmation.is_none(),
         "Integration changed after switch. Review the new state."
     );
     git.write(cmd)
@@ -431,10 +431,20 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 format!("Reset {branch} {flag} to {oid}. {note}\n{paths}"),
                 Cmd::new(&["reset", flag, &oid, "--"]),
             );
-            if *mode == ResetMode::Hard {
-                p.require(branch)
-            } else {
-                p
+            let target = &oid[..8];
+            match mode {
+                ResetMode::Hard => p.ask(
+                    "Hard reset",
+                    format!("Reset “{branch}” to {target} and discard staged and unstaged tracked changes?"),
+                ),
+                ResetMode::Mixed => p.ask(
+                    "Reset",
+                    format!("Reset “{branch}” to {target} and replace the index? Staged changes may be lost."),
+                ),
+                ResetMode::Soft => p.ask(
+                    "Reset",
+                    format!("Move “{branch}” to {target} and keep staged and unstaged changes?"),
+                ),
             }
         }
         _ => bail!("Not a history operation."),

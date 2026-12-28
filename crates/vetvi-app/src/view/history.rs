@@ -130,7 +130,7 @@ fn chip(
     c: Paint,
     cx: &Context<Vetvi>,
 ) -> Stateful<Div> {
-    button(id, Action::Ref(i), c, cx)
+    button_base(id, Action::Ref(i), c, cx)
         .h(px(21.))
         .px(px(5.))
         .gap(px(3.))

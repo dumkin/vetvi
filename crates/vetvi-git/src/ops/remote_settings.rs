@@ -95,7 +95,7 @@ pub(super) fn prepare(
     Ok(Prepared {
         description,
         commands,
-        confirm: None,
+        confirmation: None,
         push_check: None,
         init: None,
     })

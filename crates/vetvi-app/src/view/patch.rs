@@ -418,7 +418,7 @@ impl Vetvi {
                 );
                 if head && editable {
                     let control = |key: &'static str, action, glyph, title: &'static str, color| {
-                        button((key, i), edit(action), c, cx)
+                        button_base((key, i), edit(action), c, cx)
                             .aria_label(title)
                             .text_size(px(12.))
                             .h(px(height - 2.))
@@ -477,7 +477,7 @@ impl Vetvi {
                         };
                         cell = cell.group(group.clone());
                         slot = slot.child(
-                            button(("stage-line", id), edit(PatchEdit::Line { right }), c, cx)
+                            button_base(("stage-line", id), edit(PatchEdit::Line { right }), c, cx)
                                 .aria_label(title)
                                 .px_0()
                                 .w(px(EDIT_GUTTER - 2.))

@@ -92,7 +92,7 @@ impl Vetvi {
         &mut self,
         operation: Op,
         plan: Plan,
-        name: String,
+        run: fn(Plan) -> Result<String>,
         w: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -133,7 +133,7 @@ impl Vetvi {
             if let Some((path, key)) = target {
                 profile::verified(&path, &key)?;
             }
-            ops::execute_confirmed(plan, &name)
+            run(plan)
         });
         cx.spawn_in(w, async move |this, cx| {
             let result = work.await;

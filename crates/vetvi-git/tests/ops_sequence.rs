@@ -140,7 +140,7 @@ fn three_versions_of_a_path_have_distinct_reset_outcomes() -> Result<()> {
             assert_eq!(r.git(&["rev-parse", "HEAD"]), tip);
             assert_eq!(fs::read_to_string(&file)?, "worktree");
         }
-        ops::execute_confirmed(plan()?, "main")?;
+        ops::execute_confirmed(plan()?)?;
         assert_eq!(r.git(&["show", "HEAD:text"]), "base");
         assert_eq!(
             r.git(&["show", ":text"]),

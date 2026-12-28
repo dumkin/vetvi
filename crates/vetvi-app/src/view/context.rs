@@ -86,7 +86,13 @@ fn group(action: &Action) -> usize {
         Action::Copy(_) | Action::Run("Copy SHA" | "Copy path" | "File history" | "Blame line") => {
             2
         }
-        Action::Plan(Op::RemoveRemote(_) | Op::DeleteRemoteBranch { .. } | Op::DropStash(_))
+        Action::Plan(
+            Op::RemoveRemote(_)
+            | Op::DeleteRemoteBranch { .. }
+            | Op::DeleteBranch(_)
+            | Op::DeleteTag(_)
+            | Op::DropStash(_),
+        )
         | Action::Run(
             "Delete branch" | "Delete tag" | "Discard hunk" | "Discard lines" | "Discard"
             | "Reset hard",

@@ -205,14 +205,29 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize]) -> Result<Prepared> 
     }
     cmd = cmd.input(patch.as_bytes());
     git.read_cmd(&cmd.clone().arg("--check"))?;
-    Ok(Prepared::new(
+    let p = Prepared::new(
         format!(
             "{:?} {changes} changed lines in {}",
             chunk.kind,
             chunk.path.display()
         ),
         cmd,
-    ))
+    );
+    Ok(if chunk.kind == ChangeKind::Discard {
+        let selection = if lines.is_empty() {
+            "this hunk".to_owned()
+        } else if changes == 1 {
+            "this line".to_owned()
+        } else {
+            format!("{changes} selected lines")
+        };
+        p.ask(
+            "Discard",
+            format!("Discard {selection} in “{}”?", chunk.path.display()),
+        )
+    } else {
+        p
+    })
 }
 
 pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
@@ -300,7 +315,20 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                     "\nWarning: the staged version differs from both HEAD and your working file.",
                 );
             }
-            Prepared::new(msg, cmd)
+            let p = Prepared::new(msg, cmd);
+            if matches!(op, Discard(_)) {
+                let selection = if paths.len() == 1 {
+                    format!("“{}”", paths[0].display())
+                } else {
+                    format!("{} files", paths.len())
+                };
+                p.ask(
+                    "Discard",
+                    format!("Discard unstaged changes in {selection}?"),
+                )
+            } else {
+                p
+            }
         }
         Commit {
             message,

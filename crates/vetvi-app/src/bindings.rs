@@ -4,6 +4,7 @@ mod catalog;
 mod config;
 mod map;
 pub use catalog::{CATALOG, Navigation, Scope};
+pub(super) use map::event_key;
 pub fn requires_worktree(title: &str) -> bool {
     map::spec(title).is_some_and(|cmd| cmd.requires_worktree())
 }

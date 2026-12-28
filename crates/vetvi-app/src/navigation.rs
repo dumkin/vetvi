@@ -1042,33 +1042,21 @@ impl Vetvi {
                         add(k, Action::Run(k))
                     }
                 }
-                match r.kind {
+                let delete = match r.kind {
                     RefKind::Local => {
-                        for k in [
-                            "Rename branch",
-                            "Set upstream",
-                            "Remove upstream",
-                            "Delete branch",
-                        ] {
+                        for k in ["Rename branch", "Set upstream", "Remove upstream"] {
                             add(k, Action::Run(k))
                         }
+                        "Delete branch"
                     }
                     RefKind::Tag => {
                         add("Push tag…", Action::Run("Push tag"));
-                        add("Delete tag", Action::Run("Delete tag"));
+                        "Delete tag"
                     }
-                    RefKind::Remote => {
-                        if let Some((remote, branch)) = r.name.split_once('/') {
-                            add(
-                                "Delete remote branch",
-                                Action::Plan(Op::DeleteRemoteBranch {
-                                    remote: remote.into(),
-                                    branch: branch.into(),
-                                    expected: r.oid.clone(),
-                                }),
-                            );
-                        }
-                    }
+                    RefKind::Remote => "Delete remote branch",
+                };
+                if let Some(op) = commands::ref_operation(delete, r) {
+                    add(delete, Action::Plan(op));
                 }
                 add("Copy name", Action::Copy(r.name.clone()));
                 add("Copy object ID", Action::Copy(r.oid.clone()));
@@ -1103,6 +1091,7 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Focus, RefKind, Reference, Tab, read, tree_key};
+    use crate::{Op, commands::ref_operation};
     fn reference(name: &str, kind: RefKind, oid: &str) -> Reference {
         Reference {
             name: name.into(),
@@ -1147,6 +1136,36 @@ mod tests {
     }
     fn index(t: &Tab, key: &str) -> usize {
         t.explorer.rows.iter().position(|r| r.key == key).unwrap()
+    }
+    #[test]
+    fn confirmation_targets_are_scoped_to_the_chosen_reference() {
+        let mut t = fixture();
+        let local = &mut t.refs[0];
+        assert!(
+            matches!(ref_operation("Delete branch", local), Some(Op::DeleteBranch(s)) if s == "feature/a")
+        );
+        assert!(ref_operation("Delete remote branch", local).is_none());
+        local.worktree = Some("work".into());
+        assert!(ref_operation("Delete branch", local).is_none());
+        let remote = &mut t.refs[3];
+        assert!(matches!(
+            ref_operation("Delete remote branch", remote),
+            Some(Op::DeleteRemoteBranch { remote, branch, expected })
+                if remote == "origin" && branch == "feature/a" && expected == "dd"
+        ));
+        assert!(matches!(
+            ref_operation("Push with lease", remote),
+            Some(Op::PushWithLease { expected, .. }) if expected == "dd"
+        ));
+        assert!(ref_operation("Delete branch", remote).is_none());
+        remote.symbolic = Some("refs/remotes/origin/main".into());
+        assert!(ref_operation("Delete remote branch", remote).is_none());
+        let tag = &mut t.refs[4];
+        assert!(
+            matches!(ref_operation("Delete tag", tag), Some(Op::DeleteTag(s)) if s == "release/v1")
+        );
+        tag.raw_name.push(0xff);
+        assert!(ref_operation("Delete tag", tag).is_none());
     }
     #[test]
     fn branch_commands_use_the_focused_name_even_when_two_tips_coincide() {

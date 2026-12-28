@@ -208,7 +208,8 @@ def exercise(binary, output, pause, cycles=0):
         keys("ctrl+Return", factor=4)  # Trust only the generated repository.
         picture("01-graph")
         # The explorer cursor has moved, but the graph must still show HEAD.
-        # Only inspect the forms. The snapshot below includes every ref.
+        # Only inspect the rename field and deletion prompt. The snapshot
+        # below includes every ref.
         keys("alt+1", "Home", "Down")
         copy(git(repo, "rev-parse", "alpha").strip())
         keys("F2")
@@ -219,9 +220,9 @@ def exercise(binary, output, pause, cycles=0):
         keys("Escape", "ctrl+k")
         enter("Delete branch")
         picture("01-exact-command")
-        keys("Return", "ctrl+a")
-        copy(b"alpha")
-        keys("Escape", "alt+2")
+        keys("Return", factor=3)
+        picture("01-delete-branch")
+        keys("Tab", "Escape", "alt+2")
         copy(old)
         require(snapshot(repo, os.environ) == before, "Inspecting branch commands changed Git data")
         print("Explorer tip, rename focus, exact local action and original graph selection OK.")

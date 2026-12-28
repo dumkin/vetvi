@@ -76,13 +76,45 @@ pub enum Menu {
     Trust(read::Location, String),
     List(&'static str),
     Form(&'static str, Vec<&'static str>),
-    Confirm,
+    Confirm { details: bool },
     Mark(progress::Confirmation),
     Rebase,
     RebaseMessage(&'static str),
     Conflict,
     DiscardResolution,
     Notice(String, String),
+}
+
+/// Resolve the highlighted ref once. In particular, a remote write must use
+/// the observed tracking tip, never an editable or newly fetched expectation.
+pub(super) fn ref_operation(command: &str, r: &Reference) -> Option<Op> {
+    if r.symbolic.is_some() || r.raw_name != r.full_name.as_bytes() {
+        return None;
+    }
+    match (command, r.kind) {
+        ("Delete branch", RefKind::Local) if r.worktree.is_none() => {
+            Some(Op::DeleteBranch(r.name.clone()))
+        }
+        ("Delete tag", RefKind::Tag) => Some(Op::DeleteTag(r.name.clone())),
+        ("Delete remote branch" | "Push with lease", RefKind::Remote) => {
+            let (remote, branch) = r.name.split_once('/')?;
+            let (remote, branch, expected) = (remote.into(), branch.into(), r.oid.clone());
+            Some(if command == "Delete remote branch" {
+                Op::DeleteRemoteBranch {
+                    remote,
+                    branch,
+                    expected,
+                }
+            } else {
+                Op::PushWithLease {
+                    remote,
+                    branch,
+                    expected,
+                }
+            })
+        }
+        _ => None,
+    }
 }
 
 fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Vec<usize> {
@@ -333,7 +365,7 @@ impl Vetvi {
                     self.cancel(w, cx);
                 }
             }
-            Some(Menu::Confirm) => self.execute(v.first().cloned().unwrap_or_default(), w, cx),
+            Some(Menu::Confirm { .. }) => self.start_write(ops::execute_confirmed, w, cx),
             Some(Menu::FetchGroup(jobs)) => {
                 for job in jobs.iter().cloned() {
                     self.transfers.enqueue(job);
@@ -508,7 +540,6 @@ impl Vetvi {
                 }
             }
             "Rename branch" => Op::RenameBranch { old: a0, new: a1 },
-            "Delete branch" => Op::DeleteBranch(a0),
             "Set upstream" | "Remove upstream" => Op::SetUpstream {
                 branch: a0,
                 upstream: (k == "Set upstream").then_some(a1),
@@ -519,7 +550,6 @@ impl Vetvi {
                 message: (k != "Create tag").then_some(a2),
                 sign: k == "Signed tag",
             },
-            "Delete tag" => Op::DeleteTag(a0),
             "Push tag" => Op::PushTag {
                 remote: a0,
                 tag: a1,
@@ -553,16 +583,6 @@ impl Vetvi {
                 );
                 return Ok(());
             }
-            "Push with lease" => Op::PushWithLease {
-                remote: a0,
-                branch: a1,
-                expected: a2,
-            },
-            "Delete remote branch" => Op::DeleteRemoteBranch {
-                remote: a0,
-                branch: a1,
-                expected: a2,
-            },
             "Add remote" | "Edit remote" => {
                 anyhow::ensure!(
                     k == "Add remote" || self.t.nav.editing.as_ref() == Some(&a0),
@@ -575,7 +595,6 @@ impl Vetvi {
                     create: k == "Add remote",
                 }
             }
-            "Remove remote" => Op::RemoveRemote(a0),
             "Rename remote" => Op::RenameRemote { old: a0, new: a1 },
             "Change remote URL" => Op::SetRemoteUrl {
                 name: a0,
@@ -819,26 +838,17 @@ impl Vetvi {
                         }
                         s.message.clear();
                         s.pending = Some(pending);
-                        let typed = plan.confirm_name.is_some();
                         s.plan = Some(plan);
-                        if !typed
-                            && (direct && !limited_file
-                                || (inline && matches!(s.pending, Some(Op::CreateBranch { .. }))))
+                        if direct && !limited_file
+                            || inline && matches!(s.pending, Some(Op::CreateBranch { .. }))
                         {
                             s.edit_branch = None;
-                            s.execute(String::new(), w, cx);
+                            s.start_write(ops::execute, w, cx);
                             return;
                         }
                         let step = s.pick;
-                        s.dialog(Menu::Confirm, w, cx);
+                        s.dialog(Menu::Confirm { details: false }, w, cx);
                         if matches!(s.pending, Some(Op::InteractiveRebase { .. })) { s.pick = step; }
-                        if typed {
-                            s.inputs(
-                                vec![("Type the exact name to confirm", String::new())],
-                                w,
-                                cx,
-                            );
-                        }
                     }
                     Err(e) => {
                         s.pending = None;
@@ -862,7 +872,12 @@ impl Vetvi {
         );
         cx.notify();
     }
-    fn execute(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
+    fn start_write(
+        &mut self,
+        run: fn(Plan) -> Result<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.writing() {
             return;
         }
@@ -872,11 +887,6 @@ impl Vetvi {
             return;
         }
         let Some(plan) = self.plan.take() else { return };
-        if plan.confirm_name.as_ref().is_some_and(|s| *s != name) {
-            self.plan = Some(plan);
-            self.message = "The confirmation name does not match.".into();
-            return;
-        }
         let Some(op) = self.pending.take() else {
             return;
         };
@@ -890,7 +900,7 @@ impl Vetvi {
             return;
         }
         self.message = "Running Git…".into();
-        self.write_task(op, plan, name, w, cx);
+        self.write_task(op, plan, run, w, cx);
     }
 
     pub fn finish_write(
@@ -1617,11 +1627,16 @@ impl Vetvi {
                 .clone()
                 .unwrap_or_else(|| format!("{remote}/{}", r.name)),
             None if current.is_empty() => String::new(),
-            None => upstream.clone(),
+            None => upstream,
         };
         let mut prompt = |s: &mut Self, fields| s.action(Action::Prompt(k, fields), w, cx);
         match k {
             "Cancel" => self.cancel(w, cx),
+            "Operation details" => {
+                if let Some(Menu::Confirm { details }) = &mut self.menu {
+                    *details = !*details;
+                }
+            }
             "Copy report" => {
                 if let Some(Menu::Notice(_, text)) = &self.menu {
                     self.action(Action::Copy(text.clone()), w, cx);
@@ -2385,9 +2400,7 @@ impl Vetvi {
                     self.message = "Choose a branch first.".into();
                 }
             }
-            "Switch" | "Delete branch" | "Remove upstream" => {
-                prompt(self, vec![("Local branch", current)])
-            }
+            "Switch" | "Remove upstream" => prompt(self, vec![("Local branch", current)]),
             "Rename branch" => prompt(
                 self,
                 vec![("Local branch", current.clone()), ("New name", current)],
@@ -2402,7 +2415,6 @@ impl Vetvi {
                     ("Message", blank),
                 ],
             ),
-            "Delete tag" => prompt(self, vec![("Tag name", tag)]),
             "Push tag" => prompt(self, vec![("Remote", remote), ("Tag", tag)]),
             "Add worktree" => prompt(
                 self,
@@ -2464,9 +2476,20 @@ impl Vetvi {
                 w,
                 cx,
             ),
-            "Prune" | "Remove remote" | "Unshallow" | "Download LFS files" => {
-                prompt(self, vec![("Remote", remote)])
-            }
+            "Remove remote" => match self.t.remotes.as_slice() {
+                [] => self.message = "This repository has no remotes.".into(),
+                [name] => self.prepare(Op::RemoveRemote(name.clone()), w, cx),
+                names => self.list(
+                    k,
+                    names
+                        .iter()
+                        .map(|name| (name.clone(), Action::Plan(Op::RemoveRemote(name.clone()))))
+                        .collect(),
+                    w,
+                    cx,
+                ),
+            },
+            "Prune" | "Unshallow" | "Download LFS files" => prompt(self, vec![("Remote", remote)]),
             "Deepen" => prompt(
                 self,
                 vec![("Remote", remote), ("Additional commits", "1000".into())],
@@ -2501,24 +2524,38 @@ impl Vetvi {
             "Change remote URL" => prompt(self, vec![("Name", remote), ("URL", blank)]),
             "Rename remote" => prompt(self, vec![("Remote", remote), ("New name", blank)]),
             "Repository identity" => prompt(self, vec![("Name", blank.clone()), ("Email", blank)]),
-            "Push with lease" | "Delete remote branch" => {
-                let (remote, branch) = upstream
-                    .split_once('/')
-                    .map(|(a, b)| (a.to_owned(), b.to_owned()))
-                    .unwrap_or((remote, branch));
-                let mut fields = vec![("Remote", remote), ("Destination branch", branch)];
-                {
-                    fields.push((
-                        "Expected remote OID",
-                        self.t
-                            .refs
-                            .iter()
-                            .find(|r| r.kind == RefKind::Remote && r.name == upstream)
-                            .map(|r| r.oid.clone())
-                            .unwrap_or_default(),
-                    ));
+            "Delete branch" | "Delete tag" | "Push with lease" | "Delete remote branch" => {
+                if let Some(op) = reference.and_then(|r| ref_operation(k, r)) {
+                    self.prepare(op, w, cx);
+                } else {
+                    let choices: Vec<_> = self
+                        .t
+                        .refs
+                        .iter()
+                        .filter_map(|r| {
+                            let op = ref_operation(k, r)?;
+                            Some((format!("{}    {}", r.name, short(&r.oid)), Action::Plan(op)))
+                        })
+                        .collect();
+                    if choices.is_empty() {
+                        self.message = match k {
+                            "Delete branch" => "No other local branch is available to delete.",
+                            "Delete tag" => "No local tag is available to delete.",
+                            _ => "Fetch remote branches before choosing a destination.",
+                        }
+                        .into();
+                    } else {
+                        self.list(k, choices, w, cx);
+                    }
                 }
-                prompt(self, fields)
+            }
+            "Reset soft" | "Reset mixed" | "Reset hard"
+                if !oid.is_empty() && matches!(self.t.focus, Focus::Graph | Focus::Refs) =>
+            {
+                // The graph and the explorer have already supplied an exact target.
+                if let Err(e) = self.form(k, vec![oid], w, cx) {
+                    self.message = e.to_string();
+                }
             }
             "Merge" | "Rebase" | "Interactive rebase" | "Reset soft" | "Reset mixed"
             | "Reset hard" => prompt(

@@ -135,6 +135,7 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 format!("Delete local {name} at {oid}. Git checks the merge into {base}.{note}"),
                 Cmd::new(&["branch", "-d", "--", name]),
             )
+            .ask("Delete", format!("Delete local branch “{name}”?{note}"))
         }
         SetUpstream { branch, upstream } => {
             git.branch_name(branch)?;
@@ -185,6 +186,7 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 format!("Delete local tag {name} at {oid}"),
                 Cmd::new(&["update-ref", "--no-deref", "-d", &full, &oid]),
             )
+            .ask("Delete", format!("Delete local tag “{name}”?"))
         }
         AddWorktree {
             path,
@@ -320,6 +322,10 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 format!("Remove {} at {oid}. Keep {retained_by}.", path.display()),
                 Cmd::new(&["worktree", "remove", "--"]).arg(other.root),
             )
+            .ask(
+                "Remove",
+                format!("Remove the worktree at “{}”?", path.display()),
+            )
         }
         Stash {
             message,
@@ -388,6 +394,10 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
             Prepared::new(
                 format!("Permanently drop stash {index} ({oid})"),
                 Cmd::new(&["stash", "drop", &format!("stash@{{{index}}}")]),
+            )
+            .ask(
+                "Drop",
+                format!("Permanently drop stash@{{{index}}} ({})?", &oid[..8]),
             )
         }
         _ => bail!("Unsupported branch action"),

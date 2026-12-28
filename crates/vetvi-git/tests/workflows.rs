@@ -121,9 +121,8 @@ fn integration_timings() -> Result<()> {
         let copy = dir.path().join("local copy");
         let write = |path: &Path, name: &str, op: Operation| -> Result<()> {
             let plan = sample(i, &format!("{name}_plan"), || ops::plan(path, op))?;
-            let typed = plan.confirm_name.clone().unwrap_or_default();
             sample(i, &format!("{name}_execute"), || {
-                ops::execute_confirmed(plan, &typed)
+                ops::execute_confirmed(plan)
             })?;
             Ok(())
         };

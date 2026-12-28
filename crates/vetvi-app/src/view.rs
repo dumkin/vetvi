@@ -1,9 +1,10 @@
 mod changes;
+mod confirmation;
 mod conflict;
 mod controls;
 use controls::{
-    Paint, SCRIM, btn, button, call, check_option, col, drag_label, fill, icon, line, mono,
-    primary, surface, tint, title, tool, tool_help, txt,
+    Paint, SCRIM, btn, button, button_base, call, check_option, col, drag_label, fill, icon, line,
+    mono, primary, surface, tint, title, tool, tool_help, txt,
 };
 pub(crate) mod context;
 mod finder;
@@ -22,6 +23,9 @@ mod resize;
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use vetvi_core::graph::{Lane, Node};
+
+const TAB_BAR_HEIGHT: f32 = 36.;
+const TOOLBAR_HEIGHT: f32 = 46.;
 
 // GPUI's Linux renderer looks up family names literally, including "monospace".
 fn mono_font() -> &'static str {
@@ -231,7 +235,7 @@ impl Vetvi {
             .bg(rgb(c.panel))
             .border_b_1()
             .border_color(rgb(c.edge))
-            .h(px(46.))
+            .h(px(TOOLBAR_HEIGHT))
             .px(px(8.))
             .gap(px(3.))
             .child(tool("arrow-left", "", "Back", c, cx))
@@ -352,7 +356,7 @@ impl Vetvi {
             .flex_shrink_0()
             .child(
                 line()
-                    .h(px(36.))
+                    .h(px(TAB_BAR_HEIGHT))
                     .border_b_1()
                     .border_color(rgb(c.edge))
                     .child(
@@ -385,7 +389,9 @@ impl Vetvi {
                     ),
             )
             .when(!self.t.key.is_empty() && self.settings.is_none(), |v| {
-                v.child(bar)
+                // The sidebar also offers Find branch. Keep toolbar controls in
+                // their own GPUI element scope, including for screen readers.
+                v.child(bar.id("repository-toolbar"))
             })
     }
     fn index_bar(&self, c: Paint, cx: &Context<Self>) -> Div {
@@ -506,7 +512,7 @@ impl Vetvi {
                 }
             } else if t.linked.is_none() && !st.files.is_empty() {
                 panel = panel.child(
-                    button("view-working-changes", Action::Run("Working tree"), c, cx)
+                    button_base("view-working-changes", Action::Run("Working tree"), c, cx)
                         .aria_label("View working tree changes")
                         .w_full()
                         .bg(rgb(c.select))
@@ -1254,7 +1260,7 @@ impl Vetvi {
                     )
                 };
                 area = area.child(
-                    primary(button("Commit", Action::Run("Commit"), c, cx), c)
+                    primary("Commit", c, cx)
                         .aria_label(title.clone())
                         .child(txt(title.clone()).flex_shrink(1.))
                         .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx)),
@@ -1427,7 +1433,7 @@ impl Vetvi {
                 ("Unstage file", "minus", c.gold)
             };
             head = head.child(
-                button("diff-index-file", Action::Run(command), c, cx)
+                button_base("diff-index-file", Action::Run(command), c, cx)
                     .aria_label(command)
                     .child(icon(glyph))
                     .child(command)
@@ -1765,6 +1771,18 @@ impl Vetvi {
         if let (Some((anchor, _)), Menu::List(title)) = (self.context, m) {
             return self.context_view(anchor, title, c, w, cx);
         }
+        if let Menu::Confirm { details } = m
+            && let Some(plan) = &self.plan
+            && let Some(prompt) = plan.confirmation()
+        {
+            return self.confirmation_bar(
+                prompt,
+                details.then_some(plan.summary.as_str()),
+                c,
+                w,
+                cx,
+            );
+        }
         let height: f32 = w.viewport_size().height.into();
         let mut box_ui = surface(c)
             .id("dialog")
@@ -1795,7 +1813,7 @@ impl Vetvi {
             Menu::Trust(..) => "Trust this repository?",
             Menu::Rebase => "Interactive rebase",
             Menu::RebaseMessage(k) => k,
-            Menu::Confirm => "Review operation",
+            Menu::Confirm { .. } => "Review operation",
             Menu::FetchGroup(_) => "Fetch repository group?",
             Menu::Conflict => "Resolve conflict",
             Menu::DiscardResolution => "Discard unsaved resolution?",
@@ -1992,7 +2010,7 @@ impl Vetvi {
                             .child(btn("Done", "Cancel", c, cx)),
                     );
             }
-            Menu::Confirm => {
+            Menu::Confirm { .. } => {
                 ok = "Confirm";
                 if let Some(p) = &self.plan {
                     box_ui = box_ui
@@ -2017,19 +2035,6 @@ impl Vetvi {
                                 .bg(rgb(c.bg))
                                 .child(p.summary.clone()),
                         );
-                    if let Some(name) = &p.confirm_name {
-                        box_ui = box_ui.child(
-                            div()
-                                .text_color(rgb(c.gold))
-                                .child(format!("Type {name} to proceed")),
-                        );
-                        if let Some(f) = self.fields.first() {
-                            box_ui = box_ui.child(Input::new(f));
-                        }
-                        if !self.message.is_empty() {
-                            box_ui = box_ui.child(txt(self.message.clone()).text_color(rgb(c.red)));
-                        }
-                    }
                 }
             }
             Menu::DiscardResolution => {

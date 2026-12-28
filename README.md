@@ -109,7 +109,7 @@ Use **Undo** and **Redo** for [supported local operations](docs/undo.md). Review
 
 Selecting a label changes the inspected commit. Double-clicking a local branch can switch a clean checkout directly. **S** and **U** can update the index immediately. Commit drafts belong to the checkout, branch and amend mode. Check the staged files before pressing **Ctrl+Enter** in the draft. A normal unsigned commit on a branch can run immediately.
 
-Dragging a branch onto another opens a choice of operations. Check the source, destination and affected files in the plan. Some actions require typing a name. **Esc** dismisses a preview. It does not roll back a command already running.
+Dragging a branch onto another opens a choice of operations. Check the source, destination and affected files in the plan. For a deletion, reset or force push, check the target in the bar above the graph. Choose the action once or press **Esc** to cancel. The arrow beside the question shows details. Dismissing a preview cannot stop a command that has already started.
 
 For conflicts, save the edited result, review it, then choose **Use working file** to stage it. During a rebase, ours is the rebased history and theirs is the commit being replayed. Resolve all files before continuing. Use **Abort** only after checking what will be lost. For unexpected results, inspect **History**, refresh with **F5**, and check `git status` and `git reflog`. Recover a previous tip to a new branch from **Reflog**. After a connection failure, check the remote before retrying a push.
 

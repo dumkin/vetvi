@@ -132,7 +132,14 @@ fn working_copy() -> Result<()> {
     fs::write(root.join(path), "one\ntwo\nfive\n")?;
     assert!(execute(preview).is_err());
     assert_eq!(git(&root, &["diff", "--cached", "--name-only"]), "");
-    run(&root, Discard(files))?;
+    let discard = plan(&root, Discard(files))?;
+    let prompt = discard.confirmation().unwrap();
+    assert_eq!(prompt.action, "Discard");
+    assert_eq!(
+        prompt.question,
+        "Discard unstaged changes in “-file-λ [1].rs”?"
+    );
+    execute_confirmed(discard)?;
     assert_eq!(fs::read_to_string(root.join(path))?, "one\ntwo\nthree\n");
     Ok(())
 }
@@ -297,7 +304,7 @@ fn remote_leases() -> Result<()> {
     git(&peer, &["push"]);
     assert!(execute(pending).is_err());
     run(root, Fetch("origin".into()))?;
-    assert!(execute_confirmed(lease, "main").is_err());
+    assert!(execute_confirmed(lease).is_err());
     assert_eq!(
         repo.git(&["rev-parse", "origin/main"]),
         git(&peer, &["rev-parse", "HEAD"])
@@ -377,7 +384,11 @@ fn conflicts_and_reset() -> Result<()> {
         mode: ResetMode::Hard,
     };
     assert!(execute(plan(root, reset())?).is_err());
-    execute_confirmed(plan(root, reset())?, "main")?;
+    let reset = plan(root, reset())?;
+    let prompt = reset.confirmation().unwrap();
+    assert_eq!(prompt.action, "Hard reset");
+    assert!(prompt.question.contains("main") && prompt.question.contains(&initial[..8]));
+    execute_confirmed(reset)?;
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), initial);
     Ok(())
 }

@@ -371,11 +371,14 @@ fn concurrent_stage_and_partial_discard() -> Result<()> {
             lines: vec![],
         },
     )?;
+    let prompt = pending.confirmation().unwrap();
+    assert_eq!(prompt.action, "Discard");
+    assert_eq!(prompt.question, "Discard this hunk in “f”?");
     let lock = r.root().join(".git/index.lock");
     let contents = fs::read(&file)?;
     let index = r.git(&["ls-files", "--stage"]);
     fs::write(&lock, b"other writer")?;
-    let error = execute(pending).unwrap_err().to_string();
+    let error = execute_confirmed(pending).unwrap_err().to_string();
     assert!(error.contains("index.lock"), "{error}");
     assert!(plan(r.root(), Discard(vec!["f".into()])).is_err());
     assert_eq!(fs::read(&file)?, contents);
@@ -439,20 +442,53 @@ fn remote_create_overwrite_delete_and_prune() -> Result<()> {
         branch: "topic".into(),
         expected: expected.clone(),
     };
-    assert!(execute_confirmed(plan(r.root(), overwrite())?, "wrong").is_err());
-    execute_confirmed(plan(r.root(), overwrite())?, "topic")?;
+    assert!(execute(plan(r.root(), overwrite())?).is_err());
+    let replacement = plan(r.root(), overwrite())?;
+    let prompt = replacement.confirmation().unwrap();
+    assert_eq!(prompt.action, "Force push");
+    assert!(prompt.question.contains("remote/topic"));
+    assert!(prompt.question.contains("removes 1 commit from the branch"));
+    assert!(prompt.question.contains(&expected[..8]) && prompt.question.contains(&initial[..8]));
+    execute_confirmed(replacement)?;
     assert_eq!(git(&remote, &["rev-parse", "topic"]), initial);
-    execute_confirmed(
-        plan(
-            r.root(),
-            DeleteRemoteBranch {
-                remote: "remote".into(),
-                branch: "topic".into(),
-                expected: initial.clone(),
-            },
-        )?,
-        "topic",
+    let unchanged = plan(
+        r.root(),
+        PushWithLease {
+            remote: "remote".into(),
+            branch: "topic".into(),
+            expected: initial.clone(),
+        },
     )?;
+    assert!(
+        !unchanged
+            .confirmation()
+            .unwrap()
+            .question
+            .contains("0 commits")
+    );
+    let delete = || DeleteRemoteBranch {
+        remote: "remote".into(),
+        branch: "topic".into(),
+        expected: initial.clone(),
+    };
+    assert!(execute(plan(r.root(), delete())?).is_err());
+    let stale = plan(r.root(), delete())?;
+    git(
+        &remote,
+        &["update-ref", "refs/heads/topic", &expected, &initial],
+    );
+    assert!(execute_confirmed(stale).is_err());
+    assert_eq!(git(&remote, &["rev-parse", "topic"]), expected);
+    git(
+        &remote,
+        &["update-ref", "refs/heads/topic", &initial, &expected],
+    );
+    let deletion = plan(r.root(), delete())?;
+    let prompt = deletion.confirmation().unwrap();
+    assert_eq!(prompt.action, "Delete");
+    assert_eq!(prompt.question, "Delete remote branch “remote/topic”?");
+    assert!(!deletion.summary.contains("no longer be reachable"));
+    execute_confirmed(deletion)?;
     assert_eq!(git(&remote, &["branch", "--list", "topic"]), "");
     r.git(&["update-ref", "refs/remotes/remote/stale", &initial]);
     run(r.root(), Prune("remote".into()))?;

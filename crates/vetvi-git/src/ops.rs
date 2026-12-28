@@ -342,10 +342,17 @@ impl Operation {
     }
 }
 
+/// A short decision about a verified target. The full preview remains
+/// available in Plan::summary, but no part of this text is an input to Git.
+#[derive(PartialEq, Eq)]
+pub struct Confirmation {
+    pub question: String,
+    pub action: &'static str,
+}
+
 pub struct Plan {
     direct: bool,
     pub summary: String,
-    pub confirm_name: Option<String>,
     git: Git,
     op: Operation,
     before: Option<Snapshot>,
@@ -354,6 +361,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn confirmation(&self) -> Option<&Confirmation> {
+        self.prepared.confirmation.as_ref()
+    }
+
     pub fn check_checkout(&self, branch: &str, tip: &str) -> Result<()> {
         let s = self.before.as_ref().context("Missing repository preview")?;
         ensure!(
@@ -419,7 +430,7 @@ impl std::fmt::Debug for Plan {
 #[derive(PartialEq, Eq)]
 pub(super) struct Prepared {
     description: String,
-    confirm: Option<String>,
+    confirmation: Option<Confirmation>,
     commands: Vec<Cmd>,
     push_check: Option<Box<PushCheck>>,
     init: Option<Box<init::Target>>,
@@ -429,14 +440,14 @@ impl Prepared {
     fn new(desc: impl Into<String>, command: Cmd) -> Self {
         Self {
             description: desc.into(),
-            confirm: None,
+            confirmation: None,
             commands: vec![command],
             push_check: None,
             init: None,
         }
     }
-    fn require(mut self, name: impl Into<String>) -> Self {
-        self.confirm = Some(name.into());
+    fn ask(mut self, action: &'static str, question: String) -> Self {
+        self.confirmation = Some(Confirmation { question, action });
         self
     }
 }
@@ -537,7 +548,7 @@ pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
     };
     let warning = before.as_ref().and_then(|s| undo::warning(&git, &op, s));
     let direct = warning.is_none()
-        && prepared.confirm.is_none()
+        && prepared.confirmation.is_none()
         && before.as_ref().is_some_and(|s| match &op {
             Operation::Stage(paths) | Operation::Unstage(paths) => {
                 let dirty: std::collections::HashSet<_> = s.dirty.iter().collect();
@@ -572,7 +583,6 @@ pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
     Ok(Plan {
         direct,
         summary,
-        confirm_name: prepared.confirm.clone(),
         git,
         op,
         before,
@@ -598,12 +608,27 @@ fn write_lock(key: &Path) -> Arc<Mutex<()>> {
 }
 
 pub fn execute(plan: Plan) -> Result<String> {
-    execute_confirmed(plan, "")
+    // Enforce the gate on the operation itself, independently of how a
+    // particular client presents the preview.
+    ensure!(
+        !matches!(
+            plan.op,
+            Operation::DeleteRemoteBranch { .. }
+                | Operation::PushWithLease { .. }
+                | Operation::Reset {
+                    mode: ResetMode::Hard,
+                    ..
+                }
+        ),
+        "Confirm the operation before continuing."
+    );
+    execute_inner(plan, &CloneControl::default())
 }
 
-/// Typed confirmation is checked against the original private plan, never a UI field.
-pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
-    execute_inner(plan, typed_name, &CloneControl::default())
+/// Consume the exact plan the user approved. Execution still checks the
+/// snapshot, command arguments and any remote lease before writing.
+pub fn execute_confirmed(plan: Plan) -> Result<String> {
+    execute_inner(plan, &CloneControl::default())
 }
 
 /// Only the transfer into a new or empty folder is interruptible. A
@@ -613,16 +638,10 @@ pub fn execute_clone(plan: Plan, control: &CloneControl) -> Result<String> {
         matches!(plan.op, Operation::Clone { .. }),
         "Expected a clone preview"
     );
-    execute_inner(plan, "", control)
+    execute_inner(plan, control)
 }
 
-fn execute_inner(plan: Plan, typed_name: &str, control: &CloneControl) -> Result<String> {
-    if let Some(name) = &plan.prepared.confirm {
-        ensure!(
-            typed_name == name,
-            "Enter the exact target name to confirm."
-        );
-    }
+fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
     let lock = write_lock(&plan.key);
     let _guard = lock
         .lock()

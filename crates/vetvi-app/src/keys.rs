@@ -265,13 +265,35 @@ impl Vetvi {
             if e.is_held && !nav {
                 return;
             }
+            // A fresh Enter without a selection cancels a destructive prompt.
+            // Never use an auto-repeated arrow to arm the action.
+            let compact = matches!(self.menu, Some(Menu::Confirm { .. }))
+                && self.plan.as_ref().and_then(Plan::confirmation).is_some()
+                && !ctrl
+                && !m.alt
+                && !e.is_held;
             match k {
                 "escape" => self.cancel(w, cx),
+                "tab" if compact => self.pick = usize::from(self.pick == 0),
+                "left" | "right" if compact && !shift => self.pick = usize::from(k == "left"),
+                "enter" | "space" if compact && !shift => {
+                    if self.pick == 1 {
+                        self.submit(w, cx);
+                    } else {
+                        self.cancel(w, cx);
+                    }
+                }
+                _ if compact && bindings::event_key(e).as_deref() == Some("d") => {
+                    self.run("Operation details", w, cx)
+                }
                 "pageup" | "pagedown"
                     if !ctrl
                         && !shift
                         && !m.alt
-                        && matches!(self.menu, Some(Menu::Confirm | Menu::FetchGroup(_))) =>
+                        && matches!(
+                            self.menu,
+                            Some(Menu::Confirm { .. } | Menu::FetchGroup(_))
+                        ) =>
                 {
                     self.scroll_dialog(if k == "pagedown" { 18 } else { -18 });
                 }

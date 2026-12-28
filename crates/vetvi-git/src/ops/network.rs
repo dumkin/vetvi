@@ -264,7 +264,6 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
         );
     }
     let old_id = old.as_deref().unwrap_or_default();
-    let mut risky = false;
     let (verb, source) = match op {
         Operation::PushWithLease { expected, .. }
         | Operation::DeleteRemoteBranch { expected, .. } => {
@@ -274,7 +273,6 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
             );
             git.commit_oid(expected)
                 .context("Fetch the remote commit before overwriting it.")?;
-            risky = true;
             if matches!(op, Operation::DeleteRemoteBranch { .. }) {
                 ("Delete", String::new())
             } else {
@@ -312,7 +310,7 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
     .arg(remote)
     .arg(format!("{source}:{dest}"))
     .online();
-    let mut description = format!(
+    let description = format!(
         "{verb} {remote}/{target} ({url})\n{} → {}",
         old.as_deref().unwrap_or("new reference"),
         if source.is_empty() {
@@ -321,22 +319,35 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
             &source
         }
     );
-    if risky {
-        let range = if source.is_empty() {
-            old_id.to_owned()
-        } else {
-            format!("{source}..{old_id}")
-        };
+    let mut p = Prepared::new(description, cmd);
+    if matches!(op, Operation::DeleteRemoteBranch { .. }) {
+        // Walking the entire tip on deletion also counts shared history.
+        // Only a replacement has a meaningful old-vs-new commit range.
+        p = p.ask(
+            "Delete",
+            format!("Delete remote branch “{remote}/{target}”?"),
+        );
+    } else if matches!(op, Operation::PushWithLease { .. }) {
+        let range = format!("{source}..{old_id}");
         let [count, log] = git.read_batch([
             &["rev-list", "--count", &range, "--"],
             &["log", "-n", "10", "--format=%h %s", &range, "--"],
         ])?;
         let (count, log) = (command::text(count)?, command::text(log)?);
-        description.push_str(&format!(
-            "\n{count} commits will no longer be reachable from this ref.\n{log}"
-        ));
+        let mut question = format!(
+            "Force push to “{remote}/{target}” ({} → {})?",
+            &old_id[..8],
+            &source[..8]
+        );
+        if count != "0" {
+            let noun = if count == "1" { "commit" } else { "commits" };
+            let impact = format!("This removes {count} {noun} from the branch.");
+            p.description.push_str(&format!("\n{impact}\n{log}"));
+            question.push(' ');
+            question.push_str(&impact);
+        }
+        p = p.ask("Force push", question);
     }
-    let mut p = Prepared::new(description, cmd);
     p.push_check = Some(Box::new(PushCheck {
         root: git.root.clone(),
         remote: remote.into(),
@@ -364,7 +375,7 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
             &review.source_branch,
         ]));
     }
-    Ok(if risky { p.require(target) } else { p })
+    Ok(p)
 }
 
 pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
@@ -411,6 +422,10 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             Prepared::new(
                 format!("Remove local remote {name} and its tracking refs"),
                 Cmd::new(&["remote", "remove", name]),
+            )
+            .ask(
+                "Remove",
+                format!("Remove “{name}” and its tracking branches from this repository?"),
             )
         }
         Fetch(remote) | Prune(remote) | Deepen { remote, .. } | Unshallow(remote) => {
