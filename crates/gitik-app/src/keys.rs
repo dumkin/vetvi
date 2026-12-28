@@ -393,7 +393,7 @@ impl Gitik {
                 } else if self.t.viewing {
                     self.run("Back to graph", w, cx);
                 } else if self.finder.is_some() {
-                    self.finder = None;
+                    self.end_search(w, cx);
                 } else if self.t.highlight.is_some() {
                     self.t.highlight = None;
                 } else if self.t.working

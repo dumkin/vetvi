@@ -42,9 +42,12 @@ Review the repository path, Git directory and shared directory before trusting a
 - Open **Submodules** to check the commit recorded in the parent index. Open a child in a separate tab to review and trust it first. Refresh the parent with **F5** to compare the checked out commit and see edits inside trusted children. Those edits belong to the child. Gitik checks up to twelve trusted submodules on refresh and labels skipped checks.
 - Hover over a label to expand the other labels on that commit. Click a chip to locate it or right-click for its actions. Drag a branch onto a highlighted branch or tag to choose an operation at the drop point.
 - Drag either sidebar border to resize the pane. Double-click a border to restore its default width. Use the graph gear for visible columns and drag a header divider or the line before commit messages to adjust widths.
+- When you have local edits, **WIP** stays above the graph even if other branches are newer. Click it or the **View changes** strip in the inspector to return to your files. Click **HEAD** to locate the commit your work is based on.
+- Hover over a changed line in a modified text file. Click **+** to stage that line or **−** to unstage it. In Split, each side acts on its own line. **Discard hunk** opens a confirmation for the unstaged block.
+- The inspector counts modified, added and deleted files. A pencil marks an edit, **+** an addition and **−** a deletion. Collapse the tree to see counts for entire folders. Hover over the author or committer for their email.
 - In **Unified** or **Split**, drag across the code, double-click a word or triple-click a line. Shift-click extends the selection. **Ctrl+C** copies the original text without line numbers or change markers. In Split, selection stays on the side where it started. Use the horizontal scrollbar or **Shift+wheel** for long lines.
 - Syntax highlighting runs locally. Click the language next to the file name to override detection. **Settings → Diff & review** controls highlighting and tab width. Very long lines, unsupported formats and large patches can use plain text. Press **F** to see the full file, **Alt+Z** to wrap and **Alt+C** to expand context.
-- Use **/** in the graph to find a commit or combine filters such as `path:src author:"Alex Kim" since:2025-01-01`. **Ctrl+Home** returns to the newest page after a jump into older history.
+- Use **/** in the graph to find a commit or combine filters such as `path:src author:"Alex Kim" since:2025-01-01`. Matches light up in place. **F3** and **Shift+F3** move between them. **Ctrl+Home** returns to the newest page after a jump into older history.
 - **Shift+click** or **Shift+Up/Down** selects a contiguous range. The inspector lists those rows and compares the first parent of the bottom row with the top row. For a root it starts from an empty tree. Across parallel histories this can include changes outside the highlighted rows. Use **V** and **=** for an exact two-tree comparison.
 - **Branch** edits the label at the selected commit. Tab switches between creating only and creating with checkout. Enter or the checkmark submits the name directly. Use **Create branch at revision** for an explicit starting revision.
 - **Logs** shows a snapshot of the latest 1,000 Git process completions in this session across the application or for this checkout. Use F5 to refresh and Copy to copy filtered entries. The Operations tab shows the profile's saved operation history.
@@ -63,7 +66,8 @@ Hold **Ctrl** or **⌘** to reveal shortcut badges beside available actions. Pre
 | Focus branches, graph, files or patch | Alt+1, Alt+2, Alt+3, Alt+4 |
 | Move through history, choose a merge parent | J/K or arrows, Alt+Down |
 | Locate HEAD, working changes, center the lane | H, W, G |
-| Search the focused pane, repeat a patch search | /, F3 or Shift+F3 |
+| Search the focused pane, next or previous match in history or a patch | /, F3 or Shift+F3 |
+| Expand or collapse all file folders in Tree view | Alt+Shift+Right or Alt+Shift+Left |
 | Open contextual actions, copy SHA, path or selected code | Shift+F10, Ctrl+C |
 | Select all code in the active pane, copy complete patch lines with markers | Ctrl+A, Ctrl+Shift+C |
 | Previous or next file, select patch lines | P/N, Shift+Up or Shift+Down |

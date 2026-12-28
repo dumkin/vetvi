@@ -8,9 +8,10 @@ This is the first local pre-release. The owner has deferred the license choice u
 
 - Hold Ctrl or ⌘ for shortcut badges, search by action or key and customize the [profile keymap](docs/shortcuts.md). Inspect defaults and validate files from the CLI.
 - Group recent repositories, pin tabs, switch by recency, preview changes in linked worktrees and fetch in the background.
-- Find commits by path, author, date and revision. Jump to distant commits with a bounded history window.
+- Find commits by path, author, date and revision. Step between matches directly in the graph and preview each result in the inspector.
+- Keep local changes above the graph and jump to their base commit. Expand or collapse the whole file tree, check file counts by change type and hover over commit identities for email addresses.
 - Expand patch context, wrap long lines, search the full file, return from blame and update a saved review after a branch moves.
-- Stage a selection, folder, hunk or whole file. Keep separate commit and amend drafts per branch. Stash selected paths or restore one file from a stash.
+- Stage or unstage a line, selection, folder, hunk or whole file. Review a confirmation before discarding a hunk. Keep separate commit and amend drafts per branch. Stash selected paths or restore one file from a stash.
 - Check the actual push destination and inspect a remote after an ambiguous response. Inspect fetch results per remote.
 - Resolve individual conflict lines with a base view, edit a rebase plan and prepare a squash or fixup from the graph.
 - Initialize a folder with existing files, review nested repositories and edit the initial branch before creating anything.

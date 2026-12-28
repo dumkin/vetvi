@@ -12,12 +12,62 @@ pub(crate) struct Finder {
     open_when_ready: bool,
     error: Option<String>,
     selected: Option<usize>,
+    matches: HashMap<String, usize>,
+    jumping: Option<String>,
+    remembered: bool,
+    filters: bool,
+    show_list: bool,
     scroll: UniformListScrollHandle,
 }
 impl Finder {
     fn count(&self) -> usize {
         self.exact.len() + self.results.commits.len()
     }
+    fn oid(&self, index: usize) -> Option<&str> {
+        result_oid(&self.exact, &self.results, index)
+    }
+    pub(super) fn matched(&self, oid: &str) -> Option<bool> {
+        (!self.matches.is_empty()).then(|| self.matches.contains_key(oid))
+    }
+    pub(crate) fn sync_selection(&mut self, oid: &str) {
+        self.jumping = None;
+        if self.selected.and_then(|i| self.oid(i)) != Some(oid) {
+            self.selected = self.matches.get(oid).copied();
+            if let Some(i) = self.selected {
+                self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+            }
+        }
+    }
+    fn cancel_jump(&mut self, tab: &mut Tab) {
+        if let Some(oid) = self.jumping.take()
+            && tab.target.as_ref() == Some(&oid)
+        {
+            tab.stop_jump();
+        }
+    }
+}
+
+fn result_oid<'a>(
+    exact: &'a [(String, String)],
+    results: &'a read::SearchResults,
+    index: usize,
+) -> Option<&'a str> {
+    if let Some((_, oid)) = exact.get(index) {
+        Some(oid)
+    } else {
+        Some(&results.commits.get(index.checked_sub(exact.len())?)?.oid)
+    }
+}
+
+fn step_index(current: Option<usize>, count: usize, step: isize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match current {
+        None if step < 0 => last,
+        None => 0,
+        Some(0) if step == -1 => last,
+        Some(i) if i == last && step == 1 => 0,
+        Some(i) => i.saturating_add_signed(step).min(last),
+    })
 }
 
 fn id_query(query: &str) -> bool {
@@ -61,6 +111,13 @@ impl Gitik {
             self.run("Back to graph", w, cx);
         }
         self.t.focus = Focus::Graph;
+        if let Some(f) = &self.finder {
+            f.input.update(cx, |input, cx| {
+                input.focus(w, cx);
+                input.select_all(w, cx);
+            });
+            return;
+        }
         let input = field(
             "Find a message, SHA, ref or author…",
             self.t.last_query.clone(),
@@ -78,6 +135,11 @@ impl Gitik {
             exact: Vec::new(),
             busy: false,
             selected: None,
+            matches: HashMap::new(),
+            jumping: None,
+            remembered: false,
+            filters: false,
+            show_list: false,
             open_when_ready: false,
             error: None,
             scroll: Default::default(),
@@ -95,10 +157,13 @@ impl Gitik {
     }
     fn queue_search(&mut self, w: &Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.finder else { return };
+        f.cancel_jump(&mut self.t);
         f.token.cancel();
         f.token = Arc::default();
         f.selected = None;
         f.exact.clear();
+        f.matches.clear();
+        f.show_list = false;
         f.error = None;
         f.open_when_ready = false;
         f.results = Default::default();
@@ -131,6 +196,19 @@ impl Gitik {
             }
         }
         let root = self.t.path.clone();
+        // A complete ID already in the graph identifies exactly one commit.
+        // Avoid scanning all log messages after pasting a SHA from the UI.
+        let loaded = if f.exact.is_empty() && matches!(query.len(), 40 | 64) && id_query(&query) {
+            self.t
+                .graph
+                .positions
+                .get(&query.to_ascii_lowercase())
+                .and_then(|&i| self.t.commits.get(i))
+                .filter(|c| c.oid.eq_ignore_ascii_case(&query))
+                .cloned()
+        } else {
+            None
+        };
         let tick = f.token.clone();
         cx.spawn(async move |this, cx| {
             loop {
@@ -160,16 +238,24 @@ impl Gitik {
         .detach();
         let token = f.token.clone();
         cx.spawn_in(w, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(180))
-                .await;
-            if token.cancelled() {
-                return;
-            }
-            let request = token.clone();
-            let result = cx
-                .background_spawn(async move { read::search_history(&root, &spec, 500, &request) })
-                .await;
+            let result = if let Some(commit) = loaded {
+                Ok(read::SearchResults {
+                    commits: vec![commit],
+                    more: false,
+                })
+            } else {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                if token.cancelled() {
+                    return;
+                }
+                let request = token.clone();
+                cx.background_spawn(
+                    async move { read::search_history(&root, &spec, 500, &request) },
+                )
+                .await
+            };
             if token.cancelled() {
                 return;
             }
@@ -183,6 +269,9 @@ impl Gitik {
                     Ok(mut results) => {
                         let choose = rank_matches(&query, &f.exact, &mut results);
                         f.results = results;
+                        if choose {
+                            f.show_list = true;
+                        }
                         if !choose && f.selected.is_none() && f.count() > 0 {
                             f.selected = Some(0);
                         }
@@ -190,16 +279,68 @@ impl Gitik {
                     Err(e) if f.exact.is_empty() => f.error = Some(e.to_string()),
                     Err(e) => s.message = e.to_string(),
                 }
-                if f.open_when_ready
-                    && f.input.read(cx).focus_handle(cx).is_focused(w)
-                    && s.menu.is_none()
-                {
-                    s.open_match(w, cx);
+                f.matches = (0..f.count())
+                    .filter_map(|i| Some((f.oid(i)?.to_owned(), i)))
+                    .collect();
+                if f.input.read(cx).focus_handle(cx).is_focused(w) && s.menu.is_none() {
+                    if f.open_when_ready {
+                        s.open_match(w, cx);
+                    } else {
+                        s.preview_match(w, cx);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+    fn preview_match(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.finder else { return };
+        let Some(index) = f.selected else { return };
+        if let Some((name, oid)) = f.exact.get(index)
+            && !self
+                .t
+                .refs
+                .iter()
+                .any(|r| r.full_name == *name && r.oid == *oid)
+        {
+            self.queue_search(w, cx);
+            self.message = "Reference changed. Check the updated matches.".into();
+            return;
+        }
+        let Some(oid) = f.oid(index).map(str::to_owned) else {
+            return;
+        };
+        if f.jumping.as_ref() == Some(&oid) && self.t.target.as_ref() == Some(&oid) {
+            return;
+        }
+        let remember = !f.remembered;
+        f.remembered = true;
+        f.jumping = Some(oid.clone());
+        if remember {
+            self.remember_visit();
+        }
+        self.seek(oid, w, cx);
+    }
+    pub(crate) fn step_commit_match(
+        &mut self,
+        step: isize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(f) = &mut self.finder else {
+            self.find_commits(w, cx);
+            return;
+        };
+        let Some(index) = step_index(f.selected, f.count(), step) else {
+            return;
+        };
+        f.open_when_ready = false;
+        f.selected = Some(index);
+        f.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        f.input.update(cx, |input, cx| input.focus(w, cx));
+        self.preview_match(w, cx);
+        cx.notify();
     }
     fn open_match(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.finder else { return };
@@ -222,20 +363,26 @@ impl Gitik {
             f.open_when_ready = true;
             return;
         }
-        let Some(i) = f.selected else { return };
-        let Some(oid) = f
-            .results
-            .commits
-            .get(i - f.exact.len())
-            .map(|c| c.oid.clone())
-        else {
+        let Some(oid) = f.selected.and_then(|i| f.oid(i)).map(str::to_owned) else {
             return;
         };
+        let selected =
+            matches!(&self.t.request, Some(Review::Commit { oid: active, .. }) if active == &oid);
+        // Accepting a pending preview lets the history reader finish that jump.
+        // Closing with Escape still cancels it.
+        let pending = f.jumping.as_ref() == Some(&oid) && self.t.target.as_ref() == Some(&oid);
+        if pending {
+            f.jumping = None;
+        }
         self.end_search(w, cx);
-        self.jump(oid, w, cx);
+        if !selected && !pending {
+            self.jump(oid, w, cx);
+        }
     }
-    fn end_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.finder = None;
+    pub(crate) fn end_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut f) = self.finder.take() {
+            f.cancel_jump(&mut self.t);
+        }
         self.focus.focus(w, cx);
         cx.notify();
     }
@@ -245,7 +392,7 @@ impl Gitik {
             .is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(w))
     }
     pub fn search_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = &mut self.finder else { return };
+        let Some(f) = &self.finder else { return };
         if f.input.read(cx).is_composing() {
             return;
         }
@@ -260,106 +407,187 @@ impl Gitik {
                     "pageup" => -10,
                     _ => 10,
                 };
-                if f.count() > 0 {
-                    let last = f.count() - 1;
-                    let index = match f.selected {
-                        Some(current) => current.saturating_add_signed(step).min(last),
-                        None if step < 0 => last,
-                        None => 0,
-                    };
-                    f.open_when_ready = false;
-                    f.selected = Some(index);
-                    f.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
-                }
-                cx.notify();
+                self.step_commit_match(step, w, cx);
             }
-            _ => return,
+            _ => match self.in_search_shortcut(e) {
+                Some("Next matching commit") => self.step_commit_match(1, w, cx),
+                Some("Previous matching commit") => self.step_commit_match(-1, w, cx),
+                Some("Find commit") => self.find_commits(w, cx),
+                _ => return,
+            },
         }
         w.prevent_default();
         cx.stop_propagation();
     }
     pub(super) fn finder_view(&self, f: &Finder, c: Paint, width: f32, cx: &Context<Self>) -> Div {
         let count = f.count();
-        let status = if count > 0 && f.selected.is_none() {
-            "Choose with ↑ ↓".into()
-        } else if f.busy {
+        let status = if f.busy && width > 520. {
             format!("Searching · {}", f.token.scanned())
-        } else if f.error.is_some() {
+        } else if f.busy {
+            "…".into()
+        } else if self.t.last_query.is_empty() || f.error.is_some() {
             String::new()
-        } else if self.t.last_query.is_empty() {
-            "History".into()
-        } else if f.results.more {
-            format!("First {count} · refine search")
+        } else if count == 0 {
+            "No matches".into()
         } else {
-            format!("{count} {}", if count == 1 { "match" } else { "matches" })
+            let suffix = if f.results.more { "+" } else { "" };
+            if let Some(i) = f.selected {
+                format!("{} / {count}{suffix}", i + 1)
+            } else {
+                format!("{count}{suffix} matches")
+            }
         };
-        let mut panel = col().flex_1().min_w_0().overflow_hidden().child(
+        let toggle = |title: &'static str, glyph, get: fn(&mut Finder) -> &mut bool, expanded| {
             line()
-                .h(px(45.))
-                .px_2()
-                .gap_2()
-                .bg(rgb(c.panel))
-                .child(icon("search"))
-                .child(div().flex_1().min_w_0().child(Input::new(&f.input)))
-                .child(txt(status).text_color(rgb(c.link)))
-                .child(
-                    line()
-                        .id("close-search")
-                        .p_1()
-                        .cursor_pointer()
-                        .child(icon("x"))
-                        .on_click(cx.listener(|s, _, w, cx| s.end_search(w, cx)))
-                        .tooltip(|w, cx| Tooltip::new("Close search").build(w, cx)),
-                ),
-        );
-        let mut filters = line()
-            .bg(rgb(c.panel))
-            .h(px(32.))
-            .pl_2()
+                .id(title)
+                .role(Role::Button)
+                .aria_label(title)
+                .aria_expanded(expanded)
+                .p_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(expanded, |v| v.text_color(rgb(c.link)).bg(rgb(c.select)))
+                .hover(move |el| el.bg(rgb(c.hover)))
+                .child(icon(glyph))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if let Some(f) = &mut s.finder {
+                        let flag = get(f);
+                        *flag = !*flag;
+                        f.input.update(cx, |input, cx| input.focus(w, cx));
+                        cx.notify();
+                    }
+                }))
+                .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+        };
+        let mut bar = line()
+            .h(px(41.))
+            .px_2()
             .gap_1()
-            .overflow_hidden();
-        for name in ["path:", "author:", "ref:", "since:", "until:"] {
-            filters = filters.child(
+            .bg(rgb(tint(c.panel, c.link, 9)))
+            .when(width > 440., |v| v.child(icon("search")))
+            .child(div().flex_1().min_w_0().mr_1().child(Input::new(&f.input)))
+            .child(
+                txt(status)
+                    .id("match-count")
+                    .text_size(px(12.))
+                    .text_color(rgb(if count == 0 && !f.busy { c.gold } else { c.txt }))
+                    .when(width > 440., |v| v.min_w(px(52.)).text_center())
+                    .when(f.results.more, |v| {
+                        v.tooltip(|w, cx| {
+                            Tooltip::new("More matches available. Narrow the search with filters.")
+                                .build(w, cx)
+                        })
+                    })
+                    .when(count > 0 && f.selected.is_none(), |v| {
+                        v.tooltip(|w, cx| Tooltip::new("Choose a match with ↑ ↓").build(w, cx))
+                    }),
+            );
+        if width > 360. {
+            bar = bar.child(toggle(
+                "Search filters",
+                "list-filter",
+                |f| &mut f.filters,
+                f.filters,
+            ));
+        }
+        if count > 0 {
+            bar = bar
+                .child(toggle(
+                    "Matching commits",
+                    "list",
+                    |f| &mut f.show_list,
+                    f.show_list,
+                ))
+                .child(tool("chevron-up", "", "Previous matching commit", c, cx).px_1())
+                .child(tool("chevron-down", "", "Next matching commit", c, cx).px_1());
+        } else if width > 360. {
+            // Keep the field and filters in place as the query changes.
+            for key in ["list", "chevron-up", "chevron-down"] {
+                bar = bar.child(line().p_1().opacity(0.4).child(icon(key)));
+            }
+        }
+        bar = bar.child(
+            line()
+                .id("close-search")
+                .role(Role::Button)
+                .aria_label("Close search")
+                .p_1()
+                .rounded_sm()
+                .hover(move |el| el.bg(rgb(c.hover)))
+                .cursor_pointer()
+                .child(icon("x"))
+                .on_click(cx.listener(|s, _, w, cx| s.end_search(w, cx)))
+                .tooltip(|w, cx| Tooltip::new("Close search    Esc").build(w, cx)),
+        );
+        let mut panel = col()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(rgb(c.edge))
+            .child(bar);
+        if f.filters {
+            let mut filters = line()
+                .bg(rgb(c.panel))
+                .h(px(32.))
+                .pl_2()
+                .gap_1()
+                .overflow_hidden();
+            for name in ["path:", "author:", "ref:", "since:", "until:"] {
+                filters = filters.child(
+                    line()
+                        .id(name)
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .text_color(rgb(c.link))
+                        .bg(rgb(c.bg))
+                        .hover(move |el| el.bg(rgb(c.select)))
+                        .child(name)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if let Some(f) = &s.finder {
+                                f.input.update(cx, |input, cx| {
+                                    let text = format!("{} {name}", input.value().trim())
+                                        .trim_start()
+                                        .to_owned();
+                                    input.set_value(text, w, cx);
+                                    input.focus(w, cx);
+                                });
+                            }
+                        })),
+                );
+            }
+            panel = panel.child(filters);
+        }
+        if let Some(error) = &f.error {
+            return panel.child(txt(error.clone()).px_2().py_1().text_color(rgb(c.gold)));
+        }
+        if let Some(id) = f.selected.and_then(|i| f.oid(i))
+            && !self.t.graph.positions.contains_key(id)
+            && !f.busy
+        {
+            let label = if self.t.target.as_deref() == Some(id) {
+                format!("Locating {} in history…", short(id))
+            } else {
+                format!("{} is outside the visible history", short(id))
+            };
+            panel = panel.child(
                 line()
-                    .id(name)
-                    .cursor_pointer()
                     .px_2()
                     .py_1()
-                    .rounded_sm()
-                    .text_color(rgb(c.link))
-                    .bg(rgb(c.bg))
-                    .hover(move |el| el.bg(rgb(c.select)))
-                    .child(name)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if let Some(f) = &s.finder {
-                            f.input.update(cx, |input, cx| {
-                                let text = format!("{} {name}", input.value().trim())
-                                    .trim_start()
-                                    .to_owned();
-                                input.set_value(text, w, cx);
-                                input.focus(w, cx);
-                            });
-                        }
-                    })),
+                    .gap_2()
+                    .bg(rgb(c.panel))
+                    .child(txt(label).text_color(rgb(c.gold)))
+                    .when(self.t.solo.is_some() || !self.t.hidden.is_empty(), |v| {
+                        v.child(
+                            button("show-search-history", Action::Run("Show all"), c, cx)
+                                .child("Show all"),
+                        )
+                    }),
             );
         }
-        panel = panel.child(filters);
-        if let Some(error) = &f.error {
-            return panel.child(div().p_3().text_color(rgb(c.gold)).child(error.clone()));
-        }
-        if count == 0 {
-            let help = if f.busy {
-                "Searching local history…"
-            } else if self.t.last_query.is_empty() {
-                "Combine filters with message text. Quote names containing spaces."
-            } else {
-                "No matching commits. Check the path, revision and dates."
-            };
-            return panel.child(div().p_3().child(help)).child(
-                mono("path:src ref:main since:2025-01-01 author:\"Alex Kim\"")
-                    .text_color(rgb(c.muted))
-                    .px_3(),
-            );
+        if count == 0 || !f.show_list {
+            return panel;
         }
         let list = uniform_list(
             "found-commits",
@@ -388,6 +616,9 @@ impl Gitik {
                         Some(
                             line()
                                 .id(("match", i))
+                                .role(Role::ListItem)
+                                .aria_selected(f.selected == Some(i))
+                                .aria_label(format!("{id} {subject} {author}"))
                                 .w_full()
                                 .h(px(s.density))
                                 .px_2()
@@ -405,10 +636,15 @@ impl Gitik {
                                 .when(width > 620., |v| {
                                     v.child(txt(date).w(px(123.)).text_color(rgb(c.muted)))
                                 })
-                                .on_click(cx.listener(move |s, _, w, cx| {
+                                .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                                     if let Some(f) = &mut s.finder {
                                         f.selected = Some(i);
-                                        s.open_match(w, cx);
+                                        if e.click_count() >= 2 {
+                                            s.open_match(w, cx);
+                                        } else {
+                                            f.input.update(cx, |input, cx| input.focus(w, cx));
+                                            s.preview_match(w, cx);
+                                        }
                                     }
                                 })),
                         )
@@ -418,13 +654,25 @@ impl Gitik {
         )
         .track_scroll(&f.scroll)
         .size_full();
-        panel.child(div().flex_1().min_h_0().child(list))
+        panel.child(div().h(px(count.min(4) as f32 * self.density)).child(list))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{rank_matches, read};
+    use super::{rank_matches, read, result_oid, step_index};
+
+    #[test]
+    fn match_navigation_wraps_without_choosing_an_ambiguous_target_on_its_own() {
+        assert_eq!(step_index(None, 0, 1), None);
+        assert_eq!(step_index(None, 3, -1), Some(2));
+        assert_eq!(step_index(None, 3, 1), Some(0));
+        assert_eq!(step_index(Some(2), 3, 1), Some(0));
+        assert_eq!(step_index(Some(0), 3, -1), Some(2));
+        assert_eq!(step_index(Some(0), 1, 1), Some(0));
+        assert_eq!(step_index(Some(1), 3, 10), Some(2));
+        assert_eq!(step_index(Some(1), 3, -10), Some(0));
+    }
 
     #[test]
     fn ambiguous_targets_need_an_explicit_choice() {
@@ -448,6 +696,10 @@ mod tests {
             ("refs/tags/tip".into(), "00000".into()),
         ];
         assert!(rank_matches("tip", &exact, &mut results));
+        assert_eq!(result_oid(&exact, &results, 0), Some("00000"));
+        assert_eq!(result_oid(&exact, &results, 1), Some("00000"));
+        assert_eq!(result_oid(&exact, &results, 2), Some("abcd2"));
+        assert_eq!(result_oid(&exact, &results, 4), None);
         assert_eq!(results.commits.len(), 2);
         assert!(!rank_matches("tip", &exact[..1], &mut results));
     }

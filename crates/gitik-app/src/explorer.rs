@@ -32,6 +32,8 @@ pub struct Explorer {
     pub row: usize,
     pub scroll: UniformListScrollHandle,
     pub files: Vec<FileRow>,
+    pub changes: Changes,
+    pub has_folders: bool,
     pub staged: usize,
     pub unstaged: usize,
     pub pos: usize,
@@ -42,10 +44,77 @@ pub enum FileRow {
         key: String,
         title: String,
         depth: usize,
-        count: usize,
+        changes: Changes,
+        collision: bool,
     },
     File(usize, usize),
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+    Conflict,
+}
+impl Change {
+    pub fn from_status(status: char) -> Self {
+        match status {
+            '+' | 'A' | '?' => Self::Added,
+            'D' => Self::Deleted,
+            'R' => Self::Renamed,
+            'C' => Self::Copied,
+            'U' => Self::Conflict,
+            _ => Self::Modified,
+        }
+    }
+}
+
+/// File counts, independent of patch size and of which folders are open.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub struct Changes([usize; 6]);
+impl Changes {
+    pub fn add(&mut self, status: char) {
+        self.0[Change::from_status(status) as usize] += 1;
+    }
+    pub fn total(&self) -> usize {
+        self.0.iter().sum()
+    }
+    pub fn groups(&self) -> impl Iterator<Item = (Change, usize)> {
+        use Change::*;
+        [Modified, Added, Deleted, Renamed, Copied, Conflict]
+            .into_iter()
+            .filter_map(|kind| {
+                let count = self.0[kind as usize];
+                (count > 0).then_some((kind, count))
+            })
+    }
+}
+/// An alias group can name a single index entry or an entire directory
+/// (trailing slash). Avoid scanning all groups for every row in a big tree.
+pub struct Collisions<'a>(HashSet<&'a str>);
+
+impl<'a> Collisions<'a> {
+    pub fn new(status: &'a read::Status) -> Self {
+        Self(
+            status
+                .collisions
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect(),
+        )
+    }
+    pub fn contains(&self, path: &str) -> bool {
+        !self.0.is_empty()
+            && (self.0.contains(path)
+                || path
+                    .match_indices('/')
+                    .any(|(i, _)| self.0.contains(&path[..=i])))
+    }
+}
+
 impl FileItem {
     pub fn section(&self) -> &'static str {
         if self.conflict {
@@ -297,6 +366,22 @@ impl Tab {
                 .unwrap_or(Action::Nav(navigation::Command::Menu(pos))),
         })
     }
+    pub fn selection_collides(&self) -> bool {
+        let ex = &self.explorer;
+        if !ex.selected_files.is_empty() {
+            return ex
+                .selected_files
+                .iter()
+                .any(|&i| self.files.get(i).is_some_and(|f| f.collision));
+        }
+        if self.focus == Focus::Files
+            && let Some(FileRow::Heading { collision, .. }) = ex.files.get(ex.pos)
+        {
+            return *collision;
+        }
+        self.item().is_some_and(|f| f.collision)
+    }
+
     /// Labels for the inspector must describe what Stage and Unstage
     /// actually affect, especially for a mixed multi-selection.
     pub fn index_counts(&self) -> (usize, usize) {
@@ -313,11 +398,11 @@ impl Tab {
             return counts;
         }
         if self.focus == Focus::Files
-            && let Some(FileRow::Heading { key, count, .. }) = ex.files.get(ex.pos)
+            && let Some(FileRow::Heading { key, changes, .. }) = ex.files.get(ex.pos)
         {
             return match key.split('/').next() {
-                Some("Staged") => (0, *count),
-                Some("Unstaged" | "Untracked") => (*count, 0),
+                Some("Staged") => (0, changes.total()),
+                Some("Unstaged" | "Untracked") => (changes.total(), 0),
                 _ => (0, 0),
             };
         }
@@ -333,9 +418,17 @@ impl Tab {
         ex.files.clear();
         ex.staged = 0;
         ex.unstaged = 0;
-        let mut order = (0..self.files.len())
-            .filter(|&i| self.progress.visible(i))
-            .collect::<Vec<_>>();
+        ex.has_folders = false;
+        ex.changes = Changes::default();
+        // The inspector summarizes the entire comparison. Folder counts
+        // below describe the paths that passed the review filter.
+        let mut order = Vec::with_capacity(self.files.len());
+        for (i, f) in self.files.iter().enumerate() {
+            ex.changes.add(f.status);
+            if self.progress.visible(i) {
+                order.push(i);
+            }
+        }
         if tree {
             order.sort_by(|&a, &b| {
                 let x = &self.files[a];
@@ -353,7 +446,7 @@ impl Tab {
             });
         }
         let mut heads: Vec<usize> = vec![];
-        for i in order {
+        'files: for i in order {
             let f = &self.files[i];
             match f.index_action() {
                 Some("Stage") => ex.unstaged += 1,
@@ -363,50 +456,86 @@ impl Tab {
             let sec = f.section();
             let mut key = sec.to_owned();
             let mut depth = 0;
-            let mut hide = false;
             let groups = (!sec.is_empty()).then_some(sec).into_iter();
             let path = tree
                 .then(|| f.path.rsplit_once('/').map(|(dir, _)| dir))
                 .flatten();
+            ex.has_folders |= path.is_some();
             for name in groups.chain(path.into_iter().flat_map(|v| v.split('/'))) {
                 if depth != 0 || sec.is_empty() {
                     key.push('/');
                     key.push_str(name);
                 }
-                if !hide {
-                    let mut seen = false;
-                    if let Some(&n) = heads.get(depth)
-                        && let FileRow::Heading {
-                            key: old, count, ..
-                        } = &mut ex.files[n]
-                        && old == &key
-                    {
-                        *count += 1;
-                        seen = true;
-                    }
-                    if !seen {
-                        heads.truncate(depth);
-                        heads.push(ex.files.len());
-                        ex.files.push(FileRow::Heading {
-                            key: key.clone(),
-                            title: name.to_owned(),
-                            depth,
-                            count: 1,
-                        });
-                    }
-                    hide = ex.folded.contains(&key);
+                if let Some(&n) = heads.get(depth)
+                    && let FileRow::Heading {
+                        key: old,
+                        changes,
+                        collision,
+                        ..
+                    } = &mut ex.files[n]
+                    && old == &key
+                {
+                    changes.add(f.status);
+                    *collision |= f.collision;
+                } else {
+                    heads.truncate(depth);
+                    heads.push(ex.files.len());
+                    let mut changes = Changes::default();
+                    changes.add(f.status);
+                    ex.files.push(FileRow::Heading {
+                        key: key.clone(),
+                        title: name.to_owned(),
+                        depth,
+                        changes,
+                        collision: f.collision,
+                    });
+                }
+                if ex.folded.contains(&key) {
+                    continue 'files;
                 }
                 depth += 1;
             }
-            if !hide {
-                ex.files.push(FileRow::File(i, depth));
-            }
+            ex.files.push(FileRow::File(i, depth));
         }
         ex.pos = ex
             .files
             .iter()
             .position(|r| matches!(r,FileRow::File(i,_) if *i==self.file))
+            .or_else(|| {
+                let file = self.files.get(self.file)?;
+                ex.files.iter().position(|row| {
+                    matches!(row, FileRow::Heading { key, .. } if ex.folded.contains(key) && file.in_folder(key))
+                })
+            })
             .unwrap_or(0);
+    }
+    pub fn fold_folders(&mut self, collapse: bool) {
+        // The working tree and a review share the panel, but have independent
+        // folder keys. Keep section headings visible even when collapsing.
+        let working = self.files.iter().any(|f| !f.section().is_empty());
+        self.explorer
+            .folded
+            .retain(|key| key.starts_with('/') == working);
+        if collapse {
+            let mut key = String::new();
+            for f in &self.files {
+                let Some((folders, _)) = f.path.rsplit_once('/') else {
+                    continue;
+                };
+                key.clear();
+                key.push_str(f.section());
+                for part in folders.split('/') {
+                    key.push('/');
+                    key.push_str(part);
+                    if !self.explorer.folded.contains(&key) {
+                        self.explorer.folded.insert(key.clone());
+                    }
+                }
+            }
+        }
+        self.build_files(true);
+        self.files_scroll
+            .scroll_to_item(self.explorer.pos, ScrollStrategy::Nearest);
     }
     pub fn show_file(&mut self, tree: bool) {
         if let Some(n) = self
@@ -446,7 +575,77 @@ impl Tab {
 }
 #[cfg(test)]
 mod tests {
-    use super::{FileItem, FileRow, Mode, Tab};
+    use super::{Change, FileItem, FileRow, Mode, Tab};
+    #[test]
+    fn a_collapsed_review_keeps_recursive_counts_and_the_selected_path() {
+        let mut tab = Tab::default();
+        for (index, (status, path)) in [
+            ('A', "src/nested/a"),
+            ('D', "src/nested/b"),
+            ('M', "src/main"),
+            ('R', "lib/new"),
+            ('C', "lib/copy"),
+            ('M', "README.md"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tab.files.push(FileItem {
+                path: path.into(),
+                status,
+                mode: None,
+                index,
+                conflict: false,
+                collision: false,
+            });
+        }
+        tab.file = 1;
+        tab.explorer.folded.insert("Staged/src".into());
+        tab.build_files(true);
+        let counts = tab.explorer.changes;
+        assert_eq!(counts.total(), 6);
+        assert_eq!(
+            counts.groups().collect::<Vec<_>>(),
+            [
+                (Change::Modified, 2),
+                (Change::Added, 1),
+                (Change::Deleted, 1),
+                (Change::Renamed, 1),
+                (Change::Copied, 1)
+            ]
+        );
+        tab.fold_folders(true);
+        assert_eq!(tab.explorer.files.len(), 3);
+        assert!(tab.explorer.folded.contains("/src/nested"));
+        assert_eq!(tab.explorer.changes, counts);
+        let FileRow::Heading { key, changes, .. } = &tab.explorer.files[tab.explorer.pos] else {
+            panic!("lost selected folder")
+        };
+        assert_eq!(key, "/src");
+        assert_eq!(
+            changes.groups().collect::<Vec<_>>(),
+            [
+                (Change::Modified, 1),
+                (Change::Added, 1),
+                (Change::Deleted, 1)
+            ]
+        );
+        tab.fold_folders(false);
+        assert!(tab.explorer.folded.contains("Staged/src"));
+        assert!(matches!(
+            tab.explorer.files[tab.explorer.pos],
+            FileRow::File(1, _)
+        ));
+        tab.build_files(false);
+        assert_eq!(tab.explorer.files.len(), 6);
+        assert!(!tab.explorer.has_folders);
+        assert_eq!(tab.explorer.changes, counts);
+        tab.progress.filter = crate::progress::Filter::Changed;
+        tab.build_files(true);
+        assert!(tab.explorer.files.is_empty());
+        assert_eq!(tab.explorer.changes, counts);
+    }
+
     #[test]
     fn group_partial_and_keep_source_indices() {
         let mut t = Tab::default();
@@ -465,6 +664,7 @@ mod tests {
                 mode: Some(mode),
                 status: 'M',
                 conflict: false,
+                collision: false,
             });
         }
         t.build_files(true);
@@ -508,9 +708,19 @@ mod tests {
         assert_eq!(indices(&t), [3, 2]);
         assert!(matches!(
             t.explorer.files[1],
-            FileRow::Heading { count: 2, .. }
+            FileRow::Heading { changes, .. } if changes.total() == 2
         ));
         t.build_files(false);
         assert_eq!(indices(&t), [0, 1, 2, 3]);
+        t.file = 2;
+        t.fold_folders(true);
+        assert_eq!(indices(&t), [3]);
+        assert_eq!(t.index_counts(), (0, 1));
+        t.fold_folders(false);
+        assert_eq!(indices(&t), [1, 0, 3, 2]);
+        assert!(matches!(
+            t.explorer.files[t.explorer.pos],
+            FileRow::File(2, _)
+        ));
     }
 }

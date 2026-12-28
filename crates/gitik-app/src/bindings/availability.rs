@@ -5,6 +5,9 @@ use super::*;
 impl Gitik {
     pub(crate) fn offers_action(&self, title: &str) -> bool {
         match title {
+            "Expand all folders" | "Collapse all folders" => {
+                self.tree && self.t.explorer.has_folders
+            }
             "Stop clone" => self
                 .cloning
                 .as_ref()
@@ -106,6 +109,7 @@ mod tests {
                 status: 'M',
                 mode: Some(Mode::Staged),
                 conflict: false,
+                collision: false,
             }],
             ..Default::default()
         };

@@ -330,7 +330,6 @@ impl Gitik {
             && self.activity.is_none()
             && self.pull_picker.is_none()
             && self.columns.picker.is_none()
-            && self.finder.is_none()
             && self.edit_branch.is_none()
             && self.focus.is_focused(w))
         .then_some(self.t.focus);

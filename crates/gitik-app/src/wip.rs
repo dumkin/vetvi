@@ -11,6 +11,7 @@ pub struct Work {
     pub branch: String,
     pub count: usize,
     pub conflicts: usize,
+    pub changes: explorer::Changes,
 }
 pub struct Preview {
     pub work: Work,
@@ -19,6 +20,18 @@ pub struct Preview {
 
 impl Work {
     pub fn new(path: &Path, root: &Path, key: &str, status: &read::Status) -> Self {
+        // Porcelain provides one record per path. A partially staged file can
+        // have two rows in the inspector but must count only once in WIP.
+        let mut changes = explorer::Changes::default();
+        for f in &status.files {
+            changes.add(if f.conflict {
+                'U'
+            } else if f.staged() && matches!(f.worktree, '.' | 'M') {
+                f.index
+            } else {
+                f.worktree
+            });
+        }
         Self {
             path: path.to_owned(),
             root: root.to_owned(),
@@ -30,6 +43,7 @@ impl Work {
                 .unwrap_or_else(|| "Detached HEAD".into()),
             count: status.files.len(),
             conflicts: status.files.iter().filter(|f| f.conflict).count(),
+            changes,
         }
     }
     pub fn verify(&self) -> Result<()> {
@@ -69,16 +83,23 @@ impl WorkRows {
     }
 }
 impl Tab {
+    /// The current checkout stays reachable even in a history window that
+    /// does not contain HEAD. Other checkouts remain attached to their base.
+    pub fn current_work(&self) -> Option<&Work> {
+        self.work.get(&self.path).filter(|work| work.count > 0)
+    }
     pub fn work_rows(&self) -> WorkRows {
         let mut rows = self
             .work
             .values()
-            .filter(|work| work.count > 0 && self.nav_visible(&navigation::tree_key(&work.path)))
+            .filter(|work| {
+                work.root != self.path
+                    && work.count > 0
+                    && self.nav_visible(&navigation::tree_key(&work.path))
+            })
             .filter_map(|work| Some((*self.graph.positions.get(&work.head)?, work.clone())))
             .collect::<Vec<_>>();
-        rows.sort_by(|(i, a), (j, b)| {
-            (*i, a.root != self.path, &a.path).cmp(&(*j, b.root != self.path, &b.path))
-        });
+        rows.sort_by(|(i, a), (j, b)| (*i, &a.path).cmp(&(*j, &b.path)));
         WorkRows(rows)
     }
     pub fn scroll_commit(&self, row: usize, strategy: ScrollStrategy) {
@@ -86,6 +107,7 @@ impl Tab {
             .scroll_to_item(self.work_rows().visual(row), strategy);
     }
     pub fn working_files(status: &read::Status) -> Vec<FileItem> {
+        let collisions = explorer::Collisions::new(status);
         let mut files = vec![];
         for group in 0..4 {
             for (index, f) in status.files.iter().enumerate() {
@@ -109,6 +131,7 @@ impl Tab {
                     mode,
                     status,
                     conflict: f.conflict,
+                    collision: collisions.contains(&f.path),
                 });
             }
         }
@@ -204,7 +227,75 @@ impl Gitik {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Tab, Work};
+    use super::{Tab, Work, explorer::Change, read};
+    #[test]
+    fn colliding_files_disable_whole_parent_actions_but_not_their_siblings() {
+        let mut status = read::Status::default();
+        status.collisions = vec![
+            vec!["src/Net/".into(), "src/net/".into()],
+            vec!["A".into(), "a".into()],
+        ];
+        status.files = ["src/net/a.c", "src/network/b.c", "A", "a.c"]
+            .into_iter()
+            .map(|path| read::StatusFile {
+                path: path.into(),
+                raw_path: path.as_bytes().to_vec(),
+                original_path: None,
+                raw_original_path: None,
+                index: '.',
+                worktree: 'M',
+                conflict: false,
+            })
+            .collect();
+        let mut t = Tab {
+            files: Tab::working_files(&status),
+            focus: crate::Focus::Files,
+            working: true,
+            ..Default::default()
+        };
+        t.build_files(true);
+        assert_eq!(
+            t.files.iter().map(|f| f.collision).collect::<Vec<_>>(),
+            [true, false, true, false]
+        );
+        t.fold_folders(true);
+        assert!(t.selection_collides());
+        t.file = 1;
+        t.show_file(true);
+        assert!(!t.selection_collides());
+        t.explorer.selected_files.extend([1, 2]);
+        assert!(t.selection_collides());
+    }
+
+    #[test]
+    fn wip_counts_paths_once_across_index_and_worktree() {
+        let mut status = read::Status::default();
+        for (index, worktree) in [('M', 'M'), ('A', 'M'), ('D', '.'), ('?', '?'), ('U', 'U')] {
+            let path = format!("{index}{worktree}");
+            status.files.push(read::StatusFile {
+                raw_path: path.as_bytes().to_vec(),
+                path,
+                original_path: None,
+                raw_original_path: None,
+                index,
+                worktree,
+                conflict: index == 'U',
+            });
+        }
+        let root = std::path::Path::new("checkout");
+        let work = Work::new(root, root, "id", &status);
+        assert_eq!(Tab::working_files(&status).len(), 7);
+        assert_eq!(work.count, 5);
+        assert_eq!(
+            work.changes.groups().collect::<Vec<_>>(),
+            [
+                (Change::Modified, 1),
+                (Change::Added, 2),
+                (Change::Deleted, 1),
+                (Change::Conflict, 1)
+            ]
+        );
+    }
     #[test]
     fn two_checkouts_one_parent_do_not_shift_commit_indices() {
         let mut t = Tab {
@@ -227,6 +318,7 @@ mod tests {
                     key: "".into(),
                     count: 2,
                     conflicts: 0,
+                    changes: Default::default(),
                 },
             );
             if row < usize::MAX {
@@ -234,14 +326,19 @@ mod tests {
             }
         }
         let rows = t.work_rows();
-        assert_eq!(rows.0.len(), 3);
-        assert_eq!(rows.at(0).1.unwrap().branch, "b");
-        assert_eq!(rows.at(1).1.unwrap().branch, "a");
-        assert_eq!(rows.at(4).1.unwrap().branch, "c");
+        assert_eq!(t.current_work().unwrap().branch, "b");
+        assert_eq!(rows.0.len(), 2);
+        assert_eq!(rows.at(0).1.unwrap().branch, "a");
+        assert_eq!(rows.at(3).1.unwrap().branch, "c");
         for i in 0..40 {
             let (index, w) = rows.at(rows.visual(i));
             assert_eq!(index, i);
             assert!(w.is_none());
         }
+        t.graph.positions.clear();
+        assert_eq!(t.current_work().unwrap().branch, "b");
+        assert!(t.work_rows().0.is_empty());
+        t.work.get_mut(&t.path).unwrap().count = 0;
+        assert!(t.current_work().is_none());
     }
 }

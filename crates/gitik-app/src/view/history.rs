@@ -549,6 +549,67 @@ fn middle_label(name: &str, limit: usize) -> String {
             .collect::<String>()
     )
 }
+fn current_work_row(s: &Gitik, work: &wip::Work, width: f32, c: Paint, cx: &Context<Gitik>) -> Div {
+    // This row is pinned. Show the real parent as a separate jump target,
+    // without drawing a misleading edge to the first visible commit.
+    let color = if work.conflicts > 0 { c.red } else { c.gold };
+    let caption = format!(
+        "Working tree · {}\n{}",
+        work.caption(),
+        changes::description(work.changes, c)
+    );
+    let head = work.head.clone();
+    line()
+        .w_full()
+        .h(px(s.density.max(28.)))
+        .bg(rgb(if s.t.working {
+            c.select
+        } else {
+            tint(c.bg, color, 7)
+        }))
+        .border_b_1()
+        .border_color(rgb(c.edge))
+        .child(
+            button("current-wip", Action::Run("Working tree"), c, cx)
+                .flex_1()
+                .h_full()
+                .rounded_none()
+                .aria_label(caption.clone())
+                .tooltip(move |w, cx| Tooltip::new(caption.clone()).build(w, cx))
+                .child(
+                    line()
+                        .gap_1()
+                        .text_color(rgb(color))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon("folder-open"))
+                        .child("WIP"),
+                )
+                .child(txt(work.branch.clone()).flex_shrink(1.))
+                .child(fill())
+                .when(width >= 430., |v| {
+                    v.child(changes::compact(work.changes, width - 300., c))
+                })
+                .when(width < 430., |v| {
+                    v.child(mono(work.count.to_string()).text_color(rgb(color)))
+                }),
+        )
+        .when(!head.is_empty() && width > 230., |v| {
+            v.child(
+                button("wip-base", Action::Go(head.clone()), c, cx)
+                    .h_full()
+                    .rounded_none()
+                    .text_color(rgb(c.link))
+                    .aria_label("Go to HEAD")
+                    .child(icon("git-commit-horizontal"))
+                    .child("HEAD")
+                    .when(width > 480., |v| v.child(mono(short(&head).to_owned())))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("Go to HEAD · {head}")).build(w, cx)
+                    }),
+            )
+        })
+}
+
 fn work_row(
     s: &Gitik,
     work: &wip::Work,
@@ -559,24 +620,15 @@ fn work_row(
     cx: &Context<Gitik>,
 ) -> Stateful<Div> {
     let (labels, graph, spacing) = dimensions;
-    let local = work.root == s.t.path;
-    let selected = if local {
-        s.t.working
-    } else {
+    let selected =
         s.t.linked
             .as_ref()
-            .is_some_and(|v| v.work.path == work.path)
-    };
+            .is_some_and(|v| v.work.path == work.path);
     let color = if work.conflicts > 0 { c.red } else { c.gold };
     let path = work.path.clone();
     let tooltip = format!(
-        "{}   ·   {}",
+        "{}   ·   Click to preview · Double-click to open",
         display_path(&work.root),
-        if local {
-            "Working tree"
-        } else {
-            "Click to preview · Double-click to open"
-        }
     );
     let node = &s.t.graph.nodes[row];
     let slot = node.lane.slot;
@@ -627,11 +679,7 @@ fn work_row(
     )
     .w(px(graph))
     .h_full();
-    let project = if local {
-        "Working tree".to_owned()
-    } else {
-        name(&work.path)
-    };
+    let project = name(&work.path);
     line()
         .id(("dirty-tree", visual))
         .role(Role::ListItem)
@@ -647,7 +695,7 @@ fn work_row(
         .hover(move |el| el.bg(rgb(c.hover)))
         .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-            if e.click_count() >= 2 && !local {
+            if e.click_count() >= 2 {
                 s.open(path.clone(), w, cx);
             } else {
                 s.inspect_tree(path.clone(), w, cx);
@@ -1135,6 +1183,9 @@ impl Gitik {
                 cx.notify();
             }))
             .child(header(layout, self.t.topo, c, cx));
+        if let Some(work) = self.t.current_work() {
+            container = container.child(current_work_row(self, work, width, c, cx));
+        }
         let skipped = self.t.history.start.visible_offset();
         if skipped > 0 {
             container = container.child(
@@ -1214,6 +1265,7 @@ impl Gitik {
                                 .child("Load more commits…");
                         };
                         let selected = s.t.range_selected(i);
+                        let matched = s.finder.as_ref().and_then(|f| f.matched(&commit.oid));
                         let mut node = s.t.graph.nodes[i].clone();
                         if visual > 0 && work.at(visual - 1).1.is_some() {
                             node.incoming = true;
@@ -1300,6 +1352,24 @@ impl Gitik {
                             .w_full()
                             .h(px(s.density))
                             .cursor_pointer()
+                            .when(matched == Some(false) && !selected, |v| {
+                                v.opacity(if c.dark { 0.5 } else { 0.6 })
+                                    .hover(|el| el.opacity(1.))
+                            })
+                            .when(matched == Some(true), |v| {
+                                v.relative()
+                                    .bg(rgb(tint(c.bg, c.gold, 11)))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(px(3.))
+                                            .bg(rgb(c.gold)),
+                                    )
+                            })
                             .when(selected, |v| {
                                 v.bg(rgb(c.select)).font_weight(FontWeight::MEDIUM)
                             })
@@ -1376,7 +1446,13 @@ impl Gitik {
                                     mono(short(&commit.oid).to_owned())
                                         .pl(px(8.))
                                         .w(px(layout.width(Column::Sha)))
-                                        .text_color(rgb(if selected { c.txt } else { c.muted })),
+                                        .text_color(rgb(if matched == Some(true) {
+                                            c.gold
+                                        } else if selected {
+                                            c.txt
+                                        } else {
+                                            c.muted
+                                        })),
                                 )
                             })
                     })

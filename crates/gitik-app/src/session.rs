@@ -225,7 +225,7 @@ impl Gitik {
             return;
         }
         let changes = std::mem::take(&mut self.pending_changes);
-        if changes.worktree && self.t.working && self.t.viewing {
+        if (changes.worktree || changes.index) && self.t.working && self.t.viewing {
             self.t.stale = true;
         }
         if changes.refs {
@@ -545,11 +545,10 @@ impl Gitik {
     // Refresh the tree without moving an open diff to another path or group.
     // Never silently retarget a user's selection onto edited lines.
     fn reconcile_file(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
-        let changed = self
-            .t
-            .status
-            .as_ref()
-            .is_none_or(|old| !old.same_changes(&status));
+        let changed =
+            self.t.status.as_ref().is_none_or(|old| {
+                !old.same_changes(&status) || old.collisions != status.collisions
+            });
         let reload = std::mem::take(&mut self.t.recheck_file) || self.t.patch.is_none();
         if self.t.collision {
             self.t.stale |= changed;
@@ -588,7 +587,47 @@ impl Gitik {
             self.t.stale = false;
             self.load_file(self.t.file, false, w, cx);
             self.t.restore_cursor = Some((row, Some(side)));
+        } else if !changed
+            && self.t.stale
+            && self.t.regular_patch(self.ignore)
+            && self.t.reader.compact.is_none()
+        {
+            self.verify_open_patch(w, cx);
         }
+    }
+    // Watchers can report a touch in another file, but two edits to the
+    // displayed file can also have identical porcelain records. Keep the
+    // selection and enable actions only if the actual preview still matches.
+    fn verify_open_patch(&self, w: &Window, cx: &mut Context<Self>) {
+        let (Some(mode), Some(file)) = (
+            self.t.item().and_then(|i| i.mode),
+            self.t.status_file().cloned(),
+        ) else {
+            return;
+        };
+        let (path, key) = (self.t.path.clone(), self.t.key.clone());
+        let (status, patch) = (self.status_seq, self.patch_seq);
+        self.worker(
+            w,
+            cx,
+            move || {
+                profile::verified(&path, &key)?;
+                read::working_patch(&path, mode, &file, false, 3)
+            },
+            move |s, result, _, _| {
+                if s.status_seq == status
+                    && s.patch_seq == patch
+                    && s.pending_changes == watch::Changes::default()
+                    && s.t.stale
+                    && s.t.regular_patch(s.ignore)
+                    && s.t.reader.compact.is_none()
+                    && let Ok((fresh, meta)) = result
+                    && s.t.matches_open_patch(&meta, &fresh)
+                {
+                    s.t.stale = false;
+                }
+            },
+        );
     }
     pub fn read_status(&mut self, w: &Window, cx: &mut Context<Self>) {
         let p = self.t.path.clone();
@@ -627,18 +666,18 @@ impl Gitik {
                                         .as_ref()
                                         .map(Tab::working_files)
                                         .unwrap_or_default();
-                                s.t.file = s.t.file.min(s.t.files.len().saturating_sub(1));
-                                s.t.build_files(s.tree);
-                                s.restore_visit(w, cx);
-                                if let Some(old) = old
-                                    && let Some(i) =
+                                s.t.file = old
+                                    .as_ref()
+                                    .and_then(|old| {
                                         s.t.files
                                             .iter()
                                             .position(|i| i.mode == old.mode && i.path == old.path)
-                                {
-                                    s.t.file = i;
-                                    s.t.show_file(s.tree);
-                                }
+                                    })
+                                    .unwrap_or_else(|| {
+                                        s.t.file.min(s.t.files.len().saturating_sub(1))
+                                    });
+                                s.t.build_files(s.tree);
+                                s.restore_visit(w, cx);
                                 if focused
                                     || s.t.focus != Focus::Files
                                     || s.t.viewing
@@ -648,17 +687,26 @@ impl Gitik {
                                 }
                                 if s.t.work_resume.is_some() {
                                     s.resume_working_position(w, cx);
-                                } else if let Some((path, mode, cursor)) = resume
+                                } else if let Some(resume) = resume
                                     && !focused
-                                    && let Some(index) = s
-                                        .t
-                                        .files
-                                        .iter()
-                                        .position(|i| i.mode == mode && i.path == path)
-                                        .or_else(|| s.t.files.iter().position(|i| i.path == path))
+                                    && let Some(index) =
+                                        s.t.files
+                                            .iter()
+                                            .position(|i| {
+                                                i.mode == resume.mode && i.path == resume.path
+                                            })
+                                            .or_else(|| {
+                                                s.t.files.iter().position(|i| i.path == resume.path)
+                                            })
                                 {
+                                    let same_side = s.t.files[index].mode == resume.mode;
                                     s.open_file(index, w, cx);
-                                    s.t.restore_cursor = Some((cursor, None));
+                                    s.t.restore_cursor =
+                                        Some((resume.cursor, same_side.then_some(resume.right)));
+                                    if same_side {
+                                        s.t.reader.restore_offset = Some(resume.scroll);
+                                        s.t.pan = resume.pan;
+                                    }
                                 } else if focused {
                                     s.draft.update(cx, |d, cx| d.focus(w, cx));
                                 }
@@ -1010,6 +1058,9 @@ impl Gitik {
         };
         let oid = c.oid.clone();
         self.t.stop_jump();
+        if let Some(f) = &mut self.finder {
+            f.sync_selection(&oid);
+        }
         self.t.row = row;
         self.t.target = if self.preview {
             Some(oid.clone())
@@ -1057,6 +1108,9 @@ impl Gitik {
         self.t.viewing = false;
         self.t.progress = Default::default();
         self.t.updates = Default::default();
+        if !self.t.working {
+            self.t.file = 0;
+        }
         self.t.working = true;
         self.t.selection = None;
         self.t.focus = Focus::Files;
@@ -1075,6 +1129,9 @@ impl Gitik {
             .unwrap_or_default();
         self.t.file = self.t.file.min(self.t.files.len().saturating_sub(1));
         self.t.build_files(self.tree);
+        self.t
+            .files_scroll
+            .scroll_to_item(self.t.explorer.pos, ScrollStrategy::Nearest);
         self.t.clear_patch();
         self.focus.focus(w, cx);
         cx.notify();
@@ -1099,7 +1156,7 @@ impl Gitik {
         self.t.detail = None;
         self.t.comparison = None;
         self.t.files.clear();
-        self.t.explorer.files.clear();
+        self.t.build_files(self.tree);
         self.t.clear_patch();
         self.t.activate_pending = false;
         self.t.file = 0;
@@ -1172,6 +1229,7 @@ impl Gitik {
                 index,
                 status: f.status,
                 conflict: false,
+                collision: false,
                 mode: None,
             })
             .collect();
@@ -1293,7 +1351,9 @@ impl Gitik {
                                 s.t.right = s.split && right;
                             }
                             s.t.cursor = pos.min(s.t.diff.count(s.split).saturating_sub(1));
-                            s.t.code.scroll_to_item(s.t.cursor, ScrollStrategy::Center);
+                            if s.t.reader.restore_offset.is_none() {
+                                s.t.code.scroll_to_item(s.t.cursor, ScrollStrategy::Center);
+                            }
                         }
                         s.restore_reader(w, cx);
                     }

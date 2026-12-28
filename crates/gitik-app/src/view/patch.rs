@@ -1,5 +1,6 @@
 use super::controls::CodeContrast;
 use super::*;
+use crate::commands::{PatchEdit, PatchTarget};
 use crate::source::{self, DisplayLine, Selection, Site};
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
@@ -251,11 +252,22 @@ impl Gitik {
             }));
         }
     }
-    fn patch_line(&self, visual: usize, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
+    fn patch_line(
+        &self,
+        visual: usize,
+        width: f32,
+        editable: bool,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let t = &self.t;
         let (i, continuation) = t.reader.wrap.row(visual);
         let split = self.split;
         let height = (self.density - 5.).max(self.font + 5.);
+        let staged = t.item().is_some_and(|item| item.mode == Some(Mode::Staged));
+        let edit = |kind| Action::EditPatch(PatchTarget::new(&t.diff, split, i, kind));
+        let action_color = if staged { c.gold } else { c.green };
+        let action_icon = if staged { "minus" } else { "plus" };
         let selected = (t.anchor.unwrap_or(t.cursor).min(t.cursor)
             ..=t.anchor.unwrap_or(t.cursor).max(t.cursor))
             .contains(&i);
@@ -294,8 +306,9 @@ impl Gitik {
             } else {
                 base
             };
+            let id = visual * 2 + usize::from(right);
             let mut cell = line()
-                .id(("line", visual * 2 + usize::from(right)))
+                .id(("line", id))
                 .when(
                     c.focus == Some(Focus::Diff)
                         && i == t.cursor
@@ -394,21 +407,39 @@ impl Gitik {
                         .px_3()
                         .text_color(rgb(if head { c.link } else { c.muted })),
                 );
-                if head
-                    && t.can_edit_hunk(self.ignore)
-                    && let Some(item) = t.item()
-                    && let Some(action) = item.index_action()
-                {
-                    cell = cell.child(
-                        button(("stage-block", i), Action::IndexHunk(i), c, cx)
-                            .aria_label(format!("{action} hunk"))
+                if head && editable {
+                    let control = |key: &'static str, action, glyph, title: &'static str, color| {
+                        button((key, i), edit(action), c, cx)
+                            .aria_label(title)
                             .text_size(px(12.))
                             .h(px(height - 2.))
-                            .text_color(rgb(c.link))
+                            .px(px(6.))
+                            .gap_1()
+                            .mr_1()
+                            .text_color(rgb(color))
+                            .bg(rgb(tint(c.bg, color, 10)))
+                            .hover(move |v| v.bg(rgb(tint(c.bg, color, 24))))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(icon(if action == "Stage" { "plus" } else { "minus" }))
-                            .child(format!("{action} hunk")),
-                    );
+                            .child(icon(glyph))
+                            .when(width > 448., |v| v.child(title))
+                            .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+                    };
+                    if !staged {
+                        cell = cell.child(control(
+                            "discard-block",
+                            PatchEdit::DiscardHunk,
+                            "undo-2",
+                            "Discard hunk",
+                            c.red,
+                        ));
+                    }
+                    cell = cell.child(control(
+                        "stage-block",
+                        PatchEdit::Hunk,
+                        action_icon,
+                        if staged { "Unstage hunk" } else { "Stage hunk" },
+                        action_color,
+                    ));
                 }
             } else {
                 let text = source::body(l);
@@ -426,6 +457,35 @@ impl Gitik {
                     .h_full()
                     .border_r_1()
                     .border_color(rgb(c.edge));
+                if editable {
+                    let mut slot = line().w(px(EDIT_GUTTER)).justify_center();
+                    if matches!(l.kind, '+' | '-') {
+                        let group = SharedString::from(format!("edit-line-{id}"));
+                        let title = if staged {
+                            "Unstage this line"
+                        } else {
+                            "Stage this line"
+                        };
+                        cell = cell.group(group.clone());
+                        slot = slot.child(
+                            button(("stage-line", id), edit(PatchEdit::Line { right }), c, cx)
+                                .aria_label(title)
+                                .px_0()
+                                .w(px(EDIT_GUTTER - 2.))
+                                .h(px(height - 2.))
+                                .justify_center()
+                                .bg(rgb(action_color))
+                                .text_color(rgb(c.bg))
+                                .hover(move |v| v.bg(rgb(tint(action_color, c.txt, 18))))
+                                .child(icon(action_icon))
+                                .opacity(0.)
+                                .group_hover(group, |v| v.opacity(1.))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .tooltip(move |w, cx| Tooltip::new(title).build(w, cx)),
+                        );
+                    }
+                    numbers = numbers.child(slot);
+                }
                 for (side, n) in [(false, l.old), (true, l.new)] {
                     if t.reader.full.is_some() && !side
                         || t.reader.full.is_none() && (!split || right == side)
@@ -621,6 +681,8 @@ fn intersects(ranges: &[Range<usize>], first: usize, last: usize) -> bool {
     ranges.get(i).is_some_and(|r| r.start < last)
 }
 
+pub(super) const EDIT_GUTTER: f32 = 23.;
+
 impl Gitik {
     pub(super) fn patch_rows(&self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
         let t = &self.t;
@@ -629,7 +691,10 @@ impl Gitik {
             "patch",
             t.reader.wrap.len(t.diff.count(self.split)),
             cx.processor(move |s, range: Range<usize>, _, cx| {
-                range.map(|i| s.patch_line(i, c, cx)).collect::<Vec<_>>()
+                let editable = s.t.can_edit_hunk(s.ignore);
+                range
+                    .map(|i| s.patch_line(i, width, editable, c, cx))
+                    .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&t.code)

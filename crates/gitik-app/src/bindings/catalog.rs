@@ -147,6 +147,8 @@ impl Command {
                 | "Previous hunk"
                 | "Next match"
                 | "Previous match"
+                | "Next matching commit"
+                | "Previous matching commit"
                 | "Next conflict"
                 | "Previous conflict"
                 | "Move step up"
@@ -291,6 +293,8 @@ pub const CATALOG: &[Command] = &[
     command("workspace.shrink_inspector", "Narrower inspector", REPO, "mod+shift+["),
     command("workspace.layout", "Reset layout", REPO, "mod+shift+0"),
     command("workspace.tree", "Toggle tree", REPO, "mod+3"),
+    command("workspace.expand", "Expand all folders", REPO, "alt+shift+right"),
+    command("workspace.collapse", "Collapse all folders", REPO, "alt+shift+left"),
     command("workspace.columns", "Column settings", BROWSE, "alt+shift+c"),
     command("workspace.actions", "Actions", BROWSE, "shift+f10"),
     command("workspace.back", "Back", REPO, "alt+left"),
@@ -326,7 +330,9 @@ pub const CATALOG: &[Command] = &[
     command("remote.submodule", "Update submodule", REPO, ""),
 
     // graph
-    command("graph.find", "Find commit", GRAPH, "/ f3 mod+f"),
+    command("graph.find", "Find commit", GRAPH, "/ mod+f"),
+    command("graph.next_match", "Next matching commit", GRAPH, "f3"),
+    command("graph.previous_match", "Previous matching commit", GRAPH, "shift+f3"),
     command("graph.head", "Go to HEAD", REPO, "h"),
     command("graph.top", "Top of history", GRAPH, "mod+home"),
     command("graph.newer", "Newer commits", GRAPH, "alt+pageup"),

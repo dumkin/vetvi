@@ -1,3 +1,4 @@
+mod changes;
 mod conflict;
 mod controls;
 use controls::{
@@ -392,6 +393,18 @@ impl Gitik {
         let mut bar = line().gap_1();
         if t.stale {
             bar = bar.child(tool("refresh-cw", "Refresh", "Refresh", c, cx));
+        } else if !t.collision && t.selection_collides() {
+            bar = bar.child(
+                button(
+                    "review-selected-paths",
+                    Action::Run("Path collisions"),
+                    c,
+                    cx,
+                )
+                .text_color(rgb(c.gold))
+                .child(icon("triangle-alert"))
+                .child("Review paths"),
+            );
         } else if !t.collision {
             let (stage, unstage) = t.index_counts();
             let file = t.viewing
@@ -464,16 +477,19 @@ impl Gitik {
         }
         if let Some(st) = &t.status {
             if t.working {
+                let selected = t.explorer.selected_files.len();
+                let title = if selected > 0 {
+                    format!("Working tree   ·   {selected} selected")
+                } else {
+                    format!("Working tree   ·   {}", st.files.len())
+                };
                 panel = panel.child(
                     line()
                         .px_3()
                         .h(px(40.))
                         .gap_2()
                         .child(icon("folder-open"))
-                        .child(
-                            txt(format!("Working tree   ·   {}", st.files.len()))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
+                        .child(txt(title).flex_shrink_0().font_weight(FontWeight::SEMIBOLD))
                         .child(fill())
                         .child(txt(t.branch()).text_color(rgb(c.accent))),
                 );
@@ -490,21 +506,37 @@ impl Gitik {
                 }
             } else if t.linked.is_none() && !st.files.is_empty() {
                 panel = panel.child(
-                    tool("folder", "", "Working tree", c, cx)
+                    button("view-working-changes", Action::Run("Working tree"), c, cx)
+                        .aria_label("View working tree changes")
+                        .w_full()
                         .bg(rgb(c.select))
-                        .h(px(34.))
+                        .hover(move |v| v.bg(rgb(tint(c.select, c.link, 18))))
+                        .h(px(36.))
                         .rounded_none()
-                        .child(format!(
-                            "{} working {}",
-                            st.files.len(),
-                            if st.files.len() == 1 {
-                                "change"
-                            } else {
-                                "changes"
-                            }
-                        ))
+                        .child(icon("folder-open"))
+                        .child(
+                            txt(format!(
+                                "{} {}",
+                                st.files.len(),
+                                if st.files.len() == 1 {
+                                    "changed file"
+                                } else {
+                                    "changed files"
+                                }
+                            ))
+                            .flex_shrink(1.),
+                        )
                         .child(fill())
-                        .child("View"),
+                        .child(
+                            line()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(rgb(c.link))
+                                .text_color(rgb(c.link))
+                                .px_2()
+                                .h(px(24.))
+                                .child("View changes"),
+                        ),
                 );
             }
         }
@@ -680,6 +712,11 @@ impl Gitik {
                     )
                     .child(
                         line()
+                            .id("commit-author")
+                            .when(!d.author_email.is_empty(), |v| {
+                                let email = d.author_email.clone();
+                                v.tooltip(move |w, cx| Tooltip::new(email.clone()).build(w, cx))
+                            })
                             .mt_1()
                             .gap_2()
                             .child(
@@ -708,13 +745,18 @@ impl Gitik {
                                 ),
                             ),
                     );
-                if d.commit.author != d.committer {
+                if d.commit.author != d.committer || d.author_email != d.committer_email {
                     details = details.child(
                         txt(format!(
                             "Committed by {}   {}",
                             d.committer,
                             self.format_date(&d.committed)
                         ))
+                        .id("commit-committer")
+                        .when(!d.committer_email.is_empty(), |v| {
+                            let email = d.committer_email.clone();
+                            v.tooltip(move |w, cx| Tooltip::new(email.clone()).build(w, cx))
+                        })
                         .text_color(rgb(c.muted)),
                     );
                 }
@@ -848,19 +890,8 @@ impl Gitik {
         let pending_files = t.pending_files(self.preview);
         let count = if pending_files.is_some() {
             String::new()
-        } else if t.working && !t.explorer.selected_files.is_empty() {
-            format!("{} selected", t.explorer.selected_files.len())
         } else if t.working {
-            let staged = t.explorer.staged;
-            if width < 340. {
-                format!("{staged} staged")
-            } else {
-                format!(
-                    "{} files · {} staged",
-                    t.status.as_ref().map_or(0, |v| v.files.len()),
-                    staged
-                )
-            }
+            format!("{} staged", t.explorer.staged)
         } else if t.progress.reviewed == 0 && t.progress.changed == 0 {
             format!(
                 "{} {}",
@@ -870,12 +901,46 @@ impl Gitik {
         } else {
             format!("{} / {} reviewed", t.progress.reviewed, t.files.len())
         };
+        if !t.working && pending_files.is_none() && t.explorer.changes.total() > 0 {
+            let description = changes::description(t.explorer.changes, c);
+            panel = panel.child(
+                changes::summary(t.explorer.changes, width - 18., c)
+                    .id("change-summary")
+                    .aria_label(description.clone())
+                    .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+                    .px_2()
+                    .pt_2()
+                    .overflow_hidden(),
+            );
+        }
+        let bulk = t.working
+            && !t.stale
+            && !t.collision
+            && t.status.as_ref().is_some_and(|s| s.collisions.is_empty());
+        let both = bulk && t.explorer.staged > 0 && t.explorer.unstaged > 0;
         panel = panel.child(
             line()
                 .px_2()
                 .h(px(37.))
-                .gap_2()
-                .child(txt(count).flex_1())
+                .gap_1()
+                .when(!bulk || width >= if both { 435. } else { 345. }, |v| {
+                    v.child(txt(count).flex_shrink(1.))
+                })
+                .when(bulk && t.explorer.unstaged > 0, |v| {
+                    v.child(
+                        btn("Stage all", "Stage all", c, cx)
+                            .px_1()
+                            .text_color(rgb(c.green)),
+                    )
+                })
+                .when(bulk && t.explorer.staged > 0, |v| {
+                    v.child(
+                        btn("Unstage all", "Unstage all", c, cx)
+                            .px_1()
+                            .text_color(rgb(c.gold)),
+                    )
+                })
+                .child(fill())
                 .when(t.comparison.is_some() && !t.working, |v| {
                     use progress::Filter;
                     let filter = t.progress.filter;
@@ -912,7 +977,7 @@ impl Gitik {
                     };
                     v.child(
                         tool_help("list-filter", "", "Filter review", summary, c, cx)
-                            .when(width > 300. && !label.is_empty(), |v| v.child(label))
+                            .when(width > 400. && !label.is_empty(), |v| v.child(label))
                             .when(filter != Filter::All, |el| {
                                 el.bg(rgb(c.select)).text_color(rgb(c.link))
                             })
@@ -921,29 +986,7 @@ impl Gitik {
                             }),
                     )
                 })
-                .when(
-                    t.working
-                        && !t.stale
-                        && t.status.as_ref().is_some_and(|s| s.collisions.is_empty()),
-                    |v| {
-                        if t.explorer.unstaged > 0 {
-                            v.child(btn("Stage all", "Stage all", c, cx).text_color(rgb(c.green)))
-                        } else if t.explorer.staged > 0 {
-                            v.child(
-                                btn("Unstage all", "Unstage all", c, cx).text_color(rgb(c.gold)),
-                            )
-                        } else {
-                            v
-                        }
-                    },
-                )
-                .child(tool(
-                    if self.tree { "list" } else { "folder-tree" },
-                    if self.tree { "Path" } else { "Tree" },
-                    "Toggle tree",
-                    c,
-                    cx,
-                )),
+                .child(changes::file_controls(self, width, c, cx)),
         );
         if !t.files.is_empty()
             && t.explorer.files.is_empty()
@@ -991,6 +1034,7 @@ impl Gitik {
                                 Heading { key, depth, .. } => (Action::Folder(key.clone()), *depth),
                                 File(i, depth) => (Action::PickFile(*i, pos), *depth),
                             };
+                            let indent = 9. + 12. * depth.min(9) as f32;
                             let group = SharedString::from(format!("files-{pos}"));
                             let quick = |unstage: bool, action| {
                                 let (ico, title, color) = if unstage {
@@ -1027,40 +1071,69 @@ impl Gitik {
                                 .rounded_none()
                                 .h(px(s.density))
                                 .w_full()
-                                .pl(px(9. + 12. * depth.min(9) as f32))
+                                .pl(px(indent))
                                 .when(s.file_target.as_ref().is_some_and(|f| f.pos == pos), |v| {
                                     v.bg(rgb(c.hover))
                                 })
                                 .when(selected, |v| v.bg(rgb(c.select)));
                             Some(match row {
                                 Heading {
-                                    key, title, count, ..
-                                } => entry
-                                    .aria_label(title.clone())
-                                    .aria_expanded(!s.t.explorer.folded.contains(key))
-                                    .text_color(rgb(c.muted))
-                                    .child(icon(if s.t.explorer.folded.contains(key) {
-                                        "chevron-right"
-                                    } else {
-                                        "chevron-down"
-                                    }))
-                                    .child(txt(title.clone()).flex_shrink(1.))
-                                    .child(fill())
-                                    .when(s.t.working && !key.starts_with("Conflicts"), |v| {
-                                        v.child(quick(
-                                            key.starts_with("Staged"),
-                                            Action::IndexFolder(key.clone()),
+                                    key,
+                                    title,
+                                    changes,
+                                    collision,
+                                    ..
+                                } => {
+                                    let section = !key.contains('/');
+                                    let summary = changes::description(*changes, c);
+                                    let description = format!("{title} · {summary}");
+                                    entry
+                                        .aria_label(description.clone())
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(description.clone()).build(w, cx)
+                                        })
+                                        .aria_expanded(!s.t.explorer.folded.contains(key))
+                                        .text_color(rgb(c.muted))
+                                        .child(icon(if s.t.explorer.folded.contains(key) {
+                                            "chevron-right"
+                                        } else {
+                                            "chevron-down"
+                                        }))
+                                        .child(txt(title.clone()).flex_shrink(1.).when(
+                                            section,
+                                            |v| {
+                                                v.font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(c.txt))
+                                            },
                                         ))
-                                    })
-                                    .child(mono(count.to_string())),
+                                        .child(fill())
+                                        .when(
+                                            s.t.working
+                                                && !s.t.stale
+                                                && !*collision
+                                                && !key.starts_with("Conflicts"),
+                                            |v| {
+                                                v.child(quick(
+                                                    key.starts_with("Staged"),
+                                                    Action::IndexFolder(key.clone()),
+                                                ))
+                                            },
+                                        )
+                                        .when(section, |v| {
+                                            v.child(mono(changes.total().to_string()))
+                                        })
+                                        .when(!section, |v| {
+                                            let chrome = if s.t.working { 125. } else { 95. };
+                                            v.child(changes::compact(
+                                                *changes,
+                                                width - indent - chrome,
+                                                c,
+                                            ))
+                                        })
+                                }
                                 File(i, _) => {
                                     let i = *i;
                                     let item = s.t.files.get(i)?;
-                                    let color = match item.status {
-                                        '+' | 'A' | '?' => c.green,
-                                        'D' | 'U' => c.red,
-                                        _ => c.gold,
-                                    };
                                     let label = if s.tree {
                                         item.path.rsplit('/').next().unwrap_or_default()
                                     } else {
@@ -1069,22 +1142,21 @@ impl Gitik {
                                     entry
                                         .aria_label(item.path.clone())
                                         .when(c.reader, |v| {
-                                            v.aria_description(if item.conflict {
-                                                "Conflict"
-                                            } else if s.t.progress.limits(i).is_some() {
+                                            let change = changes::status(item, c);
+                                            let state = if s.t.progress.limits(i).is_some() {
                                                 "Reviewed with limited preview"
                                             } else if s.marked(i) {
                                                 "Reviewed"
                                             } else if s.t.progress.changed(i) {
                                                 "Changed since review"
                                             } else {
-                                                match item.mode {
-                                                    Some(Mode::Staged) => "Staged",
-                                                    Some(Mode::Unstaged) => "Unstaged",
-                                                    Some(Mode::Untracked) => "Untracked",
-                                                    _ => "Changed file",
-                                                }
-                                            })
+                                                item.section()
+                                            };
+                                            if state.is_empty() || item.conflict {
+                                                v.aria_description(change)
+                                            } else {
+                                                v.aria_description(format!("{state} · {change}"))
+                                            }
                                         })
                                         .on_mouse_down(
                                             MouseButton::Right,
@@ -1092,26 +1164,27 @@ impl Gitik {
                                                 s.file_menu(Some((i, pos)), w, cx);
                                             }),
                                         )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .when(s.marked(i), |el| el.text_color(rgb(c.green)))
-                                                .when(
-                                                    s.t.progress.changed(i)
-                                                        || s.t.progress.limits(i).is_some(),
-                                                    |el| el.text_color(rgb(c.gold)),
-                                                )
-                                                .child(icon(if s.marked(i) {
-                                                    "circle-check"
-                                                } else if s.t.progress.changed(i) {
-                                                    "file-clock"
-                                                } else {
-                                                    "file"
-                                                })),
-                                        )
-                                        .child(txt(label.to_owned()).flex_1())
+                                        .child(changes::file(item, label, pos, c))
+                                        .when(s.marked(i) || s.t.progress.changed(i), |v| {
+                                            let limited = s.t.progress.limits(i).is_some();
+                                            v.child(
+                                                line()
+                                                    .text_color(rgb(if limited || !s.marked(i) {
+                                                        c.gold
+                                                    } else {
+                                                        c.green
+                                                    }))
+                                                    .child(icon(if s.marked(i) {
+                                                        "circle-check"
+                                                    } else {
+                                                        "file-clock"
+                                                    })),
+                                            )
+                                        })
                                         .when_some(
-                                            item.index_action().filter(|_| s.t.working),
+                                            item.index_action().filter(|_| {
+                                                s.t.working && !s.t.stale && !item.collision
+                                            }),
                                             |v, cmd| {
                                                 v.child(quick(
                                                     cmd == "Unstage",
@@ -1119,7 +1192,6 @@ impl Gitik {
                                                 ))
                                             },
                                         )
-                                        .child(mono(item.status.to_string()).text_color(rgb(color)))
                                 }
                             })
                         })
@@ -1225,6 +1297,7 @@ impl Gitik {
         panel
     }
     fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
+        let editable = self.t.can_edit_hunk(self.ignore);
         let reader = &mut self.t.reader;
         reader.columns = reader.metrics.widths[match self.prefs.tab {
             2 => 0,
@@ -1235,7 +1308,7 @@ impl Gitik {
             width / 2. - 84.
         } else {
             width - 134.
-        };
+        } - if editable { patch::EDIT_GUTTER } else { 0. };
         let ts = cx.text_system();
         let advance = ts
             .em_advance(ts.resolve_font(&font(mono_font())), px(self.font))
@@ -1254,14 +1327,18 @@ impl Gitik {
             if self.wrap { columns } else { 0 },
             self.prefs.tab,
         );
-        if let Some(offset) = reader.restore_offset.take() {
+        if self.t.patch.is_some()
+            && let Some(offset) = reader.restore_offset.take()
+        {
             self.t.code.0.borrow().base_handle.set_offset(offset);
         } else if reflow {
             self.t
                 .code
                 .scroll_to_item(reader.wrap.visual(self.t.cursor), ScrollStrategy::Nearest);
         }
-        self.t.pan = self.t.pan.min(reader.limit);
+        if self.t.patch.is_some() {
+            self.t.pan = self.t.pan.min(reader.limit);
+        }
         let t = &self.t;
         let item = t.item();
         let path = if t.collision {
@@ -1315,6 +1392,32 @@ impl Gitik {
                         c.muted
                     }))
                     .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx)),
+            );
+        }
+        if width > 590.
+            && t.working
+            && !t.collision
+            && !t.stale
+            && t.patch.is_some()
+            && t.explorer.selected_files.is_empty()
+            && t.focus == Focus::Diff
+            && let Some(file) = item
+            && !file.collision
+            && let Some(verb) = file.index_action()
+        {
+            let (command, glyph, color) = if verb == "Stage" {
+                ("Stage file", "plus", c.green)
+            } else {
+                ("Unstage file", "minus", c.gold)
+            };
+            head = head.child(
+                button("diff-index-file", Action::Run(command), c, cx)
+                    .aria_label(command)
+                    .child(icon(glyph))
+                    .child(command)
+                    .text_color(rgb(color))
+                    .bg(rgb(tint(c.panel, color, 10)))
+                    .hover(move |v| v.bg(rgb(tint(c.panel, color, 20)))),
             );
         }
         head = head.child(tool("x", "", "Back to graph", c, cx).aria_label("Close diff"));
@@ -1468,10 +1571,13 @@ impl Gitik {
                 )
             })
             .when(width <= 600., |v| v.child(fill()))
-            .when(t.can_edit_hunk(self.ignore) && width > 600., |v| {
-                let action = t.patch_action(self.split, mode == Some(Mode::Staged));
-                v.child(btn(action, action, c, cx))
-            })
+            .when(
+                editable && t.patch_selection(self.split).is_some() && width > 600.,
+                |v| {
+                    let action = t.patch_action(self.split, mode == Some(Mode::Staged));
+                    v.child(btn(action, action, c, cx))
+                },
+            )
             .when(
                 !t.working && t.linked.is_none() && !t.progress.unavailable && width > 480.,
                 |v| {
@@ -2055,10 +2161,13 @@ impl Render for Gitik {
             }
             if self.t.viewing {
                 main = main.child(self.diff_view(width - right, c, cx));
-            } else if let Some(f) = &self.finder {
-                main = main.child(self.finder_view(f, c, width - left - right, cx));
             } else {
-                main = main.child(self.graph_view(c, width - left - right, cx));
+                let available = width - left - right;
+                let mut history = col().flex_1().overflow_hidden();
+                if let Some(f) = &self.finder {
+                    history = history.child(self.finder_view(f, c, available, cx));
+                }
+                main = main.child(history.child(self.graph_view(c, available, cx)));
             }
             if right > 0. {
                 main = main.child(self.inspector(c, right, cx));
@@ -2299,7 +2408,7 @@ impl Render for Gitik {
                         .text_color(rgb(c.accent))
                         .max_w(px(190.)),
                 )
-                .child(mono(short(&self.t.oid()).to_owned()))
+                .child(mono(short(self.t.displayed_oid()).to_owned()))
                 .when_some(fetch_notice, |v, text| {
                     v.child(
                         button("last-fetch", Action::Run("Last fetch"), c, cx)

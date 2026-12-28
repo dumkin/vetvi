@@ -2,6 +2,101 @@
 //! that target, the open diff and its selection still belong to the reader.
 use super::*;
 
+/// Retain only viewport coordinates across writes. A selection from the old
+/// patch must never get applied to the replacement patch.
+pub(crate) struct AfterIndex {
+    pub path: String,
+    pub mode: Option<Mode>,
+    pub cursor: usize,
+    pub right: bool,
+    pub scroll: Point<Pixels>,
+    pub pan: usize,
+}
+impl AfterIndex {
+    pub(super) fn capture(t: &Tab) -> Option<Self> {
+        let item = t.item()?;
+        Some(Self {
+            path: item.path.clone(),
+            mode: item.mode,
+            cursor: t.cursor,
+            right: t.right,
+            scroll: t.code.0.borrow().base_handle.offset(),
+            pan: t.pan,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PatchEdit {
+    Line { right: bool },
+    Hunk,
+    DiscardHunk,
+}
+
+#[derive(Clone)]
+pub(crate) struct PatchTarget {
+    diff: std::sync::Weak<Diff>,
+    split: bool,
+    row: usize,
+    edit: PatchEdit,
+}
+impl PatchTarget {
+    pub fn new(diff: &Arc<Diff>, split: bool, row: usize, edit: PatchEdit) -> Self {
+        Self {
+            diff: Arc::downgrade(diff),
+            split,
+            row,
+            edit,
+        }
+    }
+    pub(super) fn select(&self, t: &mut Tab, split: bool, ignore: bool) -> Option<&'static str> {
+        if self.split != split
+            || !self.diff.ptr_eq(&Arc::downgrade(&t.diff))
+            || !t.can_edit_hunk(ignore)
+        {
+            return None;
+        }
+        let staged = t.item()?.mode == Some(Mode::Staged);
+        let row = self.row;
+        let (command, selection) = match self.edit {
+            PatchEdit::Line { right } => {
+                // Never fall back to the other half of a split replacement.
+                let idx = source::index(&t.diff, split, row, right)?;
+                if !matches!(t.diff.lines.get(idx)?.kind, '+' | '-') {
+                    return None;
+                }
+                t.right = right;
+                (
+                    if staged {
+                        "Unstage lines"
+                    } else {
+                        "Stage lines"
+                    },
+                    Some(source::Selection::lines(row, row, right)),
+                )
+            }
+            PatchEdit::Hunk | PatchEdit::DiscardHunk => {
+                if t.diff.row(split, row, true)?.kind != '@' {
+                    return None;
+                }
+                let command = match (self.edit, staged) {
+                    (PatchEdit::DiscardHunk, true) => return None,
+                    (PatchEdit::DiscardHunk, false) => "Discard hunk",
+                    (_, true) => "Unstage hunk",
+                    (_, false) => "Stage hunk",
+                };
+                (command, None)
+            }
+        };
+        t.focus = Focus::Diff;
+        t.cursor = row;
+        t.anchor = None;
+        t.reader.clear();
+        t.reader.selection = selection;
+        Some(command)
+    }
+}
+
 pub(crate) struct FileTarget {
     pub(crate) pos: usize,
     index: usize,
@@ -22,7 +117,11 @@ impl Tab {
     /// the working diff. In file view only whole-file staging is valid.
     pub(crate) fn patch_commands(&self, ignore: bool, split: bool) -> Vec<&'static str> {
         let mut commands = Vec::new();
-        let Some(action) = self.item().and_then(FileItem::index_action) else {
+        let Some(action) = self
+            .item()
+            .filter(|f| !f.collision)
+            .and_then(FileItem::index_action)
+        else {
             return commands;
         };
         if !self.working || !self.viewing || self.collision || self.stale || self.linked.is_some() {
@@ -107,7 +206,14 @@ impl Gitik {
                 }
             }
         }
-        if t.working
+        let blocked = if multiple || folder.is_some() {
+            t.selection_collides()
+        } else {
+            t.files.get(index).is_some_and(|f| f.collision)
+        };
+        if t.working && blocked {
+            commands.push("Path collisions");
+        } else if t.working
             && !(patch && t.collision)
             && let Some(file) = t.files.get(index)
         {
@@ -133,7 +239,7 @@ impl Gitik {
                 }
             }
         }
-        if t.working && t.linked.is_none() && !(patch && t.collision) {
+        if t.working && !blocked && t.linked.is_none() && !(patch && t.collision) {
             commands.push("Stash selected files");
         } else if t.current_stash().is_some() && folder.is_none() {
             commands.push("Restore file from stash");
@@ -199,7 +305,152 @@ impl Gitik {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileItem, FileTarget, Mode, Tab, explorer::FileRow};
+    use super::{
+        Arc, Diff, FileItem, FileTarget, Mode, PatchEdit, PatchTarget, Tab, explorer::FileRow,
+        read, source,
+    };
+
+    fn editable() -> Tab {
+        let text = "@@ -1,4 +1,4 @@\n same\n-before\n+after\n+\n last\n@@ -12 +12 @@\n-old\n+new\n";
+        Tab {
+            working: true,
+            viewing: true,
+            files: vec![FileItem {
+                path: "src/edited.rs".into(),
+                status: 'M',
+                mode: Some(Mode::Unstaged),
+                index: 0,
+                conflict: false,
+                collision: false,
+            }],
+            diff: Arc::new(Diff::parse(text)),
+            patch: Some(read::Patch {
+                text: text.into(),
+                bytes: text.as_bytes().to_vec(),
+                binary: false,
+                truncated: false,
+                additions: 3,
+                deletions: 2,
+                invalid_utf8: false,
+                filters_disabled: false,
+            }),
+            ..Tab::default()
+        }
+    }
+
+    fn modified_file(tab: &Tab) -> read::Change {
+        read::Change {
+            path: tab.files[0].path.clone(),
+            raw_path: tab.files[0].path.as_bytes().to_vec(),
+            original_path: None,
+            raw_original_path: None,
+            status: 'M',
+            old_oid: "a".repeat(40),
+            new_oid: "0".repeat(40),
+            old_mode: "100644".into(),
+            new_mode: "100644".into(),
+        }
+    }
+
+    #[test]
+    fn partial_controls_follow_the_git_mode_of_the_patch() {
+        let mut tab = editable();
+        let mut file = modified_file(&tab);
+        file.new_mode = "100755".into();
+        for (old, editable) in [("100644", false), ("100755", true)] {
+            file.old_mode = old.into();
+            let view = crate::inspector::RenderedPatch::prepare(
+                &tab.path,
+                file.clone(),
+                tab.patch.clone().unwrap(),
+            );
+            tab.reader.summary = view.summary;
+            assert_eq!(tab.can_edit_hunk(false), editable);
+            assert!(tab.patch_commands(false, true).contains(&"Stage file"));
+        }
+    }
+
+    #[test]
+    fn rechecking_an_open_diff_requires_the_same_file_metadata_and_complete_patch() {
+        let mut tab = editable();
+        let mut meta = modified_file(&tab);
+        let patch = tab.patch.clone().unwrap();
+        assert!(!tab.matches_open_patch(&meta, &patch));
+        tab.patch_file = Some(meta.clone());
+        assert!(tab.matches_open_patch(&meta, &patch));
+        for edit in [
+            |p: &mut read::Patch| p.bytes.push(b' '),
+            |p: &mut read::Patch| p.truncated = true,
+            |p: &mut read::Patch| p.binary = true,
+            |p: &mut read::Patch| p.invalid_utf8 = true,
+            |p: &mut read::Patch| p.filters_disabled = true,
+        ] {
+            let mut fresh = patch.clone();
+            edit(&mut fresh);
+            assert!(!tab.matches_open_patch(&meta, &fresh));
+        }
+        meta.old_oid = "b".repeat(40);
+        assert!(!tab.matches_open_patch(&meta, &patch));
+    }
+
+    #[test]
+    fn gutter_button_targets_one_change_even_with_an_old_selection_or_empty_line() {
+        let mut tab = editable();
+        for (split, row, right, offset) in [
+            (true, 2, false, 2),
+            (true, 2, true, 3),
+            (true, 3, true, 4),
+            (false, 2, false, 2),
+            (false, 3, false, 3),
+            (false, 4, false, 4),
+        ] {
+            tab.anchor = Some(0);
+            tab.reader.selection = Some(source::Selection::lines(0, 4, !right));
+            let target = PatchTarget::new(&tab.diff, split, row, PatchEdit::Line { right });
+            assert_eq!(target.select(&mut tab, split, false), Some("Stage lines"));
+            assert_eq!(
+                tab.patch_selection(split)
+                    .unwrap()
+                    .changed_lines(&tab.diff, split),
+                Ok((0, vec![offset]))
+            );
+            assert!(tab.anchor.is_none());
+        }
+        let target = PatchTarget::new(&tab.diff, false, 6, PatchEdit::DiscardHunk);
+        assert_eq!(target.select(&mut tab, false, false), Some("Discard hunk"));
+        assert!(tab.patch_selection(false).is_none());
+        assert_eq!(tab.diff.lines[tab.cursor].hunk, 1);
+        tab.files[0].mode = Some(Mode::Staged);
+        assert!(target.select(&mut tab, false, false).is_none());
+        let line = PatchTarget::new(&tab.diff, true, 2, PatchEdit::Line { right: true });
+        assert_eq!(line.select(&mut tab, true, false), Some("Unstage lines"));
+        let hunk = PatchTarget::new(&tab.diff, true, 0, PatchEdit::Hunk);
+        assert_eq!(hunk.select(&mut tab, true, false), Some("Unstage hunk"));
+    }
+
+    #[test]
+    fn gutter_rejects_context_blank_cells_collisions_and_replaced_patches() {
+        let mut tab = editable();
+        for row in [0, 1, 3, 99] {
+            let target = PatchTarget::new(&tab.diff, true, row, PatchEdit::Line { right: false });
+            assert!(target.select(&mut tab, true, false).is_none());
+        }
+        let target = PatchTarget::new(&tab.diff, true, 2, PatchEdit::Line { right: true });
+        assert!(target.select(&mut tab, true, true).is_none());
+        assert!(target.select(&mut tab, false, false).is_none());
+        tab.stale = true;
+        assert!(target.select(&mut tab, true, false).is_none());
+        tab.stale = false;
+        tab.files[0].collision = true;
+        assert!(target.select(&mut tab, true, false).is_none());
+        assert!(tab.patch_commands(false, true).is_empty());
+        tab.files[0].collision = false;
+        tab.patch.as_mut().unwrap().truncated = true;
+        assert!(target.select(&mut tab, true, false).is_none());
+        let mut other = editable();
+        assert!(target.select(&mut other, true, false).is_none());
+        assert!(other.patch_selection(true).is_none());
+    }
 
     #[test]
     fn a_context_command_is_bound_to_the_review_path_and_index_side() {
@@ -210,6 +461,7 @@ mod tests {
             index: 0,
             status: 'M',
             conflict: false,
+            collision: false,
         };
         tab.files.push(item.clone());
         tab.explorer.files.push(FileRow::File(0, 0));

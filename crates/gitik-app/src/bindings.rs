@@ -176,7 +176,9 @@ impl Gitik {
             return None;
         }
         let key = map::event_key(e)?;
-        let scope = if self.t.working {
+        let scope = if self.finder.is_some() && !self.t.viewing {
+            GRAPH
+        } else if self.t.working {
             WORKINGDIFF
         } else {
             REVIEW_DIFF

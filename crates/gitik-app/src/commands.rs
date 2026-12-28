@@ -1,7 +1,7 @@
 use super::*;
 use ops::{ChangeKind, ResetMode as Reset, Resolution as Side};
 mod files;
-pub(crate) use files::FileTarget;
+pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
 #[derive(Clone)]
 pub enum Action {
     Resume(String),
@@ -23,7 +23,7 @@ pub enum Action {
     PickFile(usize, usize),
     IndexFile(usize),
     IndexFolder(String),
-    IndexHunk(usize),
+    EditPatch(PatchTarget),
     Parent(usize),
     Bind(&'static str),
     Group(String),
@@ -849,6 +849,9 @@ impl Gitik {
                             return;
                         }
                         s.message = format!("Cannot proceed: {e:#}");
+                        if matches!(pending, Op::Partial { .. }) {
+                            s.pending_changes.worktree = true;
+                        }
                         if matches!(pending,Op::InteractiveRebase{..}) {s.show_rebase(s.pick,w,cx);}
                         if matches!(pending,Op::Resolve{..}|Op::SaveConflict{..}) {
                             s.resume_resolution(s.message.clone(),w,cx);
@@ -960,11 +963,12 @@ impl Gitik {
                 if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. }) {
                     self.close_resolution(w, cx);
                 }
-                if index_only && self.t.working && self.t.viewing && self.t.focus == Focus::Diff {
-                    self.t.after_index = self
-                        .t
-                        .item()
-                        .map(|file| (file.path.clone(), file.mode, self.t.cursor));
+                if (index_only || matches!(op, Op::Partial { .. }))
+                    && self.t.working
+                    && self.t.viewing
+                    && self.t.focus == Focus::Diff
+                {
+                    self.t.after_index = AfterIndex::capture(&self.t);
                 }
                 if matches!(op, Op::Init { .. }) {
                     self.open(self.destination.clone(), w, cx);
@@ -1000,6 +1004,18 @@ impl Gitik {
                 }
             }
             Err(e) => {
+                // A write can fail because the file changed during confirmation.
+                // The refresh below consumes pending watcher events, and the
+                // porcelain status may still say M for the same path.
+                if self.t.working
+                    && self.t.viewing
+                    && matches!(
+                        op,
+                        Op::Partial { .. } | Op::Stage(_) | Op::Unstage(_) | Op::Discard(_)
+                    )
+                {
+                    self.t.stale = true;
+                }
                 if let Some(check) = e.downcast_ref::<ops::PushCheck>() {
                     self.t.uncertain_push = Some((check.clone(), format!("{e:#}")));
                     self.message.clear();
@@ -1074,6 +1090,7 @@ impl Gitik {
         if whole_file && (!self.t.viewing || bulk || self.t.patch.is_none()) {
             anyhow::bail!("Open one file before staging all of its changes.");
         }
+        let collisions = explorer::Collisions::new(st);
         for (i, item) in self.t.files.iter().enumerate() {
             let included = if let Some(key) = folder {
                 item.in_folder(key)
@@ -1094,9 +1111,7 @@ impl Gitik {
             let Ok(path) = source.path_buf() else {
                 anyhow::bail!("This path cannot be represented by the OS");
             };
-            if st.collisions.iter().flatten().any(|name| {
-                name == &item.path || name.ends_with('/') && item.path.starts_with(name)
-            }) {
+            if collisions.contains(&item.path) {
                 anyhow::bail!("Review the colliding index paths first.");
             }
             if (stash || unstage) && source.index == 'R' {
@@ -1157,7 +1172,8 @@ impl Gitik {
         {
             if self.t.reader.summary.whole_file() {
                 self.message =
-                    "Choose a whole-file action for links, submodules and LFS pointers.".into();
+                    "Use a whole-file action for mode changes, links, submodules or LFS pointers."
+                        .into();
                 return;
             }
             if !self.t.viewing
@@ -1419,20 +1435,14 @@ impl Gitik {
                     self.file_op(cmd, w, cx);
                 }
             }
-            Action::IndexHunk(row) => {
-                if let Some(cmd) = self.t.item().and_then(FileItem::index_action) {
-                    self.t.reader.clear();
-                    self.t.anchor = None;
-                    self.t.cursor = row;
-                    self.file_op(
-                        if cmd == "Stage" {
-                            "Stage hunk"
-                        } else {
-                            "Unstage hunk"
-                        },
-                        w,
-                        cx,
-                    );
+            Action::EditPatch(target) => {
+                if let Some(cmd) = target.select(&mut self.t, self.split, self.ignore) {
+                    self.focus.focus(w, cx);
+                    self.file_op(cmd, w, cx);
+                } else {
+                    self.message =
+                        "The displayed change is no longer editable. Check the diff and retry."
+                            .into();
                 }
             }
             Action::Parent(parent) => self.review(
@@ -2018,7 +2028,15 @@ impl Gitik {
             "Toggle tree" => {
                 self.tree = !self.tree;
                 self.t.build_files(self.tree);
+                self.t
+                    .files_scroll
+                    .scroll_to_item(self.t.explorer.pos, ScrollStrategy::Nearest);
                 self.save("tree", if self.tree { "yes" } else { "no" });
+            }
+            "Collapse all folders" | "Expand all folders" => {
+                if self.tree && self.t.explorer.has_folders {
+                    self.t.fold_folders(k == "Collapse all folders");
+                }
             }
             "Toggle whitespace" => {
                 self.ignore = !self.ignore;
@@ -2161,6 +2179,8 @@ impl Gitik {
                 }
             }
             "Find commit" => self.find_commits(w, cx),
+            "Next matching commit" => self.step_commit_match(1, w, cx),
+            "Previous matching commit" => self.step_commit_match(-1, w, cx),
             "Go to parent" | "Compare with parent" => {
                 if let Some(c) = self.t.commits.get(self.t.row) {
                     if c.parents.is_empty() {

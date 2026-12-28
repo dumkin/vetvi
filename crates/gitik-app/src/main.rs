@@ -71,6 +71,7 @@ struct FileItem {
     mode: Option<Mode>,
     index: usize,
     conflict: bool,
+    collision: bool,
 }
 #[derive(Default)]
 struct Tab {
@@ -128,7 +129,7 @@ struct Tab {
     resume: Option<resume::Bookmark>,
     work_resume: Option<resume::Working>,
     restore_cursor: Option<(usize, Option<bool>)>,
-    after_index: Option<(String, Option<Mode>, usize)>,
+    after_index: Option<commands::AfterIndex>,
     request: Option<Review>,
     comparison: Option<Arc<Comparison>>,
     updates: revision::Updates,
@@ -177,19 +178,38 @@ impl Tab {
             })
     }
     fn can_edit_hunk(&self, ignore_whitespace: bool) -> bool {
+        !self.stale
+            && self.explorer.selected_files.is_empty()
+            && self.regular_patch(ignore_whitespace)
+    }
+    fn regular_patch(&self, ignore_whitespace: bool) -> bool {
         self.working
             && self.viewing
+            && self.linked.is_none()
             && !self.collision
-            && !self.stale
             && !ignore_whitespace
             && self.reader.full.is_none()
             && !self.reader.summary.whole_file()
-            && self.item().is_some_and(|f| f.status == 'M' && !f.conflict)
+            && self.item().is_some_and(|f| {
+                f.status == 'M'
+                    && !f.conflict
+                    && matches!(f.mode, Some(Mode::Unstaged | Mode::Staged))
+                    && !f.collision
+            })
             && self
                 .patch
                 .as_ref()
                 .is_some_and(|p| !p.truncated && !p.binary && !p.invalid_utf8)
             && !self.diff.lines.is_empty()
+    }
+    fn matches_open_patch(&self, change: &read::Change, patch: &read::Patch) -> bool {
+        self.patch_file.as_ref() == Some(change)
+            && !patch.truncated
+            && !patch.binary
+            && !patch.invalid_utf8
+            && self.patch.as_ref().is_some_and(|previous| {
+                previous.filters_disabled == patch.filters_disabled && previous.bytes == patch.bytes
+            })
     }
     fn patch_action(&self, split: bool, unstage: bool) -> &'static str {
         match (self.patch_selection(split).is_some(), unstage) {
@@ -224,6 +244,22 @@ impl Tab {
             .get(self.row)
             .map(|v| v.oid.clone())
             .unwrap_or_default()
+    }
+    // The graph keeps its selection while inspecting a working tree.
+    // Its selected commit can be on an entirely different branch.
+    fn displayed_oid(&self) -> &str {
+        if let Some(linked) = &self.linked {
+            return &linked.work.head;
+        }
+        if self.working {
+            return self
+                .status
+                .as_ref()
+                .and_then(|s| s.head.as_deref())
+                .or_else(|| self.repo.as_ref()?.head.as_deref())
+                .unwrap_or_default();
+        }
+        self.commits.get(self.row).map_or("", |c| &c.oid)
     }
     fn branch_name(&self) -> Option<&str> {
         self.repo
@@ -938,7 +974,9 @@ mod loading_tests {
         assert_eq!(tab.branch(), "Detached HEAD");
         tab.review_loading = true;
         assert_eq!(tab.pending_files(false), Some("Reading files…"));
+        assert_eq!(tab.displayed_oid(), "");
         tab.working = true;
+        assert_eq!(tab.displayed_oid(), "a".repeat(40));
         assert_eq!(tab.pending_files(false), Some("Reading working tree…"));
     }
 }

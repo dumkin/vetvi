@@ -13,11 +13,12 @@ pub struct Summary {
     pub pointer: bool,
     pub submodule: bool,
     link: bool,
+    mode_change: bool,
 }
 
 impl Summary {
     pub fn whole_file(&self) -> bool {
-        self.pointer || self.submodule || self.link
+        self.pointer || self.submodule || self.link || self.mode_change
     }
 }
 
@@ -102,6 +103,8 @@ fn describe(root: &Path, file: &read::Change, p: &read::Patch, diff: &Diff, cut:
         ));
     } else if !note.whole_file() {
         if file.old_mode != file.new_mode && file.status == 'M' {
+            // A hunk cannot represent the accompanying executable-bit change.
+            note.mode_change = true;
             parts.push(format!("Mode {} → {}", file.old_mode, file.new_mode));
         }
         if diff.lines.iter().take(12).any(|line| {
