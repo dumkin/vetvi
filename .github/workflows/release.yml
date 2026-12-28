@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  # A manual run rehearses the entire build without creating a tag or release.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  prepare:
+    name: Check version and release notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 scripts/release.py check
+      - if: github.event_name == 'push'
+        run: python3 scripts/release.py check --tag "$GITHUB_REF_NAME"
+
+  build:
+    name: Validate and build native packages
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+
+  assemble:
+    name: Verify the four builds and assemble the release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: target/release-inputs
+      - run: |
+          python3 scripts/release.py assemble target/release-inputs dist/github
+          python3 scripts/release.py verify dist/github
+          (cd dist/github && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/github/
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Prepare an unpublished GitHub release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: dist/github
+      - name: Verify the tag and upload only to its draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/github_draft.py dist/github

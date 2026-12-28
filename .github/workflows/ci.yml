@@ -2,6 +2,15 @@ name: Gitik checks and local candidates
 on:
   pull_request:
   push:
+    branches: ["**"]
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+      stress:
+        type: boolean
+        default: false
   schedule:
     - cron: "24 5 * * 1"
   workflow_dispatch:
@@ -29,7 +38,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/package.py --check-lock
-      - run: cargo install cargo-audit --locked
+      - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: |
           date -u > audit-time.txt
           cargo audit --version >> audit-time.txt
@@ -38,6 +47,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rustsec
+          overwrite: true
           path: |
             audit.json
             audit-time.txt
@@ -86,7 +96,9 @@ jobs:
           git version
           python scripts/acceptance.py registry
           python scripts/package.py --check-lock
+          python scripts/release.py check
           python scripts/test_tooling.py -v
+          python scripts/test_release.py -v
           python scripts/fixtures.py demo
           python scripts/fixtures.py manual
           python scripts/fixtures.py edge
@@ -122,6 +134,9 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$volume" dist/candidate/*.dmg
           trap 'hdiutil detach "$volume"' EXIT
           codesign --verify --strict "$volume/Gitik.app"
+          cmp packaging/gitik.icns "$volume/Gitik.app/Contents/Resources/gitik.icns"
+          cmp LICENSE "$volume/Gitik.app/Contents/Resources/LICENSE"
+          cmp dist/candidate/THIRD-PARTY-NOTICES.md "$volume/Gitik.app/Contents/Resources/THIRD-PARTY-NOTICES.md"
           "$volume/Gitik.app/Contents/MacOS/gitik" --version
           "$volume/Gitik.app/Contents/MacOS/gitik" --help
       - name: Launch the extracted Linux package on virtual X11 and Wayland
@@ -130,6 +145,12 @@ jobs:
           dpkg-deb --extract dist/candidate/*.deb "$RUNNER_TEMP/gitik"
           export GITIK_BIN="$RUNNER_TEMP/gitik/usr/bin/gitik"
           tar -xzOf dist/candidate/*.tar.gz gitik/gitik | cmp - "$GITIK_BIN"
+          for doc in LICENSE THIRD-PARTY-NOTICES.md; do
+            installed="$RUNNER_TEMP/gitik/usr/share/doc/gitik/$doc"
+            tar -xzOf dist/candidate/*.tar.gz "gitik/$doc" | cmp - "$installed"
+          done
+          cmp LICENSE "$RUNNER_TEMP/gitik/usr/share/doc/gitik/LICENSE"
+          cmp dist/candidate/THIRD-PARTY-NOTICES.md "$RUNNER_TEMP/gitik/usr/share/doc/gitik/THIRD-PARTY-NOTICES.md"
           "$GITIK_BIN" --help
           "$GITIK_BIN" --version
           xvfb-run -a python scripts/launch_linux.py x11
@@ -143,13 +164,31 @@ jobs:
             --output target/qa/keyboard --delay .7
       - name: Install, reinstall and remove the candidate in an isolated folder
         if: runner.os == 'Windows'
-        run: python scripts/install_windows.py dist/candidate
+        run: |
+          $version = (Get-Content dist/candidate/manifest.json -Raw | ConvertFrom-Json).version
+          foreach ($file in @('target/release/gitik.exe', "dist/candidate/gitik-$version-windows-x64-setup.exe")) {
+            $info = (Get-Item -LiteralPath $file).VersionInfo
+            if ($info.ProductVersion.Trim() -ne $version -or $info.ProductName.Trim() -ne 'Gitik') {
+              throw "Incorrect Windows product information in $file"
+            }
+          }
+          python scripts/install_windows.py dist/candidate
       - name: Record incomplete acceptance matrix
         shell: bash
         run: |
           python scripts/acceptance.py init target/acceptance --build "$GITHUB_SHA-${{ matrix.target }}-$GITHUB_RUN_ATTEMPT"
           python scripts/acceptance.py check target/acceptance > target/acceptance/summary.json
-      - if: always()
+      - name: Stage only the verified native files for release assembly
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: dist/candidate/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - if: always() && !inputs.release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-${{ matrix.target }}

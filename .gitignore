@@ -1,5 +1,6 @@
 /target/
 /dist/
+__pycache__/
 *.pdb
 .DS_Store
 *.sqlite*
