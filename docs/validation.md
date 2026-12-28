@@ -1,6 +1,6 @@
 # Gitik 0.1.0 validation
 
-This record covers the specific binaries identified below. Subsequent source changes require fresh evidence. See [testing](testing.md) for the current commands, including keyboard, recovery and performance checks.
+This is a historical record of the early development builds identified below. It predates the 0.1.0 release workflow. Use the [release manifest](releasing.md) to identify a new build and [testing](testing.md) to collect fresh evidence, including keyboard, recovery and performance checks.
 
 **Release decision under QA-01 — hold public distribution.** The local Windows and Linux builds can be evaluated with disposable repositories. The complete cross-platform matrix is open. The product version for this implementation is 0.1.0. The scope and release gates in [IMPLEMENT](../IMPLEMENT.md) and [QA](quality.ru.md) still apply.
 

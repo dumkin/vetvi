@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-Gitik 0.1.0 is an unpublished pre-release. There are no supported public versions or public security updates yet.
+Gitik 0.1.0 is the first release target. Reports are welcome for the current source tree and the latest published version. Identify local builds by commit as well as version. Gitik 0.1.0 has no automatic updater.
 
 ## Reporting a vulnerability
 
-No private reporting channel has been verified for this project. If you already have a trusted way to reach the maintainer, ask them to confirm a private route before sharing details. Otherwise keep the report private until the owner publishes a verified contact here. Avoid public issues, pull requests and build logs for vulnerability details.
+In the project's GitHub repository, open **Security → Report a vulnerability** if the private form is available. Check the repository owner before submitting. If private reporting is unavailable, use an established contact to confirm a private route with the maintainer first. Keep the report private until you have a verified channel. Avoid public issues, pull requests and build logs for vulnerability details.
 
 Once a private route is confirmed, include the following information.
 

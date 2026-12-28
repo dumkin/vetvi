@@ -6,9 +6,21 @@ Gitik is a keyboard-driven desktop Git client built in Rust with GPUI. It puts b
 
 ![Commit graph and file inspector with synthetic history](docs/screenshots/graph.png)
 
-## Run
+## Install
 
-Install a recent Git on your PATH. The test baseline includes Git for Windows 2.56.1 and Ubuntu Git 2.43.0. For a source build, install rustup and the [native build requirements](CONTRIBUTING.md), then run these commands from the workspace.
+Install Git and make it available on your `PATH`. Once a version is published, choose a file from [GitHub Releases](https://github.com/dumkin/gitik/releases). Use a separate profile and a disposable repository for a first run.
+
+| System | Package and first launch |
+| --- | --- |
+| Windows x64 | Run the per-user setup EXE or unzip the portable ZIP and launch `Gitik\gitik.exe`. |
+| macOS on Apple silicon | Open the DMG and copy Gitik to Applications. |
+| Linux x64 or arm64 | Install the matching local DEB with `sudo apt install ./<filename>.deb` or extract the tar.gz and run `gitik/gitik`. A Vulkan driver is required. |
+
+Compare the SHA-256 of the download with the corresponding line in `SHA256SUMS`. Use `Get-FileHash -Algorithm SHA256 <file>` in PowerShell, `shasum -a 256 <file>` on macOS or `sha256sum <file>` on Linux. Verify the source of the files independently. Windows builds are unsigned. The macOS app has an ad hoc signature and no notarization. Keep system protection enabled if installation is blocked. Install updates manually.
+
+## Build from source
+
+The test baseline includes Git for Windows 2.56.1 and Ubuntu Git 2.43.0. Install rustup and the [native build requirements](CONTRIBUTING.md), then run these commands from the workspace.
 
 ```sh
 cargo build --locked --release -p gitik-app
@@ -18,7 +30,7 @@ cargo run --release --locked -p gitik-app -- --profile target/qa/first-run targe
 
 The fixture generator requires Python 3.11 or later and a new destination. If the demo already exists, skip generation. For another repository, run `gitik /path/to/repo` or use **Open repository**. Starting without arguments restores the active profile. On Windows the release executable is `target\release\gitik.exe`.
 
-For local Windows packages, verify the candidate directory with `python scripts/package.py --verify dist/windows-local` from the source tree. Compare the SHA-256 in the manifest with the artifact using `Get-FileHash -Algorithm SHA256 <file>`. A local checksum only verifies consistency. These unsigned test files have no authenticated public distribution channel. Extract the portable ZIP to its own folder or use the per-user installer. The [packaging guide](docs/packaging.md) describes how to build and check each target.
+To build or verify local packages, see the [packaging guide](docs/packaging.md). Maintainers can [rehearse a release](docs/releasing.md) before tagging a build.
 
 Review the repository path, Git directory and shared directory before trusting a folder. Only trust code and Git configuration you are willing to execute. Open a second path with the same profile to send it to the running window. Use a different `--profile` directory for an independent session.
 
@@ -29,7 +41,7 @@ Review the repository path, Git directory and shared directory before trusting a
 3. Press **Esc** once or click **×** beside the file tree to close the patch. Use **F6** to switch panes while the file is open. Use **V** to pin a commit, choose another and press **=** to compare those exact trees.
 4. Use **Before push** to check the outgoing commits and the selected destination. **Check remote** verifies the server tip. Use **W** to inspect working files separately. A partially staged file appears in both groups.
 
-![File review with old and new line numbers](docs/screenshots/review.png)
+![Side-by-side diff with hunk actions and staged and unstaged files](docs/screenshots/review.png)
 
 ## Workspace
 

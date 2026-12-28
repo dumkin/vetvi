@@ -1,6 +1,6 @@
 # Gitik changelog
 
-## 0.1.0 — Unreleased
+## 0.1.0
 
 First desktop release of Gitik, licensed under [AGPL-3.0-only](LICENSE).
 

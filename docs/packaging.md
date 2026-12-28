@@ -1,6 +1,6 @@
 # Native candidate packages
 
-The packaging tools produce local test candidates. They have no production signing credentials, notarization, trusted update feed or release permissions. Each package includes the [AGPL-3.0-only license](../LICENSE). The [release requirements](distribution.ru.md) describe the remaining public release gates.
+The packaging tools produce local test candidates. They have no production signing credentials, notarization, trusted update feed or release permissions. Each package includes the [AGPL-3.0-only license](../LICENSE). See the [release guide](releasing.md) for GitHub draft assembly and the [release requirements](distribution.ru.md) for the remaining public release checks.
 
 ## Build on the target platform
 
@@ -30,6 +30,10 @@ $env:PATH = "$compiler;$env:PATH"
 ```
 
 Windows builders without Inno Setup can run `python scripts/package.py --portable-only --output dist/portable`. Run `python scripts/package.py --inventory-only --output dist/inventory` for the Cargo inventory without an executable. Each command refuses an existing destination. Packaging does not change Git settings, install software, publish a release or register an update service.
+
+## Application icons
+
+The application and setup executable use `packaging/gitik.ico`. The Mac bundle uses `packaging/gitik.icns`. Both come from the Linux icon, `packaging/gitik.svg`. Only when changing the artwork, regenerate them with `tauri icon packaging/gitik.svg -o target/icons` using Tauri CLI 2.13.1. Copy `icon.ico` and `icon.icns` to their Gitik filenames in `packaging/`. Normal builds use the checked-in files.
 
 ## Inspect a candidate
 

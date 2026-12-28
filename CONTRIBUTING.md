@@ -22,6 +22,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked -p gitik-app
 python scripts/test_tooling.py -v
+python scripts/test_release.py -v
+python scripts/release.py check
 python scripts/acceptance.py registry
 ```
 
@@ -43,6 +45,8 @@ cargo test --release --locked -p gitik-git --test read read_latency -- --ignored
 ```
 
 These timings cover Git reads only. Measure input to visible frame separately for UI changes.
+
+For release packaging, validation and GitHub drafts see the [release guide](docs/releasing.md).
 
 ## Prepare a change for review
 
