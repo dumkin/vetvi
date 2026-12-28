@@ -66,6 +66,7 @@ On an idle Windows x64 QA desktop, generate `demo` above and build the release e
 ./scripts/smoke-ui.ps1 -Theme dark -Accessibility -Output target/qa/capture-03
 ./scripts/smoke-ui.ps1 -Theme dark -Aliases -Output target/qa/capture-04
 ./scripts/smoke-ui.ps1 -Theme dark -Recovery -Output target/qa/capture-05
+./scripts/smoke-ui.ps1 -Theme dark -Images -Output target/qa/capture-06
 ```
 
 `-CheckOnly` compiles the helper without launching Gitik. The interactive run opens a new process with an isolated profile and local-only Git transport. It checks window ownership before each key event, posts messages directly to that process and uses PrintWindow on its client area. Modifier state is scoped to the test input queue. For another build pass `-Binary path/to/gitik.exe`. Use `-Width`, `-Height`, `-Delay` and `-OpenDelay` for other display sizes and slower machines.
@@ -74,7 +75,9 @@ On an idle Windows x64 QA desktop, generate `demo` above and build the release e
 
 `-Hints` checks the toolbar and footer before holding Ctrl, during the hold and after release. Keep the test window active. Inspect the resulting badges and F1 search capture. The test shares keyboard state only with the new window's input queue. A saved repository entry in the isolated profile is required so temporary profile fallback cannot silently pass as the requested theme.
 
-Run the last three modes individually. `-Accessibility` inspects focus and names through Windows UI Automation in the graph, file list and both sides of the patch. A separate screen-reader session is still required. `-Aliases` builds a checkout with conflicting index paths, rejects a bulk stage and checks an independent edit. `-Recovery` exercises Undo and Redo. Both write modes use a fresh, private fixture.
+Run the last four modes individually. `-Accessibility` activates the test client and inspects focus and names through Windows UI Automation on WIP, commits, files and both sides of the patch. A separate screen-reader session is still required. `-Aliases` builds a checkout with conflicting index paths, rejects a bulk stage and checks an independent edit. `-Recovery` exercises Undo and Redo. Both write modes use a fresh, private fixture.
+
+`-Images` creates its own checkout. Its second commit moves the guide and changes only the alpha channel at (207, 109) in a 320 × 180 PNG. The working copy contains a truncated PNG. The test checks both names, all four image modes, both sliders and the surviving index image. Inspect the difference and zoom captures for a single highlighted pixel. The before and after snapshots must match.
 
 Inspect the trust prompt, graph, commit, file list, diff, working tree and command palette in order. Compare each frame against the fixture and verify focus visually. Blank or repeated frames need investigation. The run records a binary digest and capture times in `capture.json`. Fixed waits make those times unsuitable for latency benchmarks. Keep the profile private and redact local paths before sharing any evidence.
 

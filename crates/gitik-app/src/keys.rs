@@ -38,7 +38,7 @@ impl Gitik {
         }
     }
     pub fn advance_focus(&mut self, reverse: bool) {
-        if self.t.viewing && self.split {
+        if self.t.viewing && self.split && self.t.reader.summary.image.is_none() {
             let (focus, right) =
                 cycle_split(self.t.focus, self.t.right, self.info_visible, reverse);
             if self.t.right != right {
@@ -412,7 +412,9 @@ impl Gitik {
                 }
             }
             Horizontal { right, pan } if self.t.focus == Focus::Diff => {
-                if pan {
+                if self.t.reader.summary.image.is_some() {
+                    self.t.reader.picture.horizontal(right, pan);
+                } else if pan {
                     self.t.pan = self
                         .t
                         .pan
@@ -466,6 +468,20 @@ impl Gitik {
                     |i: usize, n: usize| i.saturating_add_signed(delta).min(n.saturating_sub(1));
                 match self.t.focus {
                     Focus::Graph => {
+                        let on_work = self.t.working && self.t.current_work().is_some();
+                        if !shift
+                            && delta < 0
+                            && self.t.history.start.visible_offset() == 0
+                            && (on_work || self.t.row == 0 || delta == isize::MIN)
+                            && self.t.current_work().is_some()
+                        {
+                            if !on_work {
+                                self.working(w, cx);
+                                self.t.focus = Focus::Graph;
+                            }
+                            self.t.list.scroll_to_item(0, ScrollStrategy::Top);
+                            return;
+                        }
                         if !shift
                             && delta < 0
                             && self.t.history.start.visible_offset() > 0
@@ -474,7 +490,11 @@ impl Gitik {
                             self.newer_history(delta == isize::MIN, w, cx);
                             return;
                         }
-                        let i = next(self.t.row, self.t.commits.len());
+                        let i = if on_work && delta > 0 {
+                            (delta as usize - 1).min(self.t.commits.len().saturating_sub(1))
+                        } else {
+                            next(self.t.row, self.t.commits.len())
+                        };
                         self.select(i, shift, w, cx);
                         if i + 80 > self.t.commits.len() {
                             self.next_page(w, cx)
@@ -497,6 +517,9 @@ impl Gitik {
                             .files_scroll
                             .scroll_to_item(ex.pos, ScrollStrategy::Nearest);
                         self.preview_row(shift && self.t.working, w, cx);
+                    }
+                    Focus::Diff if self.t.reader.summary.image.is_some() => {
+                        self.t.reader.picture.vertical(delta);
                     }
                     Focus::Diff => {
                         self.t.reader.clear();

@@ -6,6 +6,8 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import struct
+import zlib
 
 import fixtures
 
@@ -24,6 +26,33 @@ def snapshot(repo, demo=True):
         "tracked_edits": digest("diff", "--no-ext-diff", "--no-textconv", "--binary"),
         "untracked_edit": hashlib.sha256((repo / "docs/shortcuts.md").read_bytes()).hexdigest() if demo else None,
     }
+
+
+def image_review(repo):
+    """Two immutable PNGs differing by one alpha value, next to a pure move."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    def png(alpha):
+        width, height = 320, 180
+        header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+        # Include a zero filter byte at the start of every RGBA row.
+        row = b"\0" + bytes((72, 186, 162, 255)) * width
+        pixels = bytearray(row * height)
+        pixels[109 * len(row) + 1 + 207 * 4 + 3] = alpha
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+    fixtures.init(repo)
+    fixtures.write(repo / "board.png", png(255))
+    fixtures.write(repo / "manual" / "start.md", "# Getting started\n")
+    fixtures.run(repo, "add", "--", ".")
+    fixtures.run(repo, "commit", "-m", "Create a reference image and guide")
+    fixtures.run(repo, "mv", "manual/start.md", "guide.md")
+    fixtures.write(repo / "board.png", png(254))
+    fixtures.run(repo, "commit", "-am", "Change one pixel and move the guide")
+    # An accidental read from disk would fail to decode the committed PNG.
+    fixtures.write(repo / "board.png", b"\x89PNG\r\n\x1a\ntruncated")
 
 
 def file_sweep(repo):
@@ -139,17 +168,20 @@ def main():
     generated = parser.add_mutually_exclusive_group()
     generated.add_argument("--files", action="store_true")
     generated.add_argument("--scroll", action="store_true")
+    generated.add_argument("--images", action="store_true")
     args = parser.parse_args()
     repo = fixtures.ROOT / "target/fixtures/demo"
     output = args.output.resolve(strict=True)
     fixtures.ENV.update(fixtures.isolated(output / "home"))
-    demo = not (args.files or args.scroll)
+    demo = not (args.files or args.scroll or args.images)
     if not demo:
         if args.phase not in ("before", "after"):
-            parser.error("--files and --scroll require before or after")
+            parser.error("--files, --scroll and --images require before or after")
         repo = output / "sweep"
         if args.phase == "before":
-            if args.scroll:
+            if args.images:
+                image_review(repo)
+            elif args.scroll:
                 scroll_sample(repo)
             else:
                 file_sweep(repo)

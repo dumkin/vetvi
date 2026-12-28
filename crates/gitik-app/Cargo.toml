@@ -28,7 +28,7 @@ directories = "6"
 notify = "8"
 async-channel = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

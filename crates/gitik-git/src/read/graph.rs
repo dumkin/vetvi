@@ -19,9 +19,11 @@ pub struct Commit {
     pub avatar_key: Option<[u8; 32]>,
     pub date: String,
     pub subject: String,
+    /// Short, single-line context for the live graph. Never stored in the warm cache.
+    pub preview: Option<Box<str>>,
 }
 
-const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ci%x00%s%x00%ae";
+const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ci%x00%s%x00%ae%x00%b";
 pub(super) const LOG_OPTIONS: [&str; 7] = [
     "--no-patch",
     "--no-decorate",
@@ -146,7 +148,94 @@ pub(super) fn parse_commit(fields: [&[u8]; 6]) -> Result<Commit> {
         avatar_key: avatar_key(email),
         date: display(date),
         subject: display(subject),
+        preview: None,
     })
+}
+
+const PREVIEW_BYTES: usize = 512;
+
+fn body_preview(bytes: &[u8]) -> Option<Box<str>> {
+    // Bodies frequently start with a list or contain paragraph breaks. Keep
+    // them on one line. Never split a multi-byte character at the read limit.
+    let mut data = &bytes[..bytes.len().min(PREVIEW_BYTES)];
+    if data.len() == PREVIEW_BYTES
+        && let Err(error) = std::str::from_utf8(data)
+        && error.error_len().is_none()
+    {
+        data = &data[..error.valid_up_to()];
+    }
+    let mut text = String::new();
+    for word in String::from_utf8_lossy(data).split_whitespace() {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(word);
+        if text.len() >= 160 {
+            break;
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    if text.len() > 160 {
+        text.truncate(text.floor_char_boundary(160));
+        text.push('…');
+    }
+    Some(display(text.as_bytes()).into_boxed_str())
+}
+
+/// Stream past long bodies without retaining them or desynchronizing the
+/// next record. Only the six required header fields have a hard size limit.
+fn read_preview(reader: &mut impl BufRead, scratch: &mut Vec<u8>) -> Result<Option<Box<str>>> {
+    let start = scratch.len();
+    let n = reader
+        .by_ref()
+        .take(PREVIEW_BYTES as u64)
+        .read_until(0, scratch)?;
+    ensure!(n > 0, "Missing Git log body");
+    if scratch.last() == Some(&0) {
+        scratch.pop();
+    } else {
+        loop {
+            let bytes = reader.fill_buf()?;
+            ensure!(!bytes.is_empty(), "Truncated Git log body");
+            if let Some(end) = bytes.iter().position(|&b| b == 0) {
+                reader.consume(end + 1);
+                break;
+            }
+            let len = bytes.len();
+            reader.consume(len);
+        }
+    }
+    Ok(body_preview(&scratch[start..]))
+}
+
+#[test]
+fn body_previews_are_bounded_across_large_multiline_messages() -> Result<()> {
+    use std::io::{BufReader, Cursor};
+    let clipped = format!("{}ok🍎", " ".repeat(PREVIEW_BYTES - 4));
+    assert_eq!(body_preview(clipped.as_bytes()).as_deref(), Some("ok"));
+    let mut scratch = Vec::new();
+    let content = format!(
+        " \n Test\t message\n second line\n\0{}\0\0end\0truncated",
+        "🍎".repeat(300_000)
+    );
+    let mut reader = BufReader::with_capacity(19, Cursor::new(content));
+    assert_eq!(
+        read_preview(&mut reader, &mut scratch)?.as_deref(),
+        Some("Test message second line")
+    );
+    scratch.clear();
+    let long = read_preview(&mut reader, &mut scratch)?.unwrap();
+    assert!(long.ends_with('…') && !long.contains('�'));
+    assert_eq!(scratch.len(), PREVIEW_BYTES);
+    assert!(read_preview(&mut reader, &mut scratch)?.is_none());
+    assert_eq!(
+        read_preview(&mut reader, &mut scratch)?.as_deref(),
+        Some("end")
+    );
+    assert!(read_preview(&mut reader, &mut scratch).is_err());
+    Ok(())
 }
 
 /// A position in one fixed walk. Each page pulls from the same pipe. Dropping
@@ -304,6 +393,7 @@ impl History {
                 return Ok(rows);
             };
             let mut row = parse_commit(fields)?;
+            row.preview = read_preview(pipe.output()?, &mut data)?;
             if self.stashes.contains(&row.oid) {
                 self.auxiliary.extend(row.parents.iter().skip(1).cloned());
                 row.parents.truncate(1);
@@ -402,7 +492,8 @@ pub(super) fn read_details(
     let data = checked(&mut cmd)?;
     let f = data.splitn(11, |&b| b == 0).collect::<Vec<_>>();
     ensure!(f.len() >= 10, "No commit details returned");
-    let commit = parse_commit([f[0], f[1], f[2], f[3], f[4], f[5]])?;
+    let mut commit = parse_commit([f[0], f[1], f[2], f[3], f[4], f[5]])?;
+    commit.preview = body_preview(f[9]);
     let body = String::from_utf8_lossy(f[9]).trim_end().to_owned();
     let raw = f.get(10).copied().unwrap_or_default();
     let files = super::reviews::parse_changes(raw.strip_prefix(b"\n").unwrap_or(raw))?;

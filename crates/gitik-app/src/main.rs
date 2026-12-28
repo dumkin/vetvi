@@ -16,6 +16,7 @@ mod profile;
 mod progress;
 mod projects;
 mod publish;
+mod raster;
 mod reader;
 mod resolution;
 mod resume;

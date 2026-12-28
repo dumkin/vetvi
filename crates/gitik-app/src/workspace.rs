@@ -241,6 +241,7 @@ mod tests {
                     date: String::new(),
                     subject: String::new(),
                     avatar_key: None,
+                    preview: None,
                 })
                 .collect(),
             row: 1,

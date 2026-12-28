@@ -174,6 +174,14 @@ class Acceptance(Isolated):
 
 
 class Fixtures(Isolated):
+    def test_image_review_keeps_the_worktree_distinct_from_both_commits(self):
+        repo = self.root / "images"
+        ui_fixture.image_review(repo)
+        self.assertEqual(fixtures.git(repo, "diff", "--name-status", "-M", "HEAD^", "HEAD"),
+                         "M\tboard.png\nR100\tmanual/start.md\tguide.md")
+        self.assertEqual(fixtures.git(repo, "diff", "--name-only"), "board.png")
+        self.assertNotEqual(fixtures.run(repo, "show", "HEAD:board.png"), (repo / "board.png").read_bytes())
+
     def test_profile_must_be_used_by_the_app(self):
         profile = self.root / "seeded"
         ui_fixture.seed(profile, "dark")

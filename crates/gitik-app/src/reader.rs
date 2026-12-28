@@ -317,6 +317,13 @@ pub struct Attribution {
     pub commit: Option<Commit>,
 }
 impl Tab {
+    // The index can already contain a move that does not exist in HEAD
+    // yet. This also applies to subsequent edits on the unstaged side.
+    fn working_history_path(&self) -> Option<&[u8]> {
+        let f = self.status_file()?;
+        Some(f.raw_original_path.as_deref().unwrap_or(&f.raw_path))
+    }
+
     pub fn attribution(&self, split: bool) -> Option<&Attribution> {
         self.reader
             .blame
@@ -352,12 +359,15 @@ impl Gitik {
                 return;
             }
             let root = root.to_owned();
-            let path = item.path.clone();
+            let path = t
+                .working_history_path()
+                .unwrap_or(item.path.as_bytes())
+                .to_vec();
             let seq = self.review_seq;
             self.worker(
                 w,
                 cx,
-                move || read::file_history(&root, "HEAD", &path, 500),
+                move || read::file_history_bytes(&root, "HEAD", &path, 500),
                 move |s, r, w, cx| {
                     if s.review_seq == seq {
                         s.commit_list(name, r, w, cx)
@@ -371,7 +381,11 @@ impl Gitik {
             return;
         }
         let root = root.to_owned();
-        let path = if old { file.old_path() } else { &file.raw_path }.to_vec();
+        let path = t
+            .working_history_path()
+            .filter(|_| !t.collision)
+            .unwrap_or_else(|| if old { file.old_path() } else { &file.raw_path })
+            .to_vec();
         let revision = t
             .comparison
             .as_ref()
@@ -449,6 +463,33 @@ fn changes(d: &Diff) -> impl Iterator<Item = (Option<usize>, Option<usize>, &str
 #[cfg(test)]
 mod tests {
     use super::{Diff, as_diff, changes, compact_selection};
+    #[test]
+    fn staged_move_shows_both_names_once_and_both_versions_follow_the_source() {
+        use crate::{Tab, read};
+        let mut status = read::Status::default();
+        status.files.push(read::StatusFile {
+            path: "new/final.png".into(),
+            raw_path: b"new/final.png".to_vec(),
+            original_path: Some("old/start.png".into()),
+            raw_original_path: Some(b"old/start.png".to_vec()),
+            index: 'R',
+            worktree: 'M',
+            conflict: false,
+        });
+        let mut t = Tab {
+            working: true,
+            files: Tab::working_files(&status),
+            status: Some(status),
+            ..Default::default()
+        };
+        assert_eq!(t.files.len(), 2);
+        assert_eq!(t.file_label(&t.files[0]), "new/final.png");
+        assert_eq!(t.file_label(&t.files[1]), "old/start.png → new/final.png");
+        for i in 0..2 {
+            t.file = i;
+            assert_eq!(t.working_history_path().unwrap(), b"old/start.png");
+        }
+    }
     #[test]
     fn file_view_preserves_real_content_and_nonzero_numbers() {
         let d = as_diff(b"@@ -1 +1 @@\n +a\n-b\n").unwrap();

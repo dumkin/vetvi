@@ -354,6 +354,7 @@ fn decode(data: &[u8]) -> Result<Page> {
             // A local preview never persists or requests author identities.
             // The verified Git walk supplies the in-memory avatar keys.
             avatar_key: None,
+            preview: None,
             date: reader.text()?,
             subject: reader.text()?,
         });
@@ -372,6 +373,7 @@ mod tests {
             parents: vec![format!("{:040x}", n + 1), format!("{:040x}", n + 2)],
             author: "Author".into(),
             avatar_key: None,
+            preview: None,
             date: "2026-12-27 11:00:00 +0000".into(),
             subject: format!("Merge ветка {n}"),
         }

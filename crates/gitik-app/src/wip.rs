@@ -83,11 +83,35 @@ impl WorkRows {
     }
 }
 impl Tab {
-    /// The current checkout stays reachable even in a history window that
-    /// does not contain HEAD. Other checkouts remain attached to their base.
     pub fn current_work(&self) -> Option<&Work> {
         self.work.get(&self.path).filter(|work| work.count > 0)
     }
+
+    /// Status and history arrive independently. Reserve a lane before laying
+    /// out the first page or, on a late dirty/clean transition, replay the
+    /// loaded commits once. Merely editing more files never moves a lane.
+    pub fn sync_work_lane(&mut self, batch: &[Commit]) {
+        let base = self.current_work().map(|w| w.head.as_str()).filter(|id| {
+            !id.is_empty()
+                && (self.graph.positions.contains_key(*id)
+                    || batch.iter().any(|row| row.oid == *id)
+                    || self.more
+                        && self.history.start.visible_offset() == 0
+                        && self.solo.is_none()
+                        && self.hidden.is_empty()
+                        && self.repo.as_ref().and_then(|r| r.head.as_deref()) == Some(*id))
+        });
+        if self.graph.working_base() != base {
+            let mut graph = base.map(Graph::with_working_base).unwrap_or_default();
+            for commit in &self.commits {
+                graph.append(&commit.oid, &commit.parents);
+            }
+            self.graph = graph;
+        }
+    }
+
+    /// The current checkout is the first visual row, even for an unborn
+    /// branch. Linked checkouts stay immediately above their actual bases.
     pub fn work_rows(&self) -> WorkRows {
         let mut rows = self
             .work
@@ -100,6 +124,9 @@ impl Tab {
             .filter_map(|work| Some((*self.graph.positions.get(&work.head)?, work.clone())))
             .collect::<Vec<_>>();
         rows.sort_by(|(i, a), (j, b)| (*i, &a.path).cmp(&(*j, &b.path)));
+        if let Some(work) = self.current_work() {
+            rows.insert(0, (0, work.clone()));
+        }
         WorkRows(rows)
     }
     pub fn scroll_commit(&self, row: usize, strategy: ScrollStrategy) {
@@ -297,6 +324,52 @@ mod tests {
         );
     }
     #[test]
+    fn late_status_replays_the_graph_only_when_the_base_changes() {
+        let mut tab = Tab {
+            path: "checkout".into(),
+            ..Tab::default()
+        };
+        for oid in ["remote", "local"] {
+            let commit = crate::Commit {
+                oid: oid.into(),
+                parents: vec!["root".into()],
+                author: String::new(),
+                avatar_key: None,
+                preview: None,
+                date: String::new(),
+                subject: String::new(),
+            };
+            tab.graph.append(oid, &commit.parents);
+            tab.commits.push(commit);
+        }
+        let clean = tab.graph.nodes.clone();
+        let mut work = Work::new(&tab.path, &tab.path, "id", &read::Status::default());
+        work.count = 1;
+        tab.work.insert(tab.path.clone(), work);
+        for head in ["", "outside"] {
+            tab.work.get_mut(&tab.path).unwrap().head = head.into();
+            tab.sync_work_lane(&[]);
+            assert_eq!(tab.graph.working_base(), None);
+            assert_eq!(tab.graph.nodes, clean);
+            assert!(tab.work_rows().at(0).1.is_some());
+        }
+        tab.work.get_mut(&tab.path).unwrap().head = "local".into();
+        tab.sync_work_lane(&[]);
+        assert_eq!(tab.graph.working_join(), Some(1));
+        assert_eq!(tab.graph.nodes[0].lane.slot, 1);
+        assert_eq!(tab.graph.nodes[1].lane.slot, 0);
+        assert_eq!(tab.work_rows().visual(1), 2);
+        let dirty = tab.graph.nodes.as_ptr();
+        tab.work.get_mut(&tab.path).unwrap().count = 2;
+        tab.sync_work_lane(&[]);
+        assert_eq!(tab.graph.nodes.as_ptr(), dirty);
+        tab.work.clear();
+        tab.sync_work_lane(&[]);
+        assert_eq!(tab.graph.nodes, clean);
+        assert_eq!(tab.graph.working_join(), None);
+        assert_eq!(tab.work_rows().visual(1), 1);
+    }
+    #[test]
     fn two_checkouts_one_parent_do_not_shift_commit_indices() {
         let mut t = Tab {
             path: "b".into(),
@@ -327,9 +400,10 @@ mod tests {
         }
         let rows = t.work_rows();
         assert_eq!(t.current_work().unwrap().branch, "b");
-        assert_eq!(rows.0.len(), 2);
-        assert_eq!(rows.at(0).1.unwrap().branch, "a");
-        assert_eq!(rows.at(3).1.unwrap().branch, "c");
+        assert_eq!(rows.0.len(), 3);
+        assert_eq!(rows.at(0).1.unwrap().branch, "b");
+        assert_eq!(rows.at(1).1.unwrap().branch, "a");
+        assert_eq!(rows.at(4).1.unwrap().branch, "c");
         for i in 0..40 {
             let (index, w) = rows.at(rows.visual(i));
             assert_eq!(index, i);
@@ -337,8 +411,9 @@ mod tests {
         }
         t.graph.positions.clear();
         assert_eq!(t.current_work().unwrap().branch, "b");
-        assert!(t.work_rows().0.is_empty());
+        assert_eq!(t.work_rows().0.len(), 1);
         t.work.get_mut(&t.path).unwrap().count = 0;
         assert!(t.current_work().is_none());
+        assert!(t.work_rows().0.is_empty());
     }
 }

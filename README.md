@@ -42,9 +42,11 @@ Review the repository path, Git directory and shared directory before trusting a
 - Open **Submodules** to check the commit recorded in the parent index. Open a child in a separate tab to review and trust it first. Refresh the parent with **F5** to compare the checked out commit and see edits inside trusted children. Those edits belong to the child. Gitik checks up to twelve trusted submodules on refresh and labels skipped checks.
 - Hover over a label to expand the other labels on that commit. Click a chip to locate it or right-click for its actions. Drag a branch onto a highlighted branch or tag to choose an operation at the drop point.
 - Drag either sidebar border to resize the pane. Double-click a border to restore its default width. Use the graph gear for visible columns and drag a header divider or the line before commit messages to adjust widths.
-- When you have local edits, **WIP** stays above the graph even if other branches are newer. Click it or the **View changes** strip in the inspector to return to your files. Click **HEAD** to locate the commit your work is based on.
+- When you have local edits, **WIP** is the first row of the graph. Follow the dotted lane to your branch, even when other branches have newer commits. The row scrolls with history. Press **W** to return to your files or click **HEAD** to jump to their base.
 - Hover over a changed line in a modified text file. Click **+** to stage that line or **−** to unstage it. In Split, each side acts on its own line. **Discard hunk** opens a confirmation for the unstaged block.
 - The inspector counts modified, added and deleted files. A pencil marks an edit, **+** an addition and **−** a deletion. Collapse the tree to see counts for entire folders. Hover over the author or committer for their email.
+- A move that Git detects appears as **old path → new path**. You can find either name in the file list. Open the file to see any edits or confirm that its contents are unchanged.
+- Open a changed image to compare the two revisions side by side. Drag the **Wipe** divider, adjust **Overlay** opacity, or use **Difference** to highlight changed pixels. **Shift+Z** zooms to the changes. **Z** shows actual pixels, **0** fits the view. Zoom and pan stay in sync.
 - In **Unified** or **Split**, drag across the code, double-click a word or triple-click a line. Shift-click extends the selection. **Ctrl+C** copies the original text without line numbers or change markers. In Split, selection stays on the side where it started. Use the horizontal scrollbar or **Shift+wheel** for long lines.
 - Syntax highlighting runs locally. Click the language next to the file name to override detection. **Settings → Diff & review** controls highlighting and tab width. Very long lines, unsupported formats and large patches can use plain text. Press **F** to see the full file, **Alt+Z** to wrap and **Alt+C** to expand context.
 - Use **/** in the graph to find a commit or combine filters such as `path:src author:"Alex Kim" since:2025-01-01`. Matches light up in place. **F3** and **Shift+F3** move between them. **Ctrl+Home** returns to the newest page after a jump into older history.
@@ -71,6 +73,7 @@ Hold **Ctrl** or **⌘** to reveal shortcut badges beside available actions. Pre
 | Open contextual actions, copy SHA, path or selected code | Shift+F10, Ctrl+C |
 | Select all code in the active pane, copy complete patch lines with markers | Ctrl+A, Ctrl+Shift+C |
 | Previous or next file, select patch lines | P/N, Shift+Up or Shift+Down |
+| Side by side, wipe, overlay or pixel difference in an image | 1, 2, 3, 4 |
 | Stage or unstage the selection, focus the commit message | S, U, C |
 | Stage or unstage a whole file from a patch | X, Shift+X |
 | Fetch all, pull, review before push | Ctrl+Shift+F, Ctrl+Shift+D, Ctrl+Shift+P |

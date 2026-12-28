@@ -35,13 +35,29 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 - **J/K** or the arrows move by row. **Left** follows a first parent, **Alt+Down** chooses a parent and **Right** goes back or follows a child. **H** locates HEAD. **G** centers the lane.
 - **/** searches the focused pane. In the graph, **Ctrl+F** also opens search. Try a SHA, subject or a query such as `path:src ref:main since:2025-01-01 author:"Alex Kim"`. Use names from your own history.
 - The graph stays visible while you search. Use **F3** and **Shift+F3** or **Down** and **Up** in the field to preview a result in the inspector. If a name or short SHA is ambiguous, choose the intended match first. **Enter** opens the selection. **Esc** closes search. **Alt+Left** returns to your previous location after a preview. A **+** after the result count means more matches exist. Narrow the query with filters.
-- **Alt+PageUp** loads newer rows around a distant result and **Ctrl+Home** returns to the top. **W** opens your changes and **H** locates their base commit. Your WIP stays above the graph as you scroll.
+- **Alt+PageUp** loads newer rows around a distant result and **Ctrl+Home** returns to the top. **W** opens your changes and **H** locates their base commit. WIP scrolls with the graph. Press **Up** on the newest commit to select WIP and **Down** to return.
 - **Ctrl+3** switches between paths and folders. In Tree view, **Alt+Shift+Left** collapses all folders and **Alt+Shift+Right** expands them. Folder counts include all visible descendants.
 - **Shift+arrows** extends a range. **Shift+Space** adds a selected commit. To compare exact trees, press **V** on the base, move to the target and press **=**. **Shift+V** swaps sides and **Alt+M** changes comparison mode.
 - **Enter** goes from a commit to files, then from a file to its patch. **N/P** changes files. **]** and **[** move by hunk. **D** switches split and unified views. **F** toggles file view. **Alt+C** expands context, **Alt+Shift+C** reduces it, **Alt+Z** toggles wrap and **Alt+L** chooses a language.
 - In a patch, **/** searches visible patch content and **Alt+Shift+F** searches the full file. Use **F3** and **Shift+F3** to repeat. **Alt+B** follows a line to its commit and **Alt+F** opens file history.
 - In split view choose a side with **Left/Right**. Select with Shift and the movement keys. **Ctrl+C** copies code. **Ctrl+Shift+C** copies patch lines with markers. **Ctrl+A** selects code in the active pane.
 - **Space** marks a file reviewed. **Alt+V** filters review progress. **Ctrl+Shift+E** resumes a review and **Shift+F5** updates it after refs move. **Esc** closes the patch. An active modal or search field takes precedence.
+
+## Compare images
+
+| Key | Action |
+| --- | --- |
+| **1** | Compare both versions side by side at the same scale |
+| **2** | Wipe between versions by dragging the divider |
+| **3** | Blend the new image over the old one |
+| **4** | Highlight changed pixels in pink and show their count |
+| **Left / Right** | Move the divider or change opacity in 5 percentage point steps |
+| **+**, **−** | Zoom in or out without changing the application font size |
+| **0**, **Z**, **Shift+Z** | Fit the image, show actual pixels, or zoom to the changed area |
+
+Scroll to zoom at the pointer, drag to pan and double-click to switch between fit and actual pixels. A single changed pixel has coordinates relative to the top left, which is (0, 0). Opening a new, deleted or unchanged image shows one version. **N** and **P** still move between files.
+
+Gitik compares the first decoded frame in 8-bit RGBA, including transparency. It aligns both images at the top left without stretching either one. Pixels outside both images are excluded. The preview supports PNG, JPEG, WebP, GIF, BMP and ICO. Each side is limited to 16 MiB. The shared canvas must fit within 12 million pixels and 8192 pixels per edge. LFS pointers stay local. Animation, metadata and higher bit depth still need separate review.
 
 ## Make changes
 

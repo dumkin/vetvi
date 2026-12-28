@@ -474,6 +474,15 @@ pub const CATALOG: &[Command] = &[
     command("diff.copy", "Copy selected text", PATCH, "mod+c"),
     command("diff.copy_patch", "Copy patch lines", PATCH, "mod+shift+c"),
     command("diff.select_all", "Select all code", PATCH, "mod+a"),
+    command("diff.image_pair", "Images side by side", PATCH, "1"),
+    command("diff.image_wipe", "Image wipe", PATCH, "2"),
+    command("diff.image_blend", "Image overlay", PATCH, "3"),
+    command("diff.image_diff", "Pixel difference", PATCH, "4"),
+    command("diff.image_fit", "Fit image", PATCH, "0"),
+    command("diff.image_actual", "Actual pixels", PATCH, "z"),
+    command("diff.image_region", "Zoom to changes", PATCH, "shift+z"),
+    command("diff.image_in", "Zoom image in", PATCH, "plus"),
+    command("diff.image_out", "Zoom image out", PATCH, "-"),
     command("diff.close", "Back to graph", PATCH, "escape"),
 
     // operation

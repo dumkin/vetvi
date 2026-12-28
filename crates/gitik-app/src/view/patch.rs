@@ -34,6 +34,10 @@ pub(crate) struct Reader {
     pub wrap: wrap::Wrap,
     pub metrics: source::Metrics,
     pub summary: inspector::Summary,
+    pub picture: super::pictures::Viewer,
+    /// A pending worker holds only a weak reference. Clearing the reader
+    /// cancels queued image decodes even before their result reaches the UI.
+    pub pending: Arc<()>,
     hits: Rc<RefCell<Vec<Hit>>>,
     pub selection: Option<Selection>,
     dragging: bool,
@@ -48,6 +52,7 @@ impl Reader {
         self.stop();
     }
     pub fn stop(&mut self) {
+        self.picture.stop();
         self.dragging = false;
         self.scroll = None;
         self.slider = None;
@@ -214,6 +219,10 @@ impl Gitik {
     pub(super) fn drag_code(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         if !self.t.viewing || !e.dragging() {
             self.t.reader.stop();
+            return;
+        }
+        if self.t.reader.picture.drag(e.position) {
+            cx.notify();
             return;
         }
         if let Some((origin, pan, scale)) = self.t.reader.slider {

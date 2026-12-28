@@ -214,6 +214,9 @@ pub fn label(key: &str) -> String {
     if key == "shift+/" {
         return "?".into();
     }
+    if key == "shift+=" {
+        return "+".into();
+    }
     key.split('+')
         .map(|s| match s {
             "cmd" => "⌘".to_string(),

@@ -56,7 +56,7 @@ impl Tab {
         let work = self.work_rows();
         let slot = visible_slot(
             work.visual(self.row),
-            self.commits.len() + work.0.len(),
+            self.commits.len() + work.0.len() + usize::from(self.more),
             last.contents.height.into(),
             last.item.height.into(),
             list.base_handle.offset().y.into(),

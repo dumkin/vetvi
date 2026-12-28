@@ -6,6 +6,9 @@ struct Badge {
     initials: String,
     picture: Option<Arc<RenderImage>>,
     stash: bool,
+    row: usize,
+    connector: bool,
+    current: bool,
 }
 
 fn kind_icon(kind: &RefKind) -> &'static str {
@@ -135,9 +138,10 @@ fn chip(
         .overflow_hidden()
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .bg(rgb(tint(c.bg, hue, if current { 24 } else { 16 })))
-        .text_color(rgb(hue))
-        .hover(move |v| v.bg(rgb(tint(c.bg, hue, 32))))
+        .rounded(px(3.))
+        .bg(rgb(tint(c.bg, hue, if current { 36 } else { 19 })))
+        .text_color(rgb(if current { c.txt } else { tint(c.txt, hue, 36) }))
+        .hover(move |v| v.bg(rgb(tint(c.bg, hue, 29))))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |s, _, w, cx| {
@@ -347,12 +351,7 @@ fn labels_cell(
     c: Paint,
     cx: &Context<Gitik>,
 ) -> Div {
-    let mut cell = line()
-        .w(px(width))
-        .h_full()
-        .justify_end()
-        .pr(px(6.))
-        .overflow_hidden();
+    let mut cell = line().w(px(width)).h_full().pl(px(8.)).overflow_hidden();
     if let Some(edit) = s.inline_branch(i, c, cx) {
         return cell.child(edit);
     }
@@ -408,12 +407,12 @@ fn labels_cell(
     // A tracking pair remains recognisable even in a narrow window. The
     // checkmark itself indicates a local branch when the monitor won't fit.
     let linked = tree.filter(|tree| !s.t.current_tree(tree));
-    let show_kind = r.kind != RefKind::Local || (!current && linked.is_none()) || width >= 143.;
+    let show_kind = r.kind != RefKind::Local || linked.is_none() || width >= 143.;
     let show_pair = pair && width >= 98.;
     let extra = extra + usize::from(pair && !show_pair);
     let icons =
         u8::from(current) + u8::from(show_kind) + u8::from(show_pair) + u8::from(linked.is_some());
-    let reserve = 14.
+    let reserve = 21.
         + 18. * icons as f32
         + if extra > 0 {
             12. + 6. * extra.to_string().len() as f32
@@ -467,7 +466,9 @@ fn labels_cell(
                 .px(px(3.))
                 .h(px(21.))
                 .text_size(px(11.))
-                .text_color(rgb(c.link))
+                .ml(px(3.))
+                .bg(rgb(tint(c.bg, hue, 15)))
+                .text_color(rgb(tint(c.txt, hue, 36)))
                 .child(format!("+{extra}"))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -475,8 +476,32 @@ fn labels_cell(
                 ),
         );
     }
-    cell = cell.child(chips);
+    cell = cell
+        .child(chips)
+        .when(s.columns.enabled(Column::Graph), |v| {
+            v.child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, w, _| {
+                        ref_line(w, b, b.size.width, current, hue, c);
+                    },
+                )
+                .flex_1()
+                .h_full(),
+            )
+        });
     cell
+}
+
+fn ref_line(w: &mut Window, b: Bounds<Pixels>, length: Pixels, current: bool, hue: u32, c: Paint) {
+    let thickness = px(if current { 2. } else { 1. });
+    w.paint_quad(gpui::fill(
+        Bounds::new(
+            b.origin + point(px(0.), (b.size.height - thickness) / 2.),
+            size(length, thickness),
+        ),
+        rgb(tint(c.bg, hue, if current { 81 } else { 36 })),
+    ));
 }
 #[derive(Clone, Default)]
 struct Route(Vec<(usize, usize, Lane)>);
@@ -549,77 +574,223 @@ fn middle_label(name: &str, limit: usize) -> String {
             .collect::<String>()
     )
 }
-fn current_work_row(s: &Gitik, work: &wip::Work, width: f32, c: Paint, cx: &Context<Gitik>) -> Div {
-    // This row is pinned. Show the real parent as a separate jump target,
-    // without drawing a misleading edge to the first visible commit.
-    let color = if work.conflicts > 0 { c.red } else { c.gold };
+/// All row kinds share the same projection, including horizontally panned
+/// history. The inset leaves room to connect a ref chip to the first lane.
+#[derive(Clone, Copy)]
+struct Tracks {
+    start: usize,
+    width: f32,
+    spacing: f32,
+    join: Option<usize>,
+}
+impl Tracks {
+    fn inset(self) -> f32 {
+        (self.width * 0.25).round().clamp(15., 40.)
+    }
+    fn lanes(self) -> usize {
+        1 + ((self.width - self.inset() - 11.) / self.spacing).floor() as usize
+    }
+    fn x(self, slot: usize) -> f32 {
+        if slot < self.start {
+            return -self.spacing;
+        }
+        self.inset() + (slot as f32 - self.start as f32) * self.spacing
+    }
+
+    fn work_edge(self, bounds: Bounds<Pixels>, row: usize, end: f32, hue: u32, w: &mut Window) {
+        let Some(join) = self.join else { return };
+        if self.start != 0 || row > join {
+            return;
+        }
+        let h = f32::from(bounds.size.height);
+        let bottom = if row == join { end } else { h };
+        // Fit a whole number of periods to each row. At fractional DPI the
+        // same gap straddles both sides of every virtual-list boundary.
+        let pitch = h / (h / 4.).round().max(1.);
+        let mut y = pitch * 0.25;
+        while y < bottom {
+            w.paint_quad(gpui::fill(
+                Bounds::new(
+                    bounds.origin + point(px(self.inset() - 1.), px(y)),
+                    size(px(2.), px(pitch * 0.5)),
+                ),
+                rgb(hue),
+            ));
+            y += pitch;
+        }
+    }
+}
+
+fn band(x: f32, color: u32, selected: bool, c: Paint) -> Div {
+    let bg = if selected { c.select } else { c.bg };
+    div()
+        .absolute()
+        .left(px(x))
+        .right_0()
+        .top(px(3.))
+        .bottom(px(3.))
+        .border_r_2()
+        .border_color(rgb(color))
+        .bg(rgb(tint(bg, color, if selected { 35 } else { 9 })))
+}
+
+fn current_work_row(
+    s: &Gitik,
+    work: &wip::Work,
+    layout: Layout,
+    tracks: Tracks,
+    c: Paint,
+    cx: &Context<Gitik>,
+) -> Stateful<Div> {
+    let selected = s.t.working;
+    let hue = c.color(0);
     let caption = format!(
         "Working tree · {}\n{}",
         work.caption(),
         changes::description(work.changes, c)
     );
     let head = work.head.clone();
-    line()
-        .w_full()
-        .h(px(s.density.max(28.)))
-        .bg(rgb(if s.t.working {
-            c.select
+    let refs = layout.width(Column::Refs);
+    let rest: f32 =
+        layout.visible().map(|col| layout.width(col)).sum::<f32>() - refs - tracks.width;
+    let room = if rest >= 85. {
+        rest
+    } else {
+        rest + refs + tracks.width
+    };
+    let jump = !head.is_empty() && room >= 200.;
+    let hash = jump && room >= 365.;
+    let budget = room
+        - if hash {
+            230.
+        } else if jump {
+            156.
         } else {
-            tint(c.bg, color, 7)
-        }))
-        .border_b_1()
-        .border_color(rgb(c.edge))
-        .child(
-            button("current-wip", Action::Run("Working tree"), c, cx)
-                .flex_1()
+            73.
+        };
+    let at = tracks.inset();
+    let mark = canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let h = f32::from(b.size.height);
+            let cy = h / 2.;
+            let point_at = |x: f32, y: f32| b.origin + point(px(x), px(y));
+            w.paint_quad(
+                gpui::fill(
+                    Bounds::new(point_at(at - 9., cy - 9.), size(px(18.), px(18.))),
+                    rgb(if selected { c.select } else { c.bg }),
+                )
+                .corner_radii(px(9.)),
+            );
+            let mut ring = PathBuilder::stroke(px(1.9)).dash_array(&[px(3.2), px(2.45)]);
+            ring.move_to(point_at(at, cy - 9.));
+            for (x, y) in [(9., 0.), (0., 9.), (-9., 0.), (0., -9.)] {
+                ring.arc_to(
+                    point(px(9.), px(9.)),
+                    px(0.),
+                    false,
+                    true,
+                    point_at(at + x, cy + y),
+                );
+            }
+            if let Ok(path) = ring.build() {
+                w.paint_path(path, rgb(hue));
+            }
+            if tracks.join.is_some() && tracks.start == 0 {
+                w.paint_quad(gpui::fill(
+                    Bounds::new(point_at(at - 1., h - 3.), size(px(2.), px(2.))),
+                    rgb(hue),
+                ));
+            }
+        },
+    );
+    let mut row = line()
+        .id("current-wip")
+        .role(Role::ListItem)
+        .aria_selected(selected)
+        .aria_label(caption.clone())
+        .when(c.reader, |v| v.accessibility_id("graph.wip"))
+        .when(selected && c.focus == Some(Focus::Graph), |v| {
+            v.aria_active_descendant()
+                .relative()
+                .child(context::anchor(cx))
+        })
+        .h(px(s.density))
+        .w_full()
+        .cursor_pointer()
+        .overflow_hidden()
+        .when(selected, |v| v.bg(rgb(c.select)))
+        .when(!selected, |v| v.hover(move |el| el.bg(rgb(c.hover))))
+        .on_click(cx.listener(|s, _, w, cx| s.run("Working tree", w, cx)))
+        .tooltip(move |w, cx| Tooltip::new(caption.clone()).build(w, cx));
+    if rest >= 85. {
+        row = row
+            .child(div().w(px(refs)).flex_none())
+            .when(tracks.width > 0., |v| {
+                v.child(
+                    line()
+                        .relative()
+                        .w(px(tracks.width))
+                        .h_full()
+                        .overflow_hidden()
+                        .when(tracks.start == 0, |v| {
+                            v.child(band(at, hue, selected, c)).child(mark.size_full())
+                        })
+                        .when(tracks.start > 0, |v| {
+                            v.pl_2().text_color(rgb(hue)).child("‹")
+                        }),
+                )
+            });
+    }
+    row.child(
+        line()
+            .flex_1()
+            .h_full()
+            .pl(px(9.))
+            .gap_2()
+            .overflow_hidden()
+            .when(c.hints, |v| {
+                v.relative().child(hints::hint("Working tree", cx))
+            })
+            .child(
+                txt("WIP")
+                    .px(px(7.))
+                    .rounded(px(4.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .bg(rgb(tint(c.bg, hue, 17)))
+                    .text_color(rgb(if work.conflicts > 0 { c.red } else { c.txt })),
+            )
+            .child(changes::compact(work.changes, budget - 42., c))
+            .when(room > 260., |v| {
+                v.child(txt(work.branch.clone()).flex_1().text_color(rgb(c.muted)))
+            }),
+    )
+    .when(jump, |v| {
+        v.child(
+            button("wip-base", Action::Go(head.clone()), c, cx)
                 .h_full()
                 .rounded_none()
-                .aria_label(caption.clone())
-                .tooltip(move |w, cx| Tooltip::new(caption.clone()).build(w, cx))
-                .child(
-                    line()
-                        .gap_1()
-                        .text_color(rgb(color))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon("folder-open"))
-                        .child("WIP"),
-                )
-                .child(txt(work.branch.clone()).flex_shrink(1.))
-                .child(fill())
-                .when(width >= 430., |v| {
-                    v.child(changes::compact(work.changes, width - 300., c))
-                })
-                .when(width < 430., |v| {
-                    v.child(mono(work.count.to_string()).text_color(rgb(color)))
-                }),
+                .text_color(rgb(c.link))
+                .aria_label("Go to HEAD")
+                .child(icon("git-commit-horizontal"))
+                .child("HEAD")
+                .when(hash, |v| v.child(mono(short(&head).to_owned())))
+                .tooltip(move |w, cx| Tooltip::new(format!("Go to HEAD · {head}")).build(w, cx)),
         )
-        .when(!head.is_empty() && width > 230., |v| {
-            v.child(
-                button("wip-base", Action::Go(head.clone()), c, cx)
-                    .h_full()
-                    .rounded_none()
-                    .text_color(rgb(c.link))
-                    .aria_label("Go to HEAD")
-                    .child(icon("git-commit-horizontal"))
-                    .child("HEAD")
-                    .when(width > 480., |v| v.child(mono(short(&head).to_owned())))
-                    .tooltip(move |w, cx| {
-                        Tooltip::new(format!("Go to HEAD · {head}")).build(w, cx)
-                    }),
-            )
-        })
+    })
 }
-
 fn work_row(
     s: &Gitik,
     work: &wip::Work,
     row: usize,
     visual: usize,
-    dimensions: (f32, f32, f32),
+    dimensions: (f32, Tracks),
     c: Paint,
     cx: &Context<Gitik>,
 ) -> Stateful<Div> {
-    let (labels, graph, spacing) = dimensions;
+    let (labels, tracks) = dimensions;
+    let graph = tracks.width;
     let selected =
         s.t.linked
             .as_ref()
@@ -641,7 +812,8 @@ fn work_row(
         |_, _, _| {},
         move |b, _, w, _| {
             let h: f32 = b.size.height.into();
-            let x = |n: usize| 16. + (n as f32 - start as f32) * spacing;
+            let x = |n: usize| tracks.x(n);
+            tracks.work_edge(b, row, h, c.color(0), w);
             for lane in &through {
                 let left = x(lane.slot);
                 if left > 0. && left < graph {
@@ -732,14 +904,14 @@ fn work_row(
 fn graph_cell(
     n: Node,
     through: Vec<Lane>,
-    screen: (usize, f32, f32),
+    tracks: Tracks,
     avatar: Badge,
     c: Paint,
     sel: bool,
     route: Option<Vec<Lane>>,
 ) -> Div {
-    let (start, width, spacing) = screen;
-    let x = move |slot: usize| 16. + (slot as f32 - start as f32) * spacing;
+    let width = tracks.width;
+    let x = move |slot: usize| tracks.x(slot);
     let pos = x(n.lane.slot);
     let color = c.color(n.lane.color);
     let stroke_color = move |lane: Lane| {
@@ -750,7 +922,7 @@ fn graph_cell(
             color
         }
     };
-    let off = pos < 0. || pos > width - 9.;
+    let off = n.lane.slot < tracks.start || n.lane.slot >= tracks.start + tracks.lanes();
     let stash = avatar.stash;
     let merge = n.parents.len() > 1;
     let dot = if off {
@@ -761,12 +933,21 @@ fn graph_cell(
         20.
     };
     let mid = if off {
-        pos.clamp(10., (width - 10.).max(10.))
+        if n.lane.slot < tracks.start {
+            10.
+        } else {
+            (width - 10.).max(10.)
+        }
     } else {
         pos
     };
     let initials = if off {
-        if pos < 0. { "‹" } else { "›" }.to_owned()
+        if n.lane.slot < tracks.start {
+            "‹"
+        } else {
+            "›"
+        }
+        .to_owned()
     } else if merge {
         String::new()
     } else {
@@ -780,6 +961,16 @@ fn graph_cell(
             let h: f32 = b.size.height.into();
             let cy = h / 2.;
             let p = |x: f32, y: f32| b.origin + point(px(x), px(y));
+            tracks.work_edge(
+                b,
+                avatar.row,
+                cy + if n.lane.slot == 0 { 0. } else { 7. },
+                c.color(0),
+                w,
+            );
+            if avatar.connector {
+                ref_line(w, b, px(mid), avatar.current, color, c);
+            }
             let draw = |l: Lane, top: f32, bottom: f32, w: &mut Window| {
                 let pos = x(l.slot);
                 if pos < 0. || pos > width {
@@ -797,24 +988,7 @@ fn graph_cell(
                 draw(n.lane, -0.5, cy, w);
             }
             for l in &n.parents {
-                if stash {
-                    let dest = x(l.slot).clamp(-4., width + 4.);
-                    let from = pos.clamp(-4., width + 4.);
-                    let distance = (dest - from).abs();
-                    let dir = (dest - from).signum();
-                    let mut d = 0.;
-                    while d < distance + h - cy {
-                        let x = from + dir * d.min(distance);
-                        let y = cy + (d - distance).max(0.);
-                        w.paint_quad(gpui::fill(
-                            Bounds::new(p(x - 1., y - 1.), size(px(2.), px(2.))),
-                            rgb(stroke_color(*l)),
-                        ));
-                        d += 4.;
-                    }
-                    continue;
-                }
-                if l.slot == n.lane.slot {
+                if !stash && l.slot == n.lane.slot {
                     draw(*l, cy, h + 0.5, w);
                     continue;
                 }
@@ -827,9 +1001,14 @@ fn graph_cell(
                 let r = 7.;
                 for (thick, stroke) in [(4., bg), (2., stroke_color(*l))] {
                     let mut path = PathBuilder::stroke(px(thick));
+                    if stash && thick == 2. {
+                        path = path.dash_array(&[px(2.), px(2.)]);
+                    }
                     path.move_to(p(pos.clamp(-20., width + 20.), cy));
-                    path.line_to(p(end - r * dir, cy));
-                    path.curve_to(p(end, cy + r), p(end, cy));
+                    if l.slot != n.lane.slot {
+                        path.line_to(p(end - r * dir, cy));
+                        path.curve_to(p(end, cy + r), p(end, cy));
+                    }
                     path.line_to(p(end, h + 0.5));
                     if let Ok(path) = path.build() {
                         w.paint_path(path, rgb(stroke));
@@ -843,17 +1022,7 @@ fn graph_cell(
         .overflow_hidden()
         .w(px(width))
         .h_full()
-        .child(
-            div()
-                .absolute()
-                .left(px(mid))
-                .right_0()
-                .top(px(3.))
-                .bottom(px(3.))
-                .border_r_2()
-                .border_color(rgb(color))
-                .bg(rgb(tint(bg, color, if sel { 39 } else { 10 }))),
-        )
+        .child(band(mid, color, sel, c))
         .child(ink.size_full())
         .child(
             line()
@@ -861,7 +1030,8 @@ fn graph_cell(
                 .left(px(mid - dot / 2.))
                 .size(px(dot))
                 .justify_center()
-                .rounded_full()
+                .when(!stash, |v| v.rounded_full())
+                .when(stash, |v| v.rounded(px(4.)))
                 .border_2()
                 .border_color(rgb(color))
                 .bg(rgb(if merge || sel {
@@ -968,7 +1138,11 @@ fn header(layout: Layout, topo: bool, c: Paint, cx: &Context<Gitik>) -> Div {
             .overflow_hidden()
             .pr(px(layout.width(col) - available));
         if col == Column::Graph {
-            let label = if topo { "TOPOLOGY" } else { "DATE ORDER" };
+            let order = if topo {
+                "Topological order · Switch to date order"
+            } else {
+                "Date order · Switch to topological order"
+            };
             cell = cell.child(
                 button(
                     "order",
@@ -980,12 +1154,12 @@ fn header(layout: Layout, topo: bool, c: Paint, cx: &Context<Gitik>) -> Div {
                 .flex_1()
                 .justify_between()
                 .overflow_hidden()
-                .when(available > 148., |v| v.child(title("GRAPH", c)))
-                .when(available > 105., |v| v.child(title(label, c)))
-                .when(available <= 105. && available > 58., |v| {
-                    v.child(title(if topo { "TOPO" } else { "DATE" }, c))
+                .when(available > 58., |v| v.child(title("GRAPH", c)))
+                .when(topo && available > 111., |v| {
+                    v.child(title("TOPO", c).text_color(rgb(c.link)))
                 })
-                .child(icon("chevron-down")),
+                .child(icon("chevron-down"))
+                .tooltip(move |w, cx| Tooltip::new(order).build(w, cx)),
             );
         } else {
             cell = cell
@@ -1163,11 +1337,21 @@ impl Gitik {
         } else {
             22.
         };
-        self.lanes = (((graph - 6.) / spacing).floor() as usize).max(1);
+        let mut tracks = Tracks {
+            start: 0,
+            width: graph,
+            spacing,
+            join: self
+                .t
+                .current_work()
+                .and_then(|_| self.t.graph.working_join()),
+        };
+        self.lanes = tracks.lanes();
         self.t.offset = self
             .t
             .offset
             .min(self.t.graph.width().saturating_sub(self.lanes));
+        tracks.start = self.t.offset;
         let mut container = col()
             .relative()
             .flex_1()
@@ -1183,9 +1367,6 @@ impl Gitik {
                 cx.notify();
             }))
             .child(header(layout, self.t.topo, c, cx));
-        if let Some(work) = self.t.current_work() {
-            container = container.child(current_work_row(self, work, width, c, cx));
-        }
         let skipped = self.t.history.start.visible_offset();
         if skipped > 0 {
             container = container.child(
@@ -1212,6 +1393,9 @@ impl Gitik {
             );
         }
         if self.t.commits.is_empty() {
+            if let Some(work) = self.t.current_work() {
+                container = container.child(current_work_row(self, work, layout, tracks, c, cx));
+            }
             return container
                 .child(
                     div()
@@ -1254,10 +1438,13 @@ impl Gitik {
                 range
                     .map(|visual| {
                         let (i, extra) = work.at(visual);
-                        if let Some(tree) = extra
-                            && i < s.t.graph.nodes.len()
-                        {
-                            return work_row(s, tree, i, visual, (labels, graph, spacing), c, cx);
+                        if let Some(tree) = extra {
+                            if tree.root == s.t.path {
+                                return current_work_row(s, tree, layout, tracks, c, cx);
+                            }
+                            if i < s.t.graph.nodes.len() {
+                                return work_row(s, tree, i, visual, (labels, tracks), c, cx);
+                            }
                         }
                         let Some(commit) = s.t.commits.get(i) else {
                             return button("more", Action::Page, c, cx)
@@ -1267,7 +1454,12 @@ impl Gitik {
                         let selected = s.t.range_selected(i);
                         let matched = s.finder.as_ref().and_then(|f| f.matched(&commit.oid));
                         let mut node = s.t.graph.nodes[i].clone();
-                        if visual > 0 && work.at(visual - 1).1.is_some() {
+                        if visual > 0
+                            && work
+                                .at(visual - 1)
+                                .1
+                                .is_some_and(|tree| tree.root != s.t.path)
+                        {
                             node.incoming = true;
                         }
                         let entry = stashes.get(&i).map(String::as_str);
@@ -1284,11 +1476,15 @@ impl Gitik {
                             graph_cell(
                                 node.clone(),
                                 s.t.graph.passing(i, s.t.offset, s.lanes + 1),
-                                (s.t.offset, graph, spacing),
+                                tracks,
                                 Badge {
                                     initials: abbr(&commit.author),
                                     picture,
                                     stash,
+                                    row: i,
+                                    connector: labels > 0. && s.t.labels.contains_key(&commit.oid),
+                                    current: s.t.repo.as_ref().and_then(|r| r.head.as_deref())
+                                        == Some(&commit.oid),
                                 },
                                 c,
                                 selected,
@@ -1338,11 +1534,16 @@ impl Gitik {
                             .when(c.reader, |v| {
                                 v.accessibility_id(format!("graph.commit.{i}"))
                             })
-                            .when(c.focus == Some(Focus::Graph) && i == s.t.row, |v| {
-                                v.aria_active_descendant()
-                                    .relative()
-                                    .child(context::anchor(cx))
-                            })
+                            .when(
+                                c.focus == Some(Focus::Graph)
+                                    && i == s.t.row
+                                    && !(s.t.working && s.t.current_work().is_some()),
+                                |v| {
+                                    v.aria_active_descendant()
+                                        .relative()
+                                        .child(context::anchor(cx))
+                                },
+                            )
                             .aria_label(format!(
                                 "{} {} {}",
                                 short(&commit.oid),
@@ -1421,7 +1622,27 @@ impl Gitik {
                                                     .font_weight(FontWeight::BOLD),
                                             )
                                         })
-                                        .child(txt(commit.subject.clone()).flex_1().min_w_0()),
+                                        .child(txt(commit.subject.clone()).min_w_0().max_w_full())
+                                        .when_some(
+                                            commit
+                                                .preview
+                                                .as_deref()
+                                                .filter(|_| layout.width(Column::Subject) >= 300.),
+                                            |v, snippet| {
+                                                v.child(
+                                                    txt(snippet.to_owned())
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .pl_1()
+                                                        .font_weight(FontWeight::NORMAL)
+                                                        .text_color(rgb(if selected {
+                                                            c.muted
+                                                        } else {
+                                                            tint(c.bg, c.muted, 84)
+                                                        })),
+                                                )
+                                            },
+                                        ),
                                 )
                             })
                             .when(layout.width(Column::Author) > 0., |v| {

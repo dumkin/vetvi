@@ -29,6 +29,9 @@ impl Gitik {
 
 impl Tab {
     fn offers_action(&self, title: &str) -> bool {
+        if let Some(available) = view::pictures::available(self, title) {
+            return available;
+        }
         match title {
             "Check push result" | "Dismiss push warning" => self.uncertain_push.is_some(),
             "Path collisions" => self

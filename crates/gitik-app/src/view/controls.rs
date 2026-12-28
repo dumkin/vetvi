@@ -39,12 +39,12 @@ impl Paint {
     pub(super) fn color(self, i: usize) -> u32 {
         let colors = if self.dark {
             [
-                0x56daca, 0xc992f6, 0x69abff, 0xffa360, 0xeac951, 0xfa78ac, 0x9adc84, 0x9184ff,
+                0x56daca, 0x5b9fff, 0xc992f6, 0xffa360, 0xeac951, 0xfa78ac, 0x9adc84, 0x9184ff,
                 0x58cce8, 0xe98878, 0xc3db54, 0xf872e8,
             ]
         } else {
             [
-                0x008372, 0x9b3cc7, 0x206bd8, 0xb6510b, 0x9c7300, 0xc02d6f, 0x347d28, 0x654bad,
+                0x008372, 0x206bd8, 0x9b3cc7, 0xb6510b, 0x9c7300, 0xc02d6f, 0x347d28, 0x654bad,
                 0x067296, 0xbc4633, 0x628500, 0xb038a5,
             ]
         };
@@ -256,7 +256,7 @@ pub(super) fn tool_help(
     let help = help.into();
     button(k, Action::Run(k), c, cx)
         .aria_label(k)
-        .child(icon(ico))
+        .when(!ico.is_empty(), |v| v.child(icon(ico)))
         .when(!label.is_empty(), |v| v.child(label))
         .when(!c.hints, |v| {
             v.tooltip(move |w, cx| {

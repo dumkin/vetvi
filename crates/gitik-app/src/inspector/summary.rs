@@ -10,6 +10,7 @@ const MAX_LINES: usize = 100_000;
 #[derive(Clone, Default)]
 pub struct Summary {
     pub label: String,
+    pub image: Option<Arc<crate::raster::Preview>>,
     pub pointer: bool,
     pub submodule: bool,
     link: bool,
@@ -18,7 +19,7 @@ pub struct Summary {
 
 impl Summary {
     pub fn whole_file(&self) -> bool {
-        self.pointer || self.submodule || self.link || self.mode_change
+        self.pointer || self.submodule || self.link || self.mode_change || self.image.is_some()
     }
 }
 
@@ -42,7 +43,7 @@ fn pointer(diff: &Diff, old: bool) -> Option<(&str, u64)> {
     Some((&oid[..12], size.strip_prefix("size ")?.parse().ok()?))
 }
 
-fn bytes(n: u64) -> String {
+pub fn bytes(n: u64) -> String {
     match n {
         0..=1023 => format!("{n} B"),
         1024..=1_048_575 => format!("{:.1} KiB", n as f64 / 1024.),
@@ -89,7 +90,20 @@ fn describe(root: &Path, file: &read::Change, p: &read::Patch, diff: &Diff, cut:
             ));
         }
     }
-    if p.binary || p.truncated {
+    let mut image_error = None;
+    if !note.whole_file()
+        && (p.binary || p.invalid_utf8 || (diff.lines.is_empty() && file.old_oid == file.new_oid))
+        && crate::raster::candidate(file)
+    {
+        match crate::raster::Preview::read(root, file) {
+            Ok(image) => {
+                note.image = Some(Arc::new(image));
+                return note;
+            }
+            Err(err) => image_error = Some(format!("Image preview unavailable · {err:#}")),
+        }
+    }
+    if p.binary || p.truncated || image_error.is_some() {
         let kind = if p.binary {
             "Binary file · No text preview"
         } else if cut {
@@ -98,7 +112,8 @@ fn describe(root: &Path, file: &read::Change, p: &read::Patch, diff: &Diff, cut:
             "Partial patch · First 2 MiB"
         };
         parts.push(format!(
-            "{kind}{}",
+            "{}{}",
+            image_error.as_deref().unwrap_or(kind),
             sides(file.preview_sizes(root).map(|n| n.map(bytes)))
         ));
     } else if !note.whole_file() {
@@ -142,12 +157,18 @@ impl RenderedPatch {
     pub fn prepare(root: &Path, file: read::Change, mut patch: read::Patch) -> Self {
         let cut = line_cutoff(&patch.text);
         patch.truncated |= cut.is_some();
-        let diff = if patch.binary {
+        let mut diff = if patch.binary {
             Diff::default()
         } else {
             Diff::parse(&patch.text[..cut.unwrap_or(patch.text.len())])
         };
         let summary = describe(root, &file, &patch, &diff, cut.is_some());
+        if summary.image.is_some() {
+            // Git emits only rename metadata for an unchanged binary blob.
+            // Treat it like any other image for staging, caching and review.
+            patch.binary = true;
+            diff = Diff::default();
+        }
         let metrics = source::Metrics::measure(&diff);
         Self {
             patch,

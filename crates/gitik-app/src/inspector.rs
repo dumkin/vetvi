@@ -3,7 +3,7 @@
 use super::{Arc, Comparison, Diff, Review, read, source};
 use std::{collections::VecDeque, sync::Weak};
 mod summary;
-pub use summary::Summary;
+pub use summary::{Summary, bytes};
 
 const CAPACITY: usize = 10;
 const MAX_BYTES: usize = 128 * 1024;
@@ -111,7 +111,10 @@ fn fits(d: &read::Details, c: &Comparison) -> bool {
         + d.author_email.len()
         + d.committer.len()
         + d.committer_email.len()
-        + 2 * (commit.author.len() + commit.subject.len() + 96 * commit.parents.len());
+        + 2 * (commit.author.len()
+            + commit.subject.len()
+            + commit.preview.as_deref().map_or(0, str::len)
+            + 96 * commit.parents.len());
     if bytes > MAX_BYTES || c.files.len() > 256 {
         return false;
     }
@@ -140,6 +143,7 @@ mod tests {
             subject: "Example".into(),
             parents: vec![],
             avatar_key: None,
+            preview: None,
             date: String::new(),
         };
         let detail = read::Details {

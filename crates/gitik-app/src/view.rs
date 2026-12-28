@@ -15,6 +15,7 @@ mod navigation;
 mod panels;
 pub(crate) mod patch;
 mod patch_search;
+pub(crate) mod pictures;
 mod projects;
 mod rebase;
 mod resize;
@@ -1134,13 +1135,8 @@ impl Gitik {
                                 File(i, _) => {
                                     let i = *i;
                                     let item = s.t.files.get(i)?;
-                                    let label = if s.tree {
-                                        item.path.rsplit('/').next().unwrap_or_default()
-                                    } else {
-                                        &item.path
-                                    };
                                     entry
-                                        .aria_label(item.path.clone())
+                                        .aria_label(s.t.file_label(item))
                                         .when(c.reader, |v| {
                                             let change = changes::status(item, c);
                                             let state = if s.t.progress.limits(i).is_some() {
@@ -1164,7 +1160,7 @@ impl Gitik {
                                                 s.file_menu(Some((i, pos)), w, cx);
                                             }),
                                         )
-                                        .child(changes::file(item, label, pos, c))
+                                        .child(changes::file(&s.t, item, s.tree, pos, c))
                                         .when(s.marked(i) || s.t.progress.changed(i), |v| {
                                             let limited = s.t.progress.limits(i).is_some();
                                             v.child(
@@ -1341,10 +1337,11 @@ impl Gitik {
         }
         let t = &self.t;
         let item = t.item();
+        let image = t.reader.summary.image.as_ref();
         let path = if t.collision {
             "Index comparison   ·   Read only".into()
         } else {
-            item.map(|v| v.path.clone()).unwrap_or_default()
+            item.map(|v| t.file_label(v)).unwrap_or_default()
         };
         let language = if !self.prefs.syntax {
             "Plain Text"
@@ -1360,20 +1357,40 @@ impl Gitik {
             .bg(rgb(c.panel))
             .border_b_1()
             .border_color(rgb(c.edge))
-            .child(icon("file"))
+            .child(icon(if image.is_some() {
+                "file-image"
+            } else {
+                "file"
+            }))
             .child(
-                txt(path.clone())
-                    .id("diff-path")
-                    .flex_1()
-                    .font_weight(FontWeight::MEDIUM)
-                    .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx)),
+                item.and_then(|item| {
+                    t.previous_path(item)
+                        .filter(|_| !t.collision)
+                        .map(|old| changes::paths(old, &item.path, false, c))
+                })
+                .unwrap_or_else(|| txt(path.clone()))
+                .id("diff-path")
+                .aria_label(path.clone())
+                .flex_1()
+                .font_weight(FontWeight::MEDIUM)
+                .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx)),
             );
-        if let Some(p) = &t.patch {
+        let overview = t.reader.full.is_none()
+            && t.diff.lines.is_empty()
+            && t.patch.as_ref().is_some_and(|p| {
+                p.binary
+                    || t.patch_file
+                        .as_ref()
+                        .is_some_and(|f| matches!(f.status, 'R' | 'C') && f.new_oid == f.old_oid)
+            });
+        if let Some(p) = &t.patch
+            && !overview
+        {
             head = head
                 .child(mono(format!("+{}", p.additions)).text_color(rgb(c.green)))
                 .child(mono(format!("−{}", p.deletions)).text_color(rgb(c.red)));
         }
-        if width > 630. && !t.collision {
+        if width > 630. && !t.collision && !t.patch.as_ref().is_some_and(|p| p.binary) {
             head = head.child(tool("square-pen", "", "Open in editor", c, cx));
         }
         if self.prefs.syntax && width > 480. && !t.diff.lines.is_empty() {
@@ -1458,126 +1475,151 @@ impl Gitik {
             .border_b_1()
             .border_color(rgb(c.edge));
         let full = t.reader.full.is_some();
-        let mut modes = line().border_1().border_color(rgb(c.edge)).rounded(px(5.));
-        for (split, ico, label) in [
-            (false, "text-align-justify", "Unified"),
-            (true, "columns-2", "Split"),
-        ] {
-            modes = modes.child(
-                line()
-                    .id(label)
-                    .h(px(26.))
-                    .px_2()
-                    .gap_1()
-                    .cursor_pointer()
-                    .rounded(px(4.))
-                    .role(Role::RadioButton)
-                    .aria_toggled((!full && split == self.split).into())
-                    .aria_label(label)
-                    .when(c.hints && !full && split != self.split, |v| {
-                        v.relative().child(hints::Hint {
-                            owner: cx.entity().clone(),
-                            title: "Toggle split",
-                        })
-                    })
-                    .when(!full && split == self.split, |v| {
-                        v.bg(rgb(c.select)).text_color(rgb(c.link))
-                    })
-                    .when(full || split != self.split, |v| {
-                        v.hover(move |v| v.bg(rgb(c.hover)))
-                    })
-                    .child(icon(ico))
-                    .when(width > 735., |v| v.child(label))
-                    .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.t.reader.full.is_some() {
-                            s.toggle_file_view(w, cx);
-                        }
-                        if s.split != split {
-                            s.run("Toggle split", w, cx)
-                        }
-                    })),
-            );
-        }
-        if !t.collision
-            && !t.reader.summary.submodule
-            && !t.patch.as_ref().is_some_and(|p| p.binary)
-        {
-            modes = modes.child(
-                tool(
-                    "file",
-                    if width > 735. { "File" } else { "" },
-                    "File view",
+        if let Some(image) = image {
+            controls = controls.child(pictures::toolbar(&t.reader.picture, image, width, c, cx));
+        } else if overview {
+            if !t.collision && t.patch.as_ref().is_some_and(|p| !p.binary) {
+                controls = controls.child(tool("file", "File", "File view", c, cx));
+            }
+            if !t.collision && t.linked.is_none() {
+                controls = controls.child(tool(
+                    "file-clock",
+                    if width > 520. { "File history" } else { "" },
+                    "File history",
                     c,
                     cx,
-                )
-                .h(px(26.))
-                .role(Role::RadioButton)
-                .aria_toggled(full.into())
-                .when(full, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
+                ));
+            }
+            controls = controls.child(
+                mono(format!("{from} → {to}"))
+                    .text_color(rgb(c.muted))
+                    .pl_2()
+                    .flex_1(),
             );
-        }
-        controls = controls
-            .child(modes)
-            .when(width > 540., |v| {
-                v.child(
-                    tool("search", "", "Find in patch", c, cx).when(t.reader.find.is_some(), |v| {
-                        v.text_color(rgb(c.link)).bg(rgb(c.select))
-                    }),
-                )
-            })
-            .when(!t.collision && width > 705., |v| {
-                v.child(tool("file-clock", "", "File history", c, cx))
-                    .child(
-                        tool("user-round", "", "Blame line", c, cx)
-                            .when(t.attribution(self.split).is_some(), |v| {
-                                v.text_color(rgb(c.link)).bg(rgb(c.select))
-                            }),
-                    )
-            })
-            .when(!full && t.reader.context > 3, |v| {
-                v.child(tool("chevrons-down-up", "", "Collapse context", c, cx))
-            })
-            .child(
-                tool("text-wrap", "", "Word wrap", c, cx)
-                    .aria_toggled(self.wrap.into())
-                    .when(self.wrap, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
-            )
-            .when(!full, |v| {
-                v.child(
+        } else {
+            let mut modes = line().border_1().border_color(rgb(c.edge)).rounded(px(5.));
+            for (split, ico, label) in [
+                (false, "text-align-justify", "Unified"),
+                (true, "columns-2", "Split"),
+            ] {
+                modes = modes.child(
+                    line()
+                        .id(label)
+                        .h(px(26.))
+                        .px_2()
+                        .gap_1()
+                        .cursor_pointer()
+                        .rounded(px(4.))
+                        .role(Role::RadioButton)
+                        .aria_toggled((!full && split == self.split).into())
+                        .aria_label(label)
+                        .when(c.hints && !full && split != self.split, |v| {
+                            v.relative().child(hints::Hint {
+                                owner: cx.entity().clone(),
+                                title: "Toggle split",
+                            })
+                        })
+                        .when(!full && split == self.split, |v| {
+                            v.bg(rgb(c.select)).text_color(rgb(c.link))
+                        })
+                        .when(full || split != self.split, |v| {
+                            v.hover(move |v| v.bg(rgb(c.hover)))
+                        })
+                        .child(icon(ico))
+                        .when(width > 735., |v| v.child(label))
+                        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.t.reader.full.is_some() {
+                                s.toggle_file_view(w, cx);
+                            }
+                            if s.split != split {
+                                s.run("Toggle split", w, cx)
+                            }
+                        })),
+                );
+            }
+            if !t.collision
+                && !t.reader.summary.submodule
+                && !t.patch.as_ref().is_some_and(|p| p.binary)
+            {
+                modes = modes.child(
                     tool(
-                        "pilcrow",
-                        if width > 850. { "Ignore spaces" } else { "" },
-                        "Toggle whitespace",
+                        "file",
+                        if width > 735. { "File" } else { "" },
+                        "File view",
                         c,
                         cx,
                     )
-                    .aria_toggled(self.ignore.into())
-                    .when(self.ignore, |v| {
-                        v.bg(rgb(c.select)).text_color(rgb(c.accent))
-                    }),
+                    .h(px(26.))
+                    .role(Role::RadioButton)
+                    .aria_toggled(full.into())
+                    .when(full, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
+                );
+            }
+            controls = controls
+                .child(modes)
+                .when(width > 540., |v| {
+                    v.child(
+                        tool("search", "", "Find in patch", c, cx)
+                            .when(t.reader.find.is_some(), |v| {
+                                v.text_color(rgb(c.link)).bg(rgb(c.select))
+                            }),
+                    )
+                })
+                .when(!t.collision && width > 705., |v| {
+                    v.child(tool("file-clock", "", "File history", c, cx))
+                        .child(
+                            tool("user-round", "", "Blame line", c, cx)
+                                .when(t.attribution(self.split).is_some(), |v| {
+                                    v.text_color(rgb(c.link)).bg(rgb(c.select))
+                                }),
+                        )
+                })
+                .when(!full && t.reader.context > 3, |v| {
+                    v.child(tool("chevrons-down-up", "", "Collapse context", c, cx))
+                })
+                .child(
+                    tool("text-wrap", "", "Word wrap", c, cx)
+                        .aria_toggled(self.wrap.into())
+                        .when(self.wrap, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
                 )
-            })
-            .when(width > 600., |v| {
-                v.child(
-                    mono(if let Some(original) = &t.reader.full {
-                        if original.old { from } else { to }.to_string()
-                    } else {
-                        format!("{from} → {to}")
-                    })
-                    .flex_1()
-                    .text_color(rgb(c.muted))
-                    .pl_2(),
-                )
-            })
-            .when(width <= 600., |v| v.child(fill()))
-            .when(
-                editable && t.patch_selection(self.split).is_some() && width > 600.,
-                |v| {
-                    let action = t.patch_action(self.split, mode == Some(Mode::Staged));
-                    v.child(btn(action, action, c, cx))
-                },
-            )
+                .when(!full, |v| {
+                    v.child(
+                        tool(
+                            "pilcrow",
+                            if width > 850. { "Ignore spaces" } else { "" },
+                            "Toggle whitespace",
+                            c,
+                            cx,
+                        )
+                        .aria_toggled(self.ignore.into())
+                        .when(self.ignore, |v| {
+                            v.bg(rgb(c.select)).text_color(rgb(c.accent))
+                        }),
+                    )
+                })
+                .when(width > 600., |v| {
+                    v.child(
+                        mono(if let Some(original) = &t.reader.full {
+                            if original.old { from } else { to }.to_string()
+                        } else {
+                            format!("{from} → {to}")
+                        })
+                        .flex_1()
+                        .text_color(rgb(c.muted))
+                        .pl_2(),
+                    )
+                })
+                .when(width <= 600., |v| v.child(fill()))
+                .when(
+                    editable && t.patch_selection(self.split).is_some() && width > 600.,
+                    |v| {
+                        let action = t.patch_action(self.split, mode == Some(Mode::Staged));
+                        v.child(btn(action, action, c, cx))
+                    },
+                );
+        }
+        controls = controls
             .when(
                 !t.working && t.linked.is_none() && !t.progress.unavailable && width > 480.,
                 |v| {
@@ -1606,7 +1648,7 @@ impl Gitik {
                     )
                 },
             )
-            .when(!full, |v| {
+            .when(!full && !overview, |v| {
                 v.child(tool("chevron-up", "", "Previous hunk", c, cx))
                     .child(tool("chevron-down", "", "Next hunk", c, cx))
             })
@@ -1628,6 +1670,9 @@ impl Gitik {
                     .child(txt("Working tree changed. This preview is read only.").flex_1())
                     .child(tool("refresh-cw", "Reload", "Refresh", c, cx)),
             );
+        }
+        if let Some(image) = image {
+            return container.child(pictures::view(t, image, (from, to), width, c, cx));
         }
         if let Some(a) = t.attribution(self.split) {
             let mut strip = line()
@@ -1669,9 +1714,9 @@ impl Gitik {
         let Some(p) = &t.patch else {
             return container.child(div().p_4().child("Loading patch…"));
         };
-        if !full && (!t.reader.summary.label.is_empty() || self.ignore) {
+        if !full && (!t.reader.summary.label.is_empty() || self.ignore && !overview) {
             let mut label = t.reader.summary.label.clone();
-            if self.ignore {
+            if self.ignore && !overview {
                 if !label.is_empty() {
                     label.push_str(" · ");
                 }
@@ -1696,6 +1741,14 @@ impl Gitik {
             );
         }
         if t.diff.lines.is_empty() {
+            if !full
+                && let Some(note) = t
+                    .patch_file
+                    .as_ref()
+                    .and_then(|f| changes::relocation(f, c))
+            {
+                return container.child(note);
+            }
             if p.binary && !full {
                 return container;
             }
@@ -2387,6 +2440,7 @@ impl Render for Gitik {
                 Focus::Graph => "Graph",
                 Focus::Refs => "Branches",
                 Focus::Files => "Files",
+                Focus::Diff if self.t.reader.summary.image.is_some() => "Image diff",
                 Focus::Diff if !self.split => "Diff",
                 Focus::Diff if self.t.right => "Diff · New",
                 Focus::Diff => "Diff · Old",

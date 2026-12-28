@@ -202,7 +202,7 @@ impl Columns {
         } else {
             [
                 (width * 0.18).clamp(114., 228.),
-                (width * 0.23).clamp(95., 420.),
+                (width * 0.16).clamp(95., 222.),
                 0.,
                 144.,
                 date_width.max(113.),

@@ -1561,6 +1561,15 @@ impl Gitik {
         cx.notify()
     }
     pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(available) = view::pictures::available(&self.t, k) {
+            if available && let Some(image) = self.t.reader.summary.image.as_ref() {
+                self.t.reader.picture.command(k, image);
+                self.t.focus = Focus::Diff;
+                self.focus.focus(w, cx);
+                cx.notify();
+            }
+            return;
+        }
         if self.t.bare() && bindings::requires_worktree(k) {
             self.message = Tab::BARE_HINT.into();
             return;
@@ -1783,7 +1792,7 @@ impl Gitik {
                     .files
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| (f.path.clone(), Action::File(i)))
+                    .map(|(i, f)| (self.t.file_label(f), Action::File(i)))
                     .collect(),
                 w,
                 cx,

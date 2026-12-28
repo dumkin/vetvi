@@ -197,6 +197,36 @@ impl Explorer {
     }
 }
 impl Tab {
+    /// Keep the destination as the identity for selection, grouping and Git
+    /// commands. A staged rename can have independent unstaged edits.
+    pub fn previous_path(&self, item: &FileItem) -> Option<&str> {
+        if !matches!(item.status, 'R' | 'C') {
+            return None;
+        }
+        if item.mode.is_some() {
+            let status = self
+                .linked
+                .as_ref()
+                .map(|p| &p.status)
+                .or(self.status.as_ref())?;
+            status.files.get(item.index)?.original_path.as_deref()
+        } else {
+            self.comparison
+                .as_ref()?
+                .files
+                .get(item.index)?
+                .original_path
+                .as_deref()
+        }
+    }
+
+    pub fn file_label(&self, item: &FileItem) -> String {
+        match self.previous_path(item) {
+            Some(from) => format!("{from} → {}", item.path),
+            None => item.path.clone(),
+        }
+    }
+
     pub fn rebuild_nav(&mut self) {
         let selected = self
             .explorer

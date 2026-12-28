@@ -683,6 +683,7 @@ mod tests {
                 parents: vec![],
                 author: String::new(),
                 avatar_key: None,
+                preview: None,
                 date: String::new(),
                 subject: "related abcd".into(),
             });

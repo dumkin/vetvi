@@ -94,7 +94,7 @@ impl Gitik {
             t.file_preview = None;
             // Keep coordinates instead of pinning the full text and syntax
             // cache per tab. Mutable files are revalidated on re-entry.
-            if t.viewing && (t.working || t.resume.is_some()) {
+            if t.viewing && (t.working || t.resume.is_some()) || t.reader.summary.image.is_some() {
                 t.viewing = false;
                 t.clear_patch();
                 t.stale = t.working;
@@ -651,6 +651,7 @@ impl Gitik {
                                 s.t.path.clone(),
                                 wip::Work::new(&s.t.path, &s.t.path, &s.t.key, &status),
                             );
+                            s.t.sync_work_lane(&[]);
                             let old = s.t.item().cloned();
                             if s.t.working && s.t.viewing {
                                 s.reconcile_file(status, w, cx);
@@ -917,6 +918,7 @@ impl Gitik {
         cx: &mut Context<Self>,
         first: bool,
     ) {
+        self.t.sync_work_lane(&batch);
         for commit in batch {
             self.t.graph.append(&commit.oid, &commit.parents);
             self.t.commits.push(commit);
@@ -932,6 +934,19 @@ impl Gitik {
             if self.t.solo.is_some() || !self.t.hidden.is_empty() {
                 self.message = "No visible commits. Use Show all to restore the graph.".into();
             }
+            return;
+        }
+        // While inspecting local changes the last selected commit is just a
+        // cursor. Don't chase it through pages or scroll WIP out of view on
+        // refresh. An explicit jump (including the HEAD link) still wins.
+        if first && self.t.working && !self.t.history.explicit && self.t.resume.is_none() {
+            self.t.row = self
+                .t
+                .target
+                .take()
+                .and_then(|id| self.t.graph.positions.get(&id).copied())
+                .unwrap_or(0);
+            self.t.list.scroll_to_item(0, ScrollStrategy::Top);
             return;
         }
         if let Some(id) = self.t.target.clone() {
@@ -1112,6 +1127,10 @@ impl Gitik {
             self.t.file = 0;
         }
         self.t.working = true;
+        if self.t.current_work().is_some() {
+            self.t.offset = 0;
+            self.t.list.scroll_to_item(0, ScrollStrategy::Top);
+        }
         self.t.selection = None;
         self.t.focus = Focus::Files;
         self.t.activate_pending = false;
@@ -1307,6 +1326,7 @@ impl Gitik {
             .as_ref()
             .and_then(|c| self.t.recent_patches.lookup(c, index, ignore));
         let miss = cached.is_none();
+        let reader = Arc::downgrade(&self.t.reader.pending);
         self.worker(
             w,
             cx,
@@ -1327,6 +1347,12 @@ impl Gitik {
                     let f = c.files.get(item.index).cloned().context("File changed")?;
                     (read::patch(&path, &c, &f, ignore)?, f)
                 };
+                // Rapid file navigation must not decode multiple 4K pairs
+                // concurrently. Leave ordinary text patches independent.
+                static IMAGE_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _slot = crate::raster::candidate(&f)
+                    .then(|| IMAGE_SLOT.lock().unwrap_or_else(|e| e.into_inner()));
+                anyhow::ensure!(reader.strong_count() > 0, "File preview closed");
                 Ok(inspector::RenderedPatch::prepare(&path, f, patch))
             },
             move |s, r, w, cx| {

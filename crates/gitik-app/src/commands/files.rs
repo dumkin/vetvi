@@ -181,13 +181,14 @@ impl Gitik {
             _ => None,
         };
         let mut commands = Vec::new();
-        if patch && !t.collision {
+        let text = patch && !t.patch.as_ref().is_some_and(|p| p.binary);
+        if text && !t.collision {
             commands.extend(["File view", "Word wrap"]);
             if t.reader.full.is_none() {
                 commands.extend(["Expand context", "Collapse context"]);
             }
         }
-        if patch {
+        if text {
             commands.extend(["Copy selected text", "Select all code", "Copy patch lines"]);
         }
         if folder.is_none() {
@@ -201,7 +202,7 @@ impl Gitik {
                 commands.push("Open previewed worktree");
             } else {
                 commands.push("File history");
-                if patch {
+                if text {
                     commands.push("Blame line");
                 }
             }

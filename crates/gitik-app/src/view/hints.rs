@@ -260,6 +260,13 @@ impl Gitik {
                 ("Pin recent repository", "Pin"),
                 ("Repository actions", "Actions"),
             ]
+        } else if self.t.viewing && self.t.reader.summary.image.is_some() {
+            &[
+                ("Next file", "Next file"),
+                ("Previous file", "Previous file"),
+                ("Back to graph", "Back"),
+                ("File history", "History"),
+            ]
         } else if self.t.viewing {
             &[
                 ("Next file", "Next file"),

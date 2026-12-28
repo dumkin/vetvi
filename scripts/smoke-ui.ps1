@@ -22,6 +22,8 @@ param(
     [switch]$Hints,
     # Inspect only this process's UI Automation subtree, without a narrator.
     [switch]$Accessibility,
+    # Compare two known PNGs in a new checkout with an unrelated disk version.
+    [switch]$Images,
     # Writes only in the new, isolated recovery fixture. Does not open the demo.
     [switch]$Recovery,
     # Only writes in a new 13-pair case-insensitive checkout.
@@ -43,6 +45,8 @@ public static class GitikSmoke {
     public struct Rect { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -131,11 +135,13 @@ if ($CheckOnly) { Write-Output 'Windows capture helper compiled. No application 
 
 $root = Split-Path -Parent $PSScriptRoot
 $repo = Join-Path $root 'target\fixtures\demo'
-$manifest = Get-Content -LiteralPath "$repo.json" -Raw | ConvertFrom-Json
-if ($manifest.preset -ne 'demo' -or (Get-Item -LiteralPath $repo).LinkType -or
-    (Get-Item -LiteralPath "$repo\.git" -Force).LinkType -or
-    (Get-Content -LiteralPath "$repo\.git\HEAD" -Raw).Trim() -ne 'ref: refs/heads/feat/review') {
-    throw 'Generate a fresh target/fixtures/demo with scripts/fixtures.py first.'
+if (!$Images) {
+    $manifest = Get-Content -LiteralPath "$repo.json" -Raw | ConvertFrom-Json
+    if ($manifest.preset -ne 'demo' -or (Get-Item -LiteralPath $repo).LinkType -or
+        (Get-Item -LiteralPath "$repo\.git" -Force).LinkType -or
+        (Get-Content -LiteralPath "$repo\.git\HEAD" -Raw).Trim() -ne 'ref: refs/heads/feat/review') {
+        throw 'Generate a fresh target/fixtures/demo with scripts/fixtures.py first.'
+    }
 }
 $exe = (Get-Item -LiteralPath $Binary).FullName
 if ((Split-Path -Leaf $exe) -ne 'gitik.exe') { throw 'Expected a Gitik executable' }
@@ -143,11 +149,17 @@ $out = (New-Item -ItemType Directory -Path $Output).FullName
 $profileDir = Join-Path $out 'profile'
 $isolated = (New-Item -ItemType Directory -Path (Join-Path $out 'home')).FullName
 $helper = Join-Path $PSScriptRoot 'ui_fixture.py'
-python -B $helper before $out --theme $Theme.ToLowerInvariant()
-if ($LASTEXITCODE -ne 0) { throw 'The demo fixture or test profile failed validation' }
-if ([int]$Aliases.IsPresent + [int]$Recovery.IsPresent + [int]$Accessibility.IsPresent -gt 1) {
+if ([int]$Aliases.IsPresent + [int]$Recovery.IsPresent + [int]$Accessibility.IsPresent + [int]$Images.IsPresent -gt 1) {
     throw 'Select one disposable scenario at a time.'
 }
+$fixtureArgs = @()
+if ($Images) {
+    $fixtureArgs += '--images'
+    $repo = Join-Path $out 'sweep'
+}
+python -B $helper before $out --theme $Theme.ToLowerInvariant() @fixtureArgs
+if ($LASTEXITCODE -ne 0) { throw 'The fixture or test profile failed validation' }
+$fixtureHead = (Get-Content -LiteralPath "$out/before.json" -Raw | ConvertFrom-Json).head
 if ($Aliases) {
     $repo = Join-Path $out 'aliases'
     python -B $helper aliases $out
@@ -184,7 +196,7 @@ function Invoke-GitikKey([ushort]$Code, [switch]$Ctrl, [switch]$Shift) {
     Start-Sleep -Milliseconds $Delay
 }
 
-function Read-GitikAccessibility([string]$Phase, [string]$Expected, [string]$Content) {
+function Read-GitikAccessibility([string]$Phase, [string]$Expected, [string]$Content, [switch]$Present) {
     [void][GitikSmoke]::Check($window, $app.Id)
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     if ($null -eq $root -or $root.Current.ProcessId -ne $app.Id) { throw 'Unexpected UIA window' }
@@ -203,6 +215,12 @@ function Read-GitikAccessibility([string]$Phase, [string]$Expected, [string]$Con
     Write-Output "$Phase  $($children.Count) elements"
     $focused = @($items | Where-Object focused)
     $focused | Format-List
+    if ($Present) {
+        if (!($items | Where-Object { $_.id -eq $Expected -and $_.name -like $Content })) {
+            throw "Missing UIA element or unexpected label at $Phase"
+        }
+        return
+    }
     if ($Expected -and ($focused.Count -ne 1 -or $focused[0].id -notlike $Expected -or
         $focused[0].name -notlike $Content)) { throw "Wrong UIA focus or label at $Phase" }
     if ($Phase -eq 'last' -and !($items | Where-Object { $_.id -eq 'workspace.branch' -and
@@ -285,6 +303,37 @@ try {
     Save-GitikFrame '00-trust'
     Invoke-GitikKey 13 -Ctrl
     Start-Sleep -Milliseconds $OpenDelay
+    if ($Images) {
+        Add-Type -AssemblyName UIAutomationClient
+        Read-GitikAccessibility 'initial'
+        Invoke-GitikKey 72
+        Start-Sleep -Milliseconds $OpenDelay
+        Read-GitikAccessibility 'move' 'inspector.file.1' 'manual/start.md → guide.md' -Present
+        Invoke-GitikKey 13
+        Invoke-GitikKey 13
+        Start-Sleep -Milliseconds $OpenDelay
+        $modes = @('Side by side', 'Wipe', 'Overlay', 'Difference')
+        for ($i = 0; $i -lt $modes.Length; $i++) {
+            $mode = $modes[$i]
+            Invoke-GitikKey (49 + $i)
+            Read-GitikAccessibility $mode 'diff.image' "board.png*$mode*1 of 57600 pixels changed*" -Present
+            if ($mode -eq 'Wipe' -or $mode -eq 'Overlay') {
+                Invoke-GitikKey 39
+                Read-GitikAccessibility "$mode-right" 'diff.image' "*$mode*55 percent" -Present
+                Invoke-GitikKey 37
+            }
+            Save-GitikFrame "image-$mode"
+        }
+        Invoke-GitikKey 90 -Shift
+        Save-GitikFrame 'image-region'
+        Invoke-GitikKey 27
+        Invoke-GitikKey 87
+        Invoke-GitikKey 13
+        Start-Sleep -Milliseconds $OpenDelay
+        Read-GitikAccessibility 'damaged' 'diff.image' 'board.png*Before 320 by 180 PNG*After unavailable*' -Present
+        Save-GitikFrame 'image-truncated'
+        return
+    }
     if ($Aliases) {
         Invoke-GitikKey 87
         Save-GitikFrame '01-working'
@@ -356,11 +405,21 @@ try {
     }
     if ($Accessibility) {
         Add-Type -AssemblyName UIAutomationClient
+        if ([GitikSmoke]::GetForegroundWindow() -ne $window) {
+            [void][GitikSmoke]::Check($window, $app.Id)
+            [void][GitikSmoke]::SetForegroundWindow($window)
+            Start-Sleep -Milliseconds $Delay
+        }
+        if ([GitikSmoke]::GetForegroundWindow() -ne $window) {
+            Write-Warning 'Windows kept Gitik in the background. UIA may report no keyboard focus.'
+        }
         Read-GitikAccessibility 'initial'
         Invoke-GitikKey 35
         Read-GitikAccessibility 'last' 'graph.commit.37' '*Create the repository browser*'
         Save-GitikFrame '02-last'
         Invoke-GitikKey 36
+        Read-GitikAccessibility 'work' 'graph.wip' 'Working tree*feat/review*'
+        Invoke-GitikKey 40
         Invoke-GitikKey 40
         Invoke-GitikKey 40
         Invoke-GitikKey 13
@@ -460,11 +519,11 @@ try {
     if ($diagnostics.Wait(1000)) {
         Set-Content -LiteralPath (Join-Path $out 'stderr.log') -Value $diagnostics.Result -Encoding utf8
     }
-    [ordered]@{ build = (Get-FileHash -LiteralPath $exe).Hash; fixture = $manifest.results.demo.head
+    [ordered]@{ build = (Get-FileHash -LiteralPath $exe).Hash; fixture = $fixtureHead
         frames = $events; process_exited = $app.HasExited; theme = $Theme; extended = $Extended.IsPresent
         exit_code = if ($app.HasExited) { $app.ExitCode } else { $null } } | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $out 'capture.json') -Encoding utf8
     $app.Dispose()
-    python -B $helper after $out
-    if ($LASTEXITCODE -ne 0) { throw 'The demo changed during the preview-only session' }
+    python -B $helper after $out @fixtureArgs
+    if ($LASTEXITCODE -ne 0) { throw 'The fixture changed during the preview-only session' }
 }
