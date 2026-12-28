@@ -42,6 +42,9 @@ def run(candidate):
         with archive.open("Gitik/gitik.exe") as executable:
             digest = hashlib.file_digest(executable, "sha256").hexdigest()
             package.check(digest == manifest["source_binary_sha256"], "portable binary mismatch")
+        docs = {"LICENSE": package.ROOT / "LICENSE", "THIRD-PARTY-NOTICES.md": candidate / "THIRD-PARTY-NOTICES.md"}
+        for name, source in docs.items():
+            package.check(archive.read("Gitik/" + name) == source.read_bytes(), f"portable {name} mismatch")
     flags = ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"]
     report = {"installer": package.sha256(installer), "binary": digest}
     for attempt in (1, 2):
@@ -49,6 +52,8 @@ def run(candidate):
                 f"/DIR={destination}", f"/LOG={root / f'install-{attempt}.log'}"], root)
         package.check(installed.resolve() == installed and package.sha256(installed) == digest,
                       "installed binary mismatch")
+        for name, source in docs.items():
+            package.check(package.sha256(destination / name) == package.sha256(source), f"installed {name} mismatch")
         report["version"] = execute(installed, ["--version"], root)
         report["help"] = execute(installed, ["--help"], root)
         package.check(version in report["version"].split() and "--profile" in report["help"],

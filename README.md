@@ -2,7 +2,7 @@
 
 Gitik is a keyboard-driven desktop Git client built in Rust with GPUI. It puts branch tips next to the commit graph, keeps file changes in an inspector and opens the selected patch in the main pane. It uses the Git installation on your machine. No browser, account or hosted service is required.
 
-**0.1.0 is an unpublished test build.** Start with a disposable repository. Windows x64, macOS arm64 and Linux x64/arm64 are the release targets. See the [validation report](docs/validation.md) for tested environments, open checks and known limits. Public release, signing and the project license are pending.
+**Gitik 0.1.0** targets Windows x64, macOS on Apple silicon and Linux x64 and arm64. Start with a disposable repository. The [validation report](docs/validation.md) lists tested environments, open checks and known limits.
 
 ![Commit graph and file inspector with synthetic history](docs/screenshots/graph.png)
 
@@ -103,3 +103,9 @@ Local profile files contain trusted paths, repository names, commit metadata, dr
 Large history walks, especially without a Git commit-graph, can take seconds. A cached page is marked during verification. A patch preview may be limited by size, binary data or encoding. Review the full changes before publishing. Pull request integrations are outside this version.
 
 See the [test guide](docs/testing.md), [changelog](CHANGELOG.md), [design](DESIGN.md) and [contribution guide](CONTRIBUTING.md).
+
+## License
+
+Copyright © 2026 Danil Dumkin.
+
+Gitik is free software under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Each installation includes the license and `THIRD-PARTY-NOTICES.md` for its dependencies.

@@ -2,14 +2,15 @@
 
 ## 0.1.0 — Unreleased
 
-This is the first local pre-release. The owner has deferred the license choice until public release.
+First desktop release of Gitik, licensed under [AGPL-3.0-only](LICENSE).
 
 ### Added
 
 - Hold Ctrl or ⌘ for shortcut badges, search by action or key and customize the [profile keymap](docs/shortcuts.md). Inspect defaults and validate files from the CLI.
 - Group recent repositories, pin tabs, switch by recency, preview changes in linked worktrees and fetch in the background.
 - Find commits by path, author, date and revision. Step between matches directly in the graph and preview each result in the inspector.
-- Keep local changes above the graph and jump to their base commit. Expand or collapse the whole file tree, check file counts by change type and hover over commit identities for email addresses.
+- Follow the dotted line from the first WIP row to the checked-out commit. Expand or collapse the whole file tree, check file counts by change type and hover over commit identities for email addresses.
+- See both paths of a moved file and inspect any edits. Compare images side by side, drag a divider, blend the two revisions or highlight changed pixels.
 - Expand patch context, wrap long lines, search the full file, return from blame and update a saved review after a branch moves.
 - Stage or unstage a line, selection, folder, hunk or whole file. Review a confirmation before discarding a hunk. Keep separate commit and amend drafts per branch. Stash selected paths or restore one file from a stash.
 - Check the actual push destination and inspect a remote after an ambiguous response. Inspect fetch results per remote.

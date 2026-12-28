@@ -19,7 +19,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "packaging"
-VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+WORKSPACE = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
+VERSION = WORKSPACE["version"]
 HOSTS = {
     "x86_64-pc-windows-msvc": "windows-x64",
     "aarch64-apple-darwin": "macos-arm64",
@@ -66,6 +67,19 @@ def registry_checksums():
     return result
 
 
+def license_texts(pkg):
+    """Read only notices that are inside the resolved crate."""
+    folder = Path(pkg["manifest_path"]).resolve().parent
+    files = {f for f in folder.iterdir() if f.is_file() and not f.is_symlink() and
+             f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT"))}
+    if pkg.get("license_file"):
+        extra = (folder / pkg["license_file"]).resolve()
+        check(extra.is_relative_to(folder) and extra.is_file(), f'Invalid license file for {pkg["name"]}')
+        files.add(extra)
+    for path in sorted(files):
+        yield path.read_text(encoding="utf-8", errors="replace").strip()
+
+
 def inventory(metadata, triple):
     """Include all resolved non-dev build inputs reachable from the application."""
     checksums = registry_checksums()
@@ -91,8 +105,10 @@ def inventory(metadata, triple):
         return text + "-" + hashlib.sha256(origin.encode()).hexdigest()[:12]
 
     components, dependencies = [], []
-    notices = ["# Third-party dependency inventory", "",
-               "Cargo build inputs, including build tools. Review notices before distribution.", ""]
+    notices = ["# Third-party notices", "",
+               "Cargo dependencies and build tools for `" + triple + "`. "
+               "Identical license texts appear once below the package list.", ""]
+    texts = {}
     for key in sorted(edges, key=identifier):
         pkg = packages[key]
         link = identifier(key)
@@ -108,6 +124,8 @@ def inventory(metadata, triple):
             component["hashes"] = [{"alg": "SHA-256", "content": checksums[pkg["name"], pkg["version"]]}]
         else:
             props.append({"name": "gitik:source", "value": "workspace"})
+            if pkg.get("license"):
+                component["licenses"] = [{"expression": pkg["license"]}]
         dependencies.append({"ref": link, "dependsOn": sorted(identifier(i) for i in edges[key])})
         if key == app:
             root = component
@@ -115,16 +133,14 @@ def inventory(metadata, triple):
         components.append(component)
         if key in metadata["workspace_members"]:
             continue
-        notices.extend([f'## {pkg["name"]} {pkg["version"]}', "",
-                        pkg.get("license") or "See upstream license files.", ""])
-        folder = Path(pkg["manifest_path"]).parent
-        files = sorted(f for f in folder.iterdir() if f.is_file() and not f.is_symlink() and
-                       f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")))
-        if not files:
-            notices.extend(["No license file detected at the crate root. Review manually.", ""])
-        for path in files:
-            notices.extend([f"### {path.name}", "", "~~~~text",
-                            path.read_text(encoding="utf-8", errors="replace"), "~~~~", ""])
+        source = f'https://crates.io/crates/{pkg["name"]}/{pkg["version"]}'
+        title = f'{pkg["name"]} {pkg["version"]}'
+        terms = pkg.get("license") or "See the crate license file"
+        numbers = [texts.setdefault(t, len(texts) + 1) for t in dict.fromkeys(license_texts(pkg)) if t]
+        links = ", ".join(f"[{i}](#notice-{i})" for i in numbers)
+        notices.append(f'- [{title}]({source}) · {terms} · {links or "No standalone text in crate root"}')
+    for text, i in texts.items():
+        notices.extend(["", f"## Notice {i}", "", "~~~~text", text, "~~~~"])
     refs = {c["bom-ref"] for c in components + [root]}
     check(len(refs) == len(edges), "ambiguous component identifier")
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
@@ -151,9 +167,7 @@ def offline_links(name, text):
 def stage_docs(stage):
     for name in DOCS:
         source = ROOT / name
-        if not source.is_file():
-            check(name == "LICENSE", f"Missing public document {name}")
-            continue
+        check(source.is_file(), f"Missing public document {name}")
         check(source.resolve() == source, f"Unexpected document link {name}")
         target = stage / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -228,6 +242,7 @@ def linux(stage, destination, stem):
     (package / "DEBIAN/control").write_text(
         f"Package: gitik\nVersion: {VERSION}\nArchitecture: {architecture}\n"
         "Maintainer: Gitik contributors\nSection: devel\nPriority: optional\n"
+        f"Homepage: {WORKSPACE['repository']}\n"
         "Depends: git, libfontconfig1, libwayland-client0, libxcb1, libxkbcommon0, "
         "libxkbcommon-x11-0, libvulkan1, libgcc-s1, libc6\n"
         "Description: Native Git client for local review and history\n", encoding="utf-8")

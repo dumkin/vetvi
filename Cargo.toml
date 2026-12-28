@@ -6,6 +6,10 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+license = "AGPL-3.0-only"
+authors = ["Danil Dumkin"]
+repository = "https://github.com/dumkin/gitik"
+publish = false
 
 [workspace.dependencies]
 gitik-core = { path = "crates/gitik-core" }

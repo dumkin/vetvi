@@ -1,6 +1,8 @@
 [Setup]
 AppId={code:ApplicationId}
 AppName=Gitik
+AppPublisher=Danil Dumkin
+AppPublisherURL=https://github.com/dumkin/gitik
 AppVersion={#Version}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

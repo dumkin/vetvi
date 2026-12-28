@@ -1,6 +1,6 @@
 # Contributing to Gitik
 
-Gitik 0.1.0 is an unpublished pre-release. The owner has left the license choice open. This guide covers local development and review.
+Gitik is distributed under the [GNU Affero General Public License, version 3 only](LICENSE). This guide covers local development and review.
 
 ## Set up a development machine
 
@@ -47,6 +47,8 @@ These timings cover Git reads only. Measure input to visible frame separately fo
 ## Prepare a change for review
 
 For a new command or UI component, follow the [interface guide](docs/interface.md) and [keyboard conventions](docs/shortcuts.md).
+
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) with a short imperative subject, for example `fix(graph): preserve the selected commit on refresh`.
 
 1. Describe the problem with the source revision, OS, architecture, Git version, fixture, exact steps, expected result and observed result. For a security issue, follow [SECURITY.md](SECURITY.md).
 2. Keep the change focused. Add a regression test. For Git operations, check repository state before and after success, refusal and cancellation.

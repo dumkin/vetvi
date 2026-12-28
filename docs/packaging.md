@@ -1,6 +1,6 @@
 # Native candidate packages
 
-The packaging tools produce local test candidates. They have no production signing credentials, notarization, trusted update feed or release permissions. The project license is pending the owner's decision. The [release requirements](distribution.ru.md) describe the remaining public release gates.
+The packaging tools produce local test candidates. They have no production signing credentials, notarization, trusted update feed or release permissions. Each package includes the [AGPL-3.0-only license](../LICENSE). The [release requirements](distribution.ru.md) describe the remaining public release gates.
 
 ## Build on the target platform
 
@@ -62,4 +62,4 @@ For a trusted, locally generated Windows package, `python -B scripts/install_win
 3. Verify the candidate, install it normally and reopen the profile. Test migration and repeat installation. Reject unexpected versions, architectures, changed hashes and unidentified publishers.
 4. On failure close the candidate and preserve its profile separately. Restore the previous verified package and use the matching backup profile. Changes after the backup may be absent. Leave Git repositories, keys, Git settings and update trust data untouched.
 
-For a public release, finalize signing and packaging before generating the trusted manifest. Prepare the corresponding source archive, SBOM, notices, provenance, English release notes and independent verification instructions. Recheck the [acceptance report](testing.md) for the exact files after every change. The owner decides the license, approves a specific channel and publishes manually.
+For a public release, finalize signing and packaging before generating the trusted manifest. Prepare the corresponding source archive, SBOM, notices, provenance, English release notes and independent verification instructions. Recheck the [acceptance report](testing.md) for the exact files after every change. The owner approves a specific channel and publishes manually.

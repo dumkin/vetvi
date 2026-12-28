@@ -215,7 +215,8 @@ class Packaging(Isolated):
         stage.mkdir()
         package.stage_docs(stage)
         files = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
-        self.assertEqual(files - {"LICENSE"}, set(package.DOCS) - {"LICENSE"})
+        self.assertEqual(files, set(package.DOCS))
+        self.assertEqual((stage / "LICENSE").read_bytes(), (package.ROOT / "LICENSE").read_bytes())
         self.assertIn("docs/shortcuts.md", files)
         for doc in stage.rglob("*.md"):
             text = doc.read_text(encoding="utf-8")
@@ -271,10 +272,22 @@ class Packaging(Isolated):
         nodes = [{"id": item["id"], "deps": [], "features": []} for item in packages]
         nodes[0]["deps"] = [{"pkg": name, "dep_kinds": [{"kind": kind}]}
                             for name, kind in (("regular", None), ("test-only", "dev"))]
+        packages[0]["license"] = "AGPL-3.0-only"
         data, _ = package.inventory({"packages": packages, "resolve": {"nodes": nodes},
                                      "workspace_members": ["gitik-app"]}, "fixture-target")
+        self.assertEqual(data["metadata"]["component"]["licenses"], [{"expression": "AGPL-3.0-only"}])
         self.assertEqual([c["name"] for c in data["components"]], ["regular"])
         self.assertNotIn(str(self.root), json.dumps(data))
+
+    def test_third_party_notices(self):
+        (self.root / "COPYRIGHT").write_text("authors", encoding="utf-8")
+        nested = self.root / "docs"
+        nested.mkdir()
+        (nested / "terms").write_text("terms", encoding="utf-8")
+        pkg = {"name": "demo", "manifest_path": self.root / "Cargo.toml", "license_file": "docs/terms"}
+        self.assertEqual(list(package.license_texts(pkg)), ["authors", "terms"])
+        with self.assertRaises(ValueError):
+            list(package.license_texts(dict(pkg, license_file="../outside")))
 
 
 if __name__ == "__main__":
