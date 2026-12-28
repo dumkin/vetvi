@@ -24,7 +24,9 @@ The tag must match the version exactly. Stable releases use `vX.Y.Z`. The checke
 
 ## Rehearse without a tag
 
-In **Actions → Release → Run workflow**, choose the reviewed branch. The same CI jobs run for the tag. They audit the lockfile, check formatting, run Clippy and tests, build the native application, package it and validate the inventory. Read the RustSec warnings even when the job succeeds. Review the platform probes and keep [acceptance evidence](testing.md) for the exact packages. The generated acceptance matrix starts empty.
+In **Actions → Release → Run workflow**, choose the reviewed branch. If Release is missing from the workflow list, push the reviewed commit to a verification branch such as `ci/verify-0.1.0`. Pushes to `ci/verify-*` run the same checks once through Release and produce the `release-assets` artifact. Neither method creates a tag or a GitHub release.
+
+The same CI jobs run for the tag. They audit the lockfile, check formatting, run Clippy and tests, build the native application, package it and validate the inventory. Read the RustSec warnings even when the job succeeds. Review the platform probes and keep [acceptance evidence](testing.md) for the exact packages. The generated acceptance matrix starts empty.
 
 For a local rehearsal, follow [packaging](packaging.md). Put each complete output directory, including its original manifest, under `target/release-inputs/package-<platform>`. Use a clean checkout and a new destination.
 

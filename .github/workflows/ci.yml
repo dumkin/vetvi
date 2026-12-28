@@ -2,7 +2,8 @@ name: Vetvi checks and local candidates
 on:
   pull_request:
   push:
-    branches: ["**"]
+    # Verification branches run this same matrix through release.yml.
+    branches: ["**", "!ci/verify-*"]
   workflow_call:
     inputs:
       release:

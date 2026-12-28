@@ -214,8 +214,10 @@ class Draft(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_manual_run_and_branch_push_have_no_upload_path(self):
-        for event, ref in (("workflow_dispatch", "tag"), ("push", "branch")):
-            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref}, clear=True):
+        for event, ref in (("workflow_dispatch", "tag"), ("workflow_dispatch", "branch"), ("push", "branch")):
+            env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref,
+                   "GITHUB_REF_NAME": "ci/verify-0.1.0" if ref == "branch" else release.TAG}
+            with self.subTest(event=event, ref=ref), patch.dict(os.environ, env, clear=True):
                 with self.assertRaisesRegex(ValueError, "tag push"):
                     github_draft.main(Path("unused"))
 
