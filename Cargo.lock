@@ -1938,6 +1938,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "directories",
+ "embed-resource",
  "gitik-core",
  "gitik-git",
  "gpui",

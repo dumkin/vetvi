@@ -1,0 +1,7 @@
+# Keep the files shared by Windows, macOS and Linux release checks byte-identical.
+/Cargo.lock text eol=lf
+/LICENSE text eol=lf
+/.github/release-notes.md text eol=lf
+*.png binary
+*.ico binary
+*.icns binary

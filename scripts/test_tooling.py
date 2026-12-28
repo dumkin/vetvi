@@ -3,10 +3,12 @@
 import csv
 import json
 from pathlib import Path
+import plistlib
 import re
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import acceptance
@@ -210,6 +212,22 @@ class Fixtures(Isolated):
 
 
 class Packaging(Isolated):
+    def test_mac_bundle_metadata_and_icon(self):
+        stage = self.root / "stage"
+        stage.mkdir()
+        (stage / "gitik").write_bytes(b"test executable")
+        with patch("package.subprocess.run") as commands:
+            package.mac(stage, self.root, "test")
+        self.assertEqual([call.args[0][0] for call in commands.call_args_list],
+                         ["codesign", "codesign", "hdiutil"])
+        bundle = self.root / "volume/Gitik.app/Contents"
+        info = plistlib.loads((bundle / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleShortVersionString"], package.NUMERIC_VERSION)
+        self.assertIn(package.WORKSPACE["license"], info["NSHumanReadableCopyright"])
+        icon = bundle / "Resources" / info["CFBundleIconFile"]
+        self.assertTrue(icon.read_bytes().startswith(b"icns"))
+        self.assertEqual((bundle / "MacOS" / info["CFBundleExecutable"]).read_bytes(), b"test executable")
+
     def test_offline_guides(self):
         stage = self.root / "stage"
         stage.mkdir()

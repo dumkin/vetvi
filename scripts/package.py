@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "packaging"
 WORKSPACE = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
 VERSION = WORKSPACE["version"]
+NUMERIC_VERSION = VERSION.split("-", 1)[0].split("+", 1)[0]
 HOSTS = {
     "x86_64-pc-windows-msvc": "windows-x64",
     "aarch64-apple-darwin": "macos-arm64",
@@ -202,7 +203,8 @@ def win(stage, destination, stem, portable_only):
         compiler = next((p for base in locations for p in sorted(base.glob("Inno Setup */ISCC.exe"),
                                                                  reverse=True) if p.is_file()), None)
     check(compiler, "Install Inno Setup or request --portable-only")
-    subprocess.run([compiler, "/Qp", f"/DVersion={VERSION}", f"/DDestination={destination}",
+    subprocess.run([compiler, "/Qp", f"/DVersion={VERSION}", f"/DNumericVersion={NUMERIC_VERSION}",
+                    f"/DDestination={destination}",
                     f"/DFileName={stem}-setup", f"/DStage={stage}", CONFIG / "windows.iss"], check=True)
 
 
@@ -214,10 +216,13 @@ def mac(stage, destination, stem):
     resources = contents / "Resources"
     resources.mkdir()
     install_stage(stage, binary, resources)
+    shutil.copy2(CONFIG / "gitik.icns", resources)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "org.gitik.desktop", "CFBundleExecutable": "gitik",
         "CFBundleDisplayName": "Gitik", "CFBundleName": "Gitik", "CFBundlePackageType": "APPL",
-        "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION,
+        "CFBundleVersion": NUMERIC_VERSION, "CFBundleShortVersionString": NUMERIC_VERSION,
+        "CFBundleIconFile": "gitik.icns",
+        "NSHumanReadableCopyright": f"Copyright 2026 {WORKSPACE['authors'][0]} ({WORKSPACE['license']})",
         "NSHighResolutionCapable": True,
     }))
     for args in (["codesign", "--force", "--sign", "-", contents.parent],

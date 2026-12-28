@@ -2432,7 +2432,7 @@ impl Render for Gitik {
         } else if self.watcher.as_ref().is_some_and(watch::Watch::limited) {
             "Limited file watching · Use Refresh".into()
         } else if self.t.key.is_empty() {
-            "Gitik   0.1.0".into()
+            concat!("Gitik   ", env!("CARGO_PKG_VERSION")).into()
         } else if self.draft.read(cx).focus_handle(cx).is_focused(w) {
             "Commit message".into()
         } else {

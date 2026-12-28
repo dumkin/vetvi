@@ -187,7 +187,8 @@ impl Gitik {
         }
         nav = nav
             .child(fill())
-            .child(txt(format!("Gitik  {}", env!("CARGO_PKG_VERSION"))).text_color(rgb(c.muted)));
+            .child(txt(concat!("Gitik  ", env!("CARGO_PKG_VERSION"))).text_color(rgb(c.muted)))
+            .child(txt(env!("CARGO_PKG_LICENSE")).text_color(rgb(c.muted)));
         let title = if search.is_empty() {
             SECTIONS[panel.section].1
         } else {
