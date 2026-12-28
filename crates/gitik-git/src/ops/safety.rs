@@ -1,6 +1,7 @@
 use super::*;
 use command::native_path;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::Component;
@@ -17,7 +18,7 @@ pub(super) fn is_link(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-pub(super) fn regular_file(path: &Path) -> Result<fs::File> {
+pub(crate) fn regular_file(path: &Path) -> Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -47,6 +48,7 @@ pub(super) struct Snapshot {
     pub branch: Option<String>,
     pub upstream: Option<String>,
     pub staged: Vec<PathBuf>,
+    pub staged_proof: Option<[u8; 32]>,
     pub dirty: Vec<PathBuf>,
     pub untracked: Vec<PathBuf>,
     pub unmerged: bool,
@@ -92,13 +94,75 @@ pub(super) fn hash_file(h: &mut Sha256, path: &Path) -> Result<()> {
 pub(super) fn paths(op: &Operation) -> Vec<&Path> {
     use Operation::*;
     match op {
-        Stage(v) | Unstage(v) | Discard(v) => v.iter().map(PathBuf::as_path).collect(),
+        Stage(v) | Unstage(v) | Discard(v) | StashSelected { paths: v, .. } => {
+            v.iter().map(PathBuf::as_path).collect()
+        }
+        RestoreStashed { file, .. } => vec![&file.path],
         Resolve { path, .. } | SaveConflict { path, .. } | UpdateSubmodule(path) => vec![path],
         Partial { chunk, .. } => vec![&chunk.path],
         _ => vec![],
     }
 }
 impl Snapshot {
+    /// Some worktree-only writes (including reverse apply) never acquire
+    /// Git's index lock themselves. Respect another writer's existing lock
+    /// both at preview and when revalidating a plan, including linked trees.
+    pub(super) fn check_index_lock(&self, op: &Operation) -> Result<()> {
+        use Operation::*;
+        if !matches!(
+            op,
+            Stage(_)
+                | Unstage(_)
+                | Discard(_)
+                | Partial { .. }
+                | Commit { .. }
+                | SaveConflict { .. }
+                | Resolve { .. }
+                | RestoreStashed { .. }
+                | Stash { .. }
+                | StashSelected { .. }
+                | ApplyStash { .. }
+                | CreateBranch { switch: true, .. }
+                | Switch(_)
+                | Checkout { .. }
+                | Integrate { .. }
+                | Merge(_)
+                | Rebase(_)
+                | InteractiveRebase { .. }
+                | Pull(_)
+                | PullRebase(_)
+                | PullMerge(_)
+                | CherryPick(_)
+                | CherryPickSeries(_)
+                | CherryPickMerge { .. }
+                | Revert(_)
+                | RevertMerge { .. }
+                | Continue
+                | Abort
+                | Skip
+                | Reset { .. }
+                | Undo
+                | Redo
+                | LfsPull(_)
+                | UpdateSubmodule(_)
+        ) {
+            return Ok(());
+        }
+        self.require_free_index()
+    }
+
+    pub(super) fn require_free_index(&self) -> Result<()> {
+        let lock = self.git_dir.join("index.lock");
+        match fs::symlink_metadata(&lock) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).context("Cannot check index.lock. Check repository permissions."),
+            Ok(_) => bail!(
+                "The index is locked. Wait for the other Git process and retry.\n{}",
+                lock.display()
+            ),
+        }
+    }
+
     pub fn read(git: &Git, op: &Operation) -> Result<Self> {
         let (git_dir, common) = git.git_dirs()?;
         let mut h = Sha256::new();
@@ -109,12 +173,40 @@ impl Snapshot {
             branch: None,
             upstream: None,
             staged: Vec::new(),
+            staged_proof: None,
             dirty: Vec::new(),
             untracked: Vec::new(),
             unmerged: false,
             evidence: None,
             digest: [0; 32],
         };
+        // A plain fetch never checks out files or integrates a commit. Keep
+        // binding HEAD, refs, settings and index, but don't run content filters
+        // or walk the untracked/ignored worktree on large repositories.
+        if matches!(op, Operation::Fetch(_) | Operation::FetchAll) {
+            let [refs, config, index, head] = git.read_batch([
+                &[
+                    "for-each-ref",
+                    "--format=%(HEAD)%(refname)%00%(objectname)%00",
+                ],
+                &["config", "--null", "--list"],
+                &["ls-files", "--stage", "-v", "-z"],
+                &["rev-parse", "--revs-only", "HEAD"],
+            ])?;
+            hash_file(&mut h, &s.git_dir.join("HEAD"))?;
+            for bytes in [&refs, &config, &index, &head] {
+                feed(&mut h, bytes);
+            }
+            s.unmerged = index
+                .split(|&b| b == 0)
+                .filter(|r| !r.is_empty())
+                .any(|row| {
+                    let mode = row.split(|&c| c == b'\t').next().unwrap_or_default();
+                    !mode.ends_with(b" 0")
+                });
+            s.digest = h.finalize().into();
+            return Ok(s);
+        }
         let [raw, refs, config, index] = git.read_batch([
             &[
                 "status",
@@ -135,6 +227,7 @@ impl Snapshot {
             &["ls-files", "--stage", "-v", "-z"],
         ])?;
         feed(&mut h, &raw);
+        s.staged_proof = crate::read::staged_proof(&raw);
         for record in raw.split(|&c| c == 0).filter(|r| !r.is_empty()) {
             if let Some(name) = record.strip_prefix(b"# branch.head ") {
                 if name != b"(detached)" {
@@ -204,6 +297,8 @@ impl Snapshot {
                 | Operation::ApplyStash { .. }
                 | Operation::Reset { .. }
                 | Operation::Switch(_)
+                | Operation::Checkout { .. }
+                | Operation::Integrate { .. }
                 | Operation::Merge(_)
                 | Operation::Pull(_)
                 | Operation::PullRebase(_)
@@ -303,28 +398,57 @@ pub(super) fn validate_path(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn list_paths(raw: &[u8]) -> Result<Vec<PathBuf>> {
+pub(super) fn list_paths(raw: &[u8]) -> Result<Vec<PathBuf>> {
     raw.split(|&b| b == 0)
         .filter(|s| !s.is_empty())
         .map(native_path)
         .collect()
 }
 
-fn name_key(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase().nfd().collect()
+fn name_key(path: &Path) -> Cow<'_, str> {
+    let name = path.to_string_lossy();
+    if name.is_ascii() {
+        if name.bytes().any(|c| c.is_ascii_uppercase()) {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            name
+        }
+    } else {
+        Cow::Owned(name.to_lowercase().nfd().collect())
+    }
 }
 
 fn groups(root: &Path, paths: &[PathBuf]) -> Result<Vec<Vec<PathBuf>>> {
     // Each component is checked against actual directory entries. Equal inodes alone
     // would also match two explicitly present hard links.
-    let mut names = HashMap::<String, HashSet<&Path>>::new();
+    // Most keys have exactly one spelling. Allocate a set only after a
+    // second spelling occurs. An identical prefix means we also visited
+    // every ancestor already (important for large, deeply nested indexes).
+    use std::collections::hash_map::Entry;
+    let mut names = HashMap::<Cow<'_, str>, &Path>::with_capacity(paths.len());
+    let mut candidates = HashMap::<Cow<'_, str>, HashSet<&Path>>::new();
     for path in paths {
         for prefix in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
-            names.entry(name_key(prefix)).or_default().insert(prefix);
+            match names.entry(name_key(prefix)) {
+                Entry::Vacant(v) => {
+                    v.insert(prefix);
+                }
+                Entry::Occupied(v) => {
+                    if prefix.as_os_str() == v.get().as_os_str() {
+                        break;
+                    }
+                    let group = candidates.entry(v.key().clone()).or_default();
+                    group.insert(*v.get());
+                    if !group.insert(prefix) {
+                        break;
+                    }
+                }
+            }
         }
     }
+    drop(names);
     let mut result = Vec::new();
-    for group in names.into_values().filter(|s| s.len() > 1) {
+    for group in candidates.into_values() {
         let mut distinct = true;
         let mut parents = BTreeMap::new();
         for prefix in &group {
@@ -365,9 +489,34 @@ fn groups(root: &Path, paths: &[PathBuf]) -> Result<Vec<Vec<PathBuf>>> {
     result.sort();
     Ok(result)
 }
+// Git emits index paths with slash separators on every platform. Only
+// inspect the exact conflicting paths and their descendants. Rehashing
+// all ancestors a second time was costly on large, deep trees.
+fn affected<'a>(indexed: &'a [PathBuf], prefix: &Path) -> impl Iterator<Item = &'a Path> {
+    let key = prefix.as_os_str().as_encoded_bytes();
+    let at = indexed.partition_point(|p| p.as_os_str().as_encoded_bytes() < key);
+    let exact = indexed
+        .get(at)
+        .filter(|p| p.as_os_str().as_encoded_bytes() == key);
+    let mut nested = key.to_vec();
+    nested.push(b'/');
+    // Entries such as a.txt sort between a and a/file.
+    let first = indexed.partition_point(|p| p.as_os_str().as_encoded_bytes() < nested.as_slice());
+    exact
+        .into_iter()
+        .chain(
+            indexed[first..]
+                .iter()
+                .take_while(move |p| p.as_os_str().as_encoded_bytes().starts_with(&nested)),
+        )
+        .map(PathBuf::as_path)
+}
+
+/// Distinct index names which alias on this volume. Directory-only members
+/// end in '/' and have no index blob of their own.
 pub fn path_collisions(root: &Path) -> Result<Vec<Vec<String>>> {
     let git = Git::new(root)?;
-    let indexed = list_paths(&git.read(&["ls-files", "-z"])?)?;
+    let mut indexed = list_paths(&git.read(&["ls-files", "-z"])?)?;
     let conflicts = groups(&git.root, &indexed)?;
     if conflicts.is_empty() {
         return Ok(Vec::new());
@@ -375,10 +524,14 @@ pub fn path_collisions(root: &Path) -> Result<Vec<Vec<String>>> {
     // A directory alias can make both paths resolve to the same entry even
     // when its last component has exactly the same spelling. Show actual
     // index paths where possible, without counting the parent a second time.
-    let prefixes: HashSet<&Path> = conflicts.iter().flatten().map(PathBuf::as_path).collect();
-    let mut leaves: BTreeMap<String, BTreeSet<&Path>> = BTreeMap::new();
-    for path in &indexed {
-        if path.ancestors().any(|part| prefixes.contains(part)) {
+    indexed.sort_unstable_by(|a, b| {
+        a.as_os_str()
+            .as_encoded_bytes()
+            .cmp(b.as_os_str().as_encoded_bytes())
+    });
+    let mut leaves: BTreeMap<Cow<'_, str>, BTreeSet<&Path>> = BTreeMap::new();
+    for prefix in conflicts.iter().flatten() {
+        for path in affected(&indexed, prefix) {
             leaves.entry(name_key(path)).or_default().insert(path);
         }
     }
@@ -393,19 +546,42 @@ pub fn path_collisions(root: &Path) -> Result<Vec<Vec<String>>> {
     }
     for group in &conflicts {
         if group.iter().any(|path| !covered.contains(path.as_path())) {
-            result.push(group.iter().map(|path| label(path)).collect());
+            result.push(
+                group
+                    .iter()
+                    .map(|path| {
+                        let mut value = label(path);
+                        if indexed
+                            .binary_search_by(|item| {
+                                item.as_os_str()
+                                    .as_encoded_bytes()
+                                    .cmp(path.as_os_str().as_encoded_bytes())
+                            })
+                            .is_err()
+                        {
+                            value.push('/');
+                        }
+                        value
+                    })
+                    .collect(),
+            );
         }
     }
     result.sort();
     Ok(result)
 }
+
 fn check_names(root: &Path, paths: &[PathBuf], selected: &[&Path]) -> Result<()> {
     for group in groups(root, paths)? {
+        // A third spelling supplied by a file picker or the OS can alias
+        // both index entries. Compare the shared prefix by component so
+        // a neighbouring directory such as "configs" stays usable.
         if selected.is_empty()
             || selected.iter().any(|item| {
-                group
-                    .iter()
-                    .any(|prefix| item.starts_with(prefix) || prefix.starts_with(item))
+                item.components().zip(group[0].components()).all(|(a, b)| {
+                    a == b
+                        || name_key(Path::new(a.as_os_str())) == name_key(Path::new(b.as_os_str()))
+                })
             })
         {
             bail!(
@@ -453,9 +629,77 @@ pub(super) fn incoming(git: &Git, target: &str) -> Result<()> {
     for path in &files {
         ensure!(
             !parents.contains(path.as_path()) && !path.ancestors().any(|p| names.contains(p)),
-            "A local untracked or ignored file conflicts with {}.",
+            "A local untracked or ignored file conflicts with {}. Move it aside or stash it first.",
             path.display()
         );
     }
     Ok(())
+}
+
+pub(super) fn switching(git: &Git, s: &Snapshot, target: &str) -> Result<()> {
+    incoming(git, target)?;
+    if s.dirty.is_empty() && s.staged.is_empty() {
+        return Ok(());
+    }
+    let diff = git.read(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        s.oid()?,
+        target,
+        "--",
+    ])?;
+    let local: HashSet<_> = s
+        .dirty
+        .iter()
+        .chain(&s.staged)
+        .map(PathBuf::as_path)
+        .collect();
+    let changed = list_paths(&diff)?
+        .into_iter()
+        .filter(|p| local.contains(p.as_path()))
+        .map(|p| p.display().to_string())
+        .take(12)
+        .collect::<Vec<_>>();
+    ensure!(
+        changed.is_empty(),
+        "Switch would overlap local changes to {}. Commit, stash or open a separate worktree first.",
+        changed.join(", ")
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflicting_prefix_does_not_pick_neighboring_names() {
+        let paths = [
+            "a",
+            "a",
+            "a!",
+            "a.ext",
+            "a/file",
+            "a/sub/file",
+            "a2",
+            "b/file",
+            "ba",
+        ];
+        let index = paths.map(PathBuf::from);
+        for (dir, expected) in [
+            ("a", vec!["a", "a/file", "a/sub/file"]),
+            ("a/file", vec!["a/file"]),
+            ("b", vec!["b/file"]),
+            ("c", vec![]),
+        ] {
+            assert_eq!(
+                affected(&index, Path::new(dir)).collect::<Vec<_>>(),
+                expected.into_iter().map(Path::new).collect::<Vec<_>>()
+            );
+        }
+    }
 }

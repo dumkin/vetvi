@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       stress:
-        description: "Also generate and verify the 100k and 1M histories"
+        description: "Also verify large histories and the Linux keyboard workflow"
         required: false
         type: boolean
         default: false
@@ -134,6 +134,13 @@ jobs:
           "$GITIK_BIN" --version
           xvfb-run -a python scripts/launch_linux.py x11
           xvfb-run -a python scripts/launch_linux.py wayland
+      - name: Exercise keyboard workflows in the Linux package
+        if: runner.os == 'Linux' && (github.event_name == 'schedule' || inputs.stress)
+        timeout-minutes: 6
+        run: |
+          sudo apt-get install --no-install-recommends -y xdotool xclip x11-utils imagemagick
+          python scripts/keyboard_linux.py --binary "$RUNNER_TEMP/gitik/usr/bin/gitik" \
+            --output target/qa/keyboard --delay .7
       - name: Install, reinstall and remove the candidate in an isolated folder
         if: runner.os == 'Windows'
         run: python scripts/install_windows.py dist/candidate
@@ -151,5 +158,6 @@ jobs:
             target/fixtures/*.json
             target/acceptance/
             target/qa/installer-*/result.json
+            target/qa/keyboard/
           retention-days: 7
           if-no-files-found: warn

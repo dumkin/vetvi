@@ -57,6 +57,20 @@ pub struct Change {
     pub new_mode: String,
 }
 impl Change {
+    fn untracked(file: super::StatusFile) -> Self {
+        Self {
+            path: file.path,
+            raw_path: file.raw_path,
+            original_path: None,
+            raw_original_path: None,
+            status: '?',
+            old_oid: String::new(),
+            new_oid: String::new(),
+            old_mode: "000000".into(),
+            new_mode: String::new(),
+        }
+    }
+
     pub fn path_buf(&self) -> Result<std::path::PathBuf> {
         clean_path(&self.raw_path)
     }
@@ -114,7 +128,53 @@ pub struct Patch {
 const MAX_COMMITS: usize = 2048;
 pub(super) const PATCH_LIMIT: usize = 2 * 1024 * 1024;
 
+/// A resolved comparison is immutable. Detect a moved or deleted input
+/// without changing its endpoints or re-reading the entire diff.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RevisionChange {
+    pub side: &'static str,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
 impl Comparison {
+    pub fn revision_changes(&self, root: &Path) -> Result<Vec<RevisionChange>> {
+        let mut changes = Vec::new();
+        let mut check = |side, name: &str, before: &Option<String>| -> Result<()> {
+            if name.is_empty() || oid(name) && before.as_deref() == Some(name) {
+                return Ok(());
+            }
+            let after = resolve_optional(root, name)?;
+            if *before != after {
+                changes.push(RevisionChange {
+                    side,
+                    before: before.clone(),
+                    after,
+                });
+            }
+            Ok(())
+        };
+        match &self.request {
+            Review::Branch { base, tip, .. } => {
+                check("Base", base, &self.base_tip)?;
+                check("Tip", tip, &self.to)?;
+            }
+            Review::Trees { from, to } => {
+                check("A", from, &self.from)?;
+                check("B", to, &self.to)?;
+            }
+            Review::Push {
+                source,
+                destination,
+            } => {
+                check("Source", source, &self.to)?;
+                check("Destination", destination, &self.from)?;
+            }
+            _ => {}
+        }
+        Ok(changes)
+    }
+
     fn new(request: Review) -> Self {
         Self {
             request,
@@ -162,6 +222,46 @@ impl Comparison {
 fn shallow(root: &Path) -> Result<bool> {
     Ok(single_line(&git(root, ["rev-parse", "--is-shallow-repository"])?)? == b"true")
 }
+/// Resolve the two endpoints and the shallow flag in the same process. The
+/// UI usually supplies full IDs. Keep --verify for unusual user expressions
+/// (ranges and exclusions can expand to several IDs in plain rev-parse).
+fn endpoints(root: &Path, left: &str, right: &str) -> Result<(String, String, bool)> {
+    fn simple(name: &str) -> bool {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && !name.contains("..")
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_/.".contains(&c))
+    }
+    if !simple(left) || !simple(right) {
+        return Ok((resolve(root, left)?, resolve(root, right)?, shallow(root)?));
+    }
+    let bytes = git(
+        root,
+        [
+            "rev-parse",
+            "--is-shallow-repository",
+            &format!("{left}^{{commit}}"),
+            &format!("{right}^{{commit}}"),
+            "--",
+        ],
+    )?;
+    let mut lines = std::str::from_utf8(&bytes)?.lines();
+    let shallow = match lines.next() {
+        Some("true") => true,
+        Some("false") => false,
+        _ => bail!("Invalid shallow repository information"),
+    };
+    let a = lines.next().context("Missing left comparison endpoint")?;
+    let b = lines.next().context("Missing right comparison endpoint")?;
+    ensure!(
+        oid(a) && oid(b) && lines.next() == Some("--") && lines.next().is_none(),
+        "Invalid comparison endpoints"
+    );
+    Ok((a.into(), b.into(), shallow))
+}
+
 fn empty_tree(root: &Path) -> Result<String> {
     let bytes = git(root, ["hash-object", "-t", "tree", "--stdin"])?;
     let id = display(single_line(&bytes)?);
@@ -224,8 +324,7 @@ fn compare(
             (Some(from), Some(to))
         }
         Review::Selection { oldest, newest } => {
-            let oldest = resolve(root, oldest)?;
-            let newest = resolve(root, newest)?;
+            let (oldest, newest, _) = endpoints(root, oldest, newest)?;
             let raw = git(root, ["cat-file", "commit", &oldest])?;
             let parent = raw
                 .split(|&b| b == b'\n')
@@ -241,10 +340,9 @@ fn compare(
             (Some(from), Some(newest))
         }
         Review::Trees { from, to } => {
-            let a = resolve(root, from)?;
-            let b = resolve(root, to)?;
+            let (a, b, shallow) = endpoints(root, from, to)?;
             result.range(root, &a, &b, true)?;
-            if shallow(root)? {
+            if shallow {
                 result.notice("Commit lists are limited to local shallow history.")
             }
             (Some(a), Some(b))
@@ -254,12 +352,10 @@ fn compare(
             tip,
             merge_base,
         } => {
-            let a = resolve(root, base)?;
-            let b = resolve(root, tip)?;
+            let (a, b, shallow) = endpoints(root, base, tip)?;
             result.base_tip = Some(a.clone());
             result.to = Some(b.clone());
             result.bases = bases_for_ids(root, &a, &b)?;
-            let shallow = shallow(root)?;
             if shallow {
                 result.notice(
                     "History is shallow. Only locally known ancestors and commits are available.",
@@ -348,17 +444,7 @@ fn compare(
                     .files
                     .into_iter()
                     .filter(|f| f.untracked())
-                    .map(|f| Change {
-                        path: f.path,
-                        raw_path: f.raw_path,
-                        original_path: None,
-                        raw_original_path: None,
-                        status: '?',
-                        old_oid: String::new(),
-                        new_oid: String::new(),
-                        old_mode: "000000".into(),
-                        new_mode: String::new(),
-                    })
+                    .map(Change::untracked)
                     .collect();
                 return Ok(result);
             }
@@ -379,18 +465,37 @@ fn compare(
         result.files = files;
         return Ok(result);
     }
-    let (mut cmd, filters) = diff_command(root, &result, None, false)?;
+    let (mut cmd, filters) = diff_command(root, &result, None, false, 3)?;
     result.filters_disabled = filters;
+    let combined = matches!(request, Review::Worktree(WorktreeMode::Combined));
+    if combined {
+        // Raw output can report the index stat mismatch even if the edits
+        // cancel. Git's autoRefreshIndex would suppress it but can also
+        // rewrite the user's index, even under --no-optional-locks.
+        cmd.arg("--numstat");
+    }
     let bytes = checked(cmd.arg("--"))?;
-    result.files = parse_changes(&bytes)?;
+    result.files = if combined {
+        combined_changes(root, &result, &bytes)?
+    } else {
+        parse_changes(&bytes)?
+    };
     Ok(result)
 }
 
 pub(super) fn parse_changes(bytes: &[u8]) -> Result<Vec<Change>> {
-    let mut fields = bytes.split(|&b| b == 0);
+    let mut fields = bytes.split(|&b| b == 0).peekable();
+    let changes = raw_changes(&mut fields)?;
+    ensure!(fields.all(|f| f.is_empty()), "Invalid diff header");
+    Ok(changes)
+}
+
+fn raw_changes<'a>(
+    fields: &mut std::iter::Peekable<impl Iterator<Item = &'a [u8]>>,
+) -> Result<Vec<Change>> {
     let mut output = vec![];
     let mut conflicts = HashSet::new();
-    while let Some(raw) = fields.next().filter(|f| !f.is_empty()) {
+    while let Some(raw) = fields.next_if(|f| f.starts_with(b":")) {
         let header = std::str::from_utf8(raw)?
             .strip_prefix(':')
             .context("Invalid diff header")?;
@@ -437,11 +542,57 @@ pub(super) fn parse_changes(bytes: &[u8]) -> Result<Vec<Change>> {
     Ok(output)
 }
 
+/// Git writes --raw -z records first, then --numstat -z records without
+/// a separator. Never split a path on whitespace or convert it to UTF-8.
+fn combined_changes(root: &Path, comparison: &Comparison, bytes: &[u8]) -> Result<Vec<Change>> {
+    let mut fields = bytes.split(|&b| b == 0).peekable();
+    let files = raw_changes(&mut fields)?;
+    let mut text = HashSet::new();
+    let mut binary = HashSet::new();
+    while let Some(record) = fields.next().filter(|f| !f.is_empty()) {
+        let mut columns = record.splitn(3, |&b| b == b'\t');
+        let added = columns.next();
+        columns.next().context("Missing deletion count")?;
+        let mut path = columns.next().context("Missing diff stat path")?;
+        if path.is_empty() {
+            fields.next().context("Missing old diff stat path")?;
+            path = fields.next().context("Missing new diff stat path")?;
+        }
+        if added == Some(b"-") {
+            binary.insert(path);
+        } else {
+            text.insert(path);
+        }
+    }
+    let mut changes = Vec::with_capacity(files.len());
+    for file in files {
+        if file.status == 'M'
+            && file.old_mode == file.new_mode
+            && file.new_oid.bytes().all(|b| b == b'0')
+        {
+            if binary.contains(file.raw_path.as_slice()) {
+                // A binary -/- stat does not prove the bytes differ. Only
+                // ask Git for the first byte of the corresponding patch.
+                let (mut cmd, _) = diff_command(root, comparison, Some('M'), false, 0)?;
+                cmd.arg("--").arg(file.path_buf()?);
+                if !super::process::capture(&mut cmd, None, 0, &[0])?.truncated {
+                    continue;
+                }
+            } else if !text.contains(file.raw_path.as_slice()) {
+                continue;
+            }
+        }
+        changes.push(file);
+    }
+    Ok(changes)
+}
+
 fn diff_command(
     root: &Path,
     comparison: &Comparison,
-    change: Option<&Change>,
+    status: Option<char>,
     ignore_ws: bool,
+    context: usize,
 ) -> Result<(Command, bool)> {
     let work = matches!(
         comparison.request,
@@ -463,22 +614,22 @@ fn diff_command(
         "--no-color",
         "--ignore-submodules=dirty",
     ]);
-    if let Some(change) = change {
+    if let Some(status) = status {
         cmd.args([
             "--patch",
             "--full-index",
-            "--unified=3",
+            &format!("--unified={context}"),
             "--src-prefix=a/",
             "--dst-prefix=b/",
         ]);
         if ignore_ws {
             cmd.arg("--ignore-all-space");
         }
-        if change.status == '?' {
+        if status == '?' {
             cmd.arg("--no-index");
             return Ok((cmd, filters));
         }
-        match change.status {
+        match status {
             'R' => cmd.arg("--find-renames"),
             'C' => cmd.arg("--find-copies"),
             _ => cmd.arg("--no-renames"),
@@ -502,6 +653,123 @@ fn diff_command(
     Ok((cmd, filters))
 }
 
+/// Read a single working file without scanning the entire worktree again.
+/// Raw metadata and patch come from the same Git process for ordinary edits.
+/// Rename detection still uses the full comparison because it needs both paths.
+pub fn working_patch(
+    root: &Path,
+    mode: WorktreeMode,
+    file: &super::StatusFile,
+    ignore_whitespace: bool,
+    context: usize,
+) -> Result<(Patch, Change)> {
+    ensure!(context <= 2000, "Too many lines of context");
+    ensure!(!file.conflict, "Open the conflict editor for this file.");
+    let path = file.path_buf()?;
+    let request = Review::Worktree(mode);
+    let expected = match mode {
+        WorktreeMode::Staged => file.index,
+        WorktreeMode::Unstaged => file.worktree,
+        _ => ' ',
+    };
+    const STALE: &str = "Working file has changed. Refresh the working tree.";
+    if mode == WorktreeMode::Untracked {
+        // The status row may be stale. Never show a file which has since
+        // been ignored or staged as a fresh addition. A directory replacing
+        // it must not cause a recursive listing of unrelated work.
+        ensure!(file.untracked(), STALE);
+        let mut query = command(root)?;
+        query
+            .args([
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+                "--",
+            ])
+            .arg(&path);
+        let listing = super::process::capture(&mut query, None, file.raw_path.len() + 1, &[0])?;
+        ensure!(
+            !listing.truncated && listing.bytes.strip_suffix(&[0]) == Some(&file.raw_path[..]),
+            STALE
+        );
+        let mut comparison = Comparison::new(request);
+        comparison.files.push(Change::untracked(file.clone()));
+        let patch = patch_context(
+            root,
+            &comparison,
+            &comparison.files[0],
+            ignore_whitespace,
+            context,
+        )?;
+        return Ok((patch, comparison.files.remove(0)));
+    }
+    if matches!(expected, 'M' | 'A' | 'D' | 'T') {
+        let comparison = Comparison::new(request);
+        let (mut cmd, filters) = diff_command(
+            root,
+            &comparison,
+            Some(expected),
+            ignore_whitespace,
+            context,
+        )?;
+        cmd.args(["--raw", "--no-abbrev", "-z", "--"]).arg(path);
+        // With --no-renames there is precisely one NUL-terminated header
+        // and one path, then an empty field and the patch. Leave room for
+        // two SHA-256 IDs. Never split a user-controlled filename on LF.
+        let cap = PATCH_LIMIT + file.raw_path.len() + 256;
+        let out = super::process::capture(&mut cmd, None, cap, &[0])?;
+        // A whitespace-only change may leave just the NUL between the
+        // raw and patch sections (Git 2.56). Recheck the actual diff
+        // against the unfiltered listing. The file might have changed.
+        if ignore_whitespace && matches!(out.bytes.as_slice(), [] | [0]) {
+            return patch_from_listing(root, &comparison.request, file, true, context);
+        }
+        let boundary = out
+            .bytes
+            .windows(2)
+            .position(|w| w == [0, 0])
+            .context(STALE)?;
+        let mut files = parse_changes(&out.bytes[..=boundary])?;
+        ensure!(files.len() == 1, STALE);
+        let mut change = files.remove(0);
+        ensure!(
+            change.raw_path == file.raw_path && change.status == expected,
+            STALE
+        );
+        // With -w newer Git versions compute a worktree hash while producing
+        // the patch. It is not an object stored in the repository. Keep the
+        // same null ID as the normal unstaged listing (including SHA-256).
+        // A submodule's checked-out commit, in contrast, is a real ID.
+        if ignore_whitespace && mode == WorktreeMode::Unstaged && !change.gitlink() {
+            change.new_oid = "0".repeat(change.new_oid.len());
+        }
+        let body = &out.bytes[boundary + 2..];
+        let truncated = body.len() > PATCH_LIMIT || out.truncated;
+        let bytes = body[..body.len().min(PATCH_LIMIT)].to_vec();
+        return Ok((parse_patch(bytes, false, truncated, filters), change));
+    }
+    patch_from_listing(root, &request, file, ignore_whitespace, context)
+}
+
+fn patch_from_listing(
+    root: &Path,
+    request: &Review,
+    file: &super::StatusFile,
+    ignore_whitespace: bool,
+    context: usize,
+) -> Result<(Patch, Change)> {
+    let comparison = review(root, request)?;
+    let change = comparison
+        .files
+        .iter()
+        .find(|f| f.raw_path == file.raw_path)
+        .context("Working file has changed. Refresh the working tree.")?;
+    let patch = patch_context(root, &comparison, change, ignore_whitespace, context)?;
+    Ok((patch, change.clone()))
+}
+
 pub fn patch(
     root: &Path,
     comparison: &Comparison,
@@ -521,6 +789,45 @@ pub fn patch_window(
     offset: usize,
     length: usize,
 ) -> Result<Patch> {
+    patch_slice(
+        root,
+        comparison,
+        change,
+        ignore_whitespace,
+        offset,
+        length,
+        3,
+    )
+}
+
+pub fn patch_context(
+    root: &Path,
+    comparison: &Comparison,
+    change: &Change,
+    ignore_whitespace: bool,
+    context: usize,
+) -> Result<Patch> {
+    ensure!(context <= 2000, "Too many lines of context");
+    patch_slice(
+        root,
+        comparison,
+        change,
+        ignore_whitespace,
+        0,
+        PATCH_LIMIT,
+        context,
+    )
+}
+
+fn patch_slice(
+    root: &Path,
+    comparison: &Comparison,
+    change: &Change,
+    ignore_whitespace: bool,
+    offset: usize,
+    length: usize,
+    context: usize,
+) -> Result<Patch> {
     ensure!(
         comparison.files.contains(change),
         "The file does not belong to this comparison"
@@ -529,8 +836,13 @@ pub fn patch_window(
         length > 0 && length <= PATCH_LIMIT,
         "Invalid patch window length"
     );
-    let (mut cmd, filters_disabled) =
-        diff_command(root, comparison, Some(change), ignore_whitespace)?;
+    let (mut cmd, filters_disabled) = diff_command(
+        root,
+        comparison,
+        Some(change.status),
+        ignore_whitespace,
+        context,
+    )?;
     cmd.arg("--");
     let untracked = change.status == '?';
     if untracked {
@@ -588,10 +900,18 @@ pub(super) fn read_patch(
     } else {
         pipe.finish(if untracked { &[0, 1] } else { &[0] })?;
     }
+    Ok(parse_patch(bytes, offset != 0, truncated, filters_disabled))
+}
+
+fn parse_patch(
+    bytes: Vec<u8>,
+    mut in_hunk: bool,
+    truncated: bool,
+    filters_disabled: bool,
+) -> Patch {
     let mut binary = false;
     let mut additions = 0;
     let mut deletions = 0;
-    let mut in_hunk = offset != 0;
     for line in bytes.split(|&b| b == b'\n') {
         if line.starts_with(b"Binary files ") || line.starts_with(b"GIT binary patch") {
             binary = true
@@ -612,7 +932,7 @@ pub(super) fn read_patch(
     }
     let text = String::from_utf8_lossy(&bytes);
     let invalid_utf8 = matches!(text, std::borrow::Cow::Owned(_));
-    Ok(Patch {
+    Patch {
         text: text.into_owned(),
         bytes,
         binary,
@@ -621,5 +941,5 @@ pub(super) fn read_patch(
         additions,
         deletions,
         filters_disabled,
-    })
+    }
 }

@@ -1,15 +1,19 @@
 //! Read-only access to a *trusted* repository. Only [locate] runs before trust.
 //! Paths displayed in the UI have a separate byte representation for Git.
+mod files;
 mod graph;
 mod indexed;
 mod process;
 mod reviews;
+mod search;
 mod state;
 
+pub use files::*;
 pub use graph::*;
 pub use indexed::compare_indexed;
 pub use process::command;
 pub use reviews::*;
+pub use search::*;
 pub use state::*;
 
 use anyhow::{Result, bail, ensure};

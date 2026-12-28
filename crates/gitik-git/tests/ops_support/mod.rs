@@ -3,12 +3,20 @@ use std::process::Command;
 
 /// Re-exec this test in its own clean environment without mutating the test runner.
 pub fn isolated(test: Option<&str>) -> bool {
+    isolated_with_protocol(test, "file")
+}
+
+pub fn isolated_with_protocol(test: Option<&str>, protocols: &str) -> bool {
+    isolated_with_config(test, protocols, "")
+}
+
+pub fn isolated_with_config(test: Option<&str>, protocols: &str, extra_config: &str) -> bool {
     if std::env::var_os("GITIK_OPS_TEST_CHILD").is_some() {
         return true;
     }
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("gitconfig");
-    std::fs::write(&config,"[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[core]\n\tautocrlf = false\n[init]\n\tdefaultBranch = main\n").unwrap();
+    std::fs::write(&config,format!("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[core]\n\tautocrlf = false\n[init]\n\tdefaultBranch = main\n{extra_config}")).unwrap();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     if let Some(test) = test {
         // Re-run the specifically requested case, including an opt-in benchmark.
@@ -24,6 +32,8 @@ pub fn isolated(test: Option<&str>) -> bool {
         .env("USERPROFILE", home.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", config)
+        .env("GIT_ALLOW_PROTOCOL", protocols)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GITIK_OPS_TEST_CHILD", "1")
         .env("XDG_CONFIG_HOME", home.path())
         .env_remove("SSH_AUTH_SOCK")

@@ -3,6 +3,29 @@ use crate::navigation::Command;
 
 type Tile = (&'static str, &'static str);
 
+/// Measure just the focused row, including its scroll offset. Used for
+/// keyboard menus only. Mouse actions stay at the pointer, including drops.
+pub(super) fn anchor(cx: &Context<Gitik>) -> impl IntoElement {
+    let owner = cx.weak_entity();
+    canvas(
+        move |bounds, w, cx| {
+            if let Some(owner) = owner.upgrade() {
+                let visible = bounds.intersect(&w.content_mask().bounds);
+                if visible.size.width > px(0.) && visible.size.height > px(0.) {
+                    let x = visible.left() + (visible.size.width * 0.4).min(px(178.));
+                    owner
+                        .read(cx)
+                        .keyboard_anchor
+                        .set(Some(point(x, visible.bottom())));
+                }
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 // The same ordered options drive click, Enter, filtering and keyboard navigation.
 fn quick(a: &Action) -> Option<Tile> {
     Some(match a {
@@ -13,6 +36,7 @@ fn quick(a: &Action) -> Option<Tile> {
         Action::Run("Copy selected text") => ("copy", "Copy"),
         Action::Run("Select all code") => ("square-dashed", "Select all"),
         Action::Run("Copy patch lines") => ("file-code", "Copy patch"),
+        Action::File(_) => ("file", "Open diff"),
         Action::Run("Copy path") => ("copy", "Copy path"),
         Action::Run("File history") => ("file-clock", "History"),
         Action::Run("Blame line") => ("git-commit-horizontal", "Blame"),
@@ -21,6 +45,9 @@ fn quick(a: &Action) -> Option<Tile> {
         }
         Action::Run("Copy SHA") => ("copy", "Copy SHA"),
         Action::Run("Create branch") => ("git-branch-plus", "Branch"),
+        Action::Run("Rebase selection") => ("git-branch", "Rebase"),
+        Action::Run("Squash selection") => ("git-merge", "Squash"),
+        Action::Run("Fixup selection") => ("git-commit-horizontal", "Fixup"),
         Action::Nav(Command::Pin(_)) | Action::Run("Pin base") => ("pin", "Pin base"),
         Action::Worktree(_) => ("folder-open", "Open"),
         Action::Go(_) => ("map-pin", "Locate"),
@@ -60,9 +87,10 @@ fn group(action: &Action) -> usize {
             2
         }
         Action::Plan(Op::RemoveRemote(_) | Op::DeleteRemoteBranch { .. } | Op::DropStash(_))
-        | Action::Run("Delete branch" | "Delete tag" | "Discard hunk" | "Discard" | "Reset hard") => {
-            3
-        }
+        | Action::Run(
+            "Delete branch" | "Delete tag" | "Discard hunk" | "Discard lines" | "Discard"
+            | "Reset hard",
+        ) => 3,
         _ => 1,
     }
 }
@@ -102,6 +130,7 @@ fn row_style(label: &str, c: Paint) -> (&'static str, u32) {
         "Pin" => "pin",
         "Add" => "plus",
         "Stage" => "check",
+        "Unstage" => "minus",
         "Open" => "folder-open",
         "File" => "file-clock",
         "Blame" => "git-commit-horizontal",
@@ -169,7 +198,7 @@ impl Gitik {
         let height = row * count.clamp(1, max_rows) as f32;
         let x = origin(anchor.x.into(), width, viewport.width.into());
         let y = origin(anchor.y.into(), height + edges, viewport.height.into());
-        let mut card = col()
+        let mut card = surface(c)
             .id("context-menu")
             .role(Role::Menu)
             .aria_label(title)
@@ -177,12 +206,7 @@ impl Gitik {
             .left(px(x))
             .top(px(y))
             .w(px(width))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(rgb(c.edge))
-            .shadow_lg()
             .p(px(5.))
-            .bg(rgb(c.panel))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
@@ -198,6 +222,7 @@ impl Gitik {
                     button(("quick", i), Action::Choose(i), c, cx)
                         .role(Role::MenuItem)
                         .aria_label(label.clone())
+                        .when(self.pick == i, |v| v.aria_active_descendant())
                         .flex_1()
                         .flex_shrink(1.)
                         .flex_col()
@@ -265,6 +290,7 @@ impl Gitik {
                                         button(("context-row", i), Action::Choose(i), c, cx)
                                             .role(Role::MenuItem)
                                             .aria_label(full.clone())
+                                            .when(s.pick == pos, |v| v.aria_active_descendant())
                                             .h(px(row))
                                             .when(separator, |v| {
                                                 v.border_t_1().border_color(rgb(c.edge))

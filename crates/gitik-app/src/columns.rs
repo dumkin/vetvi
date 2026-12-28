@@ -145,7 +145,20 @@ impl Columns {
         self.mask & col.bit() != 0
     }
 
-    pub fn toggle(&mut self, col: Column) {
+    pub fn toggle(&mut self, col: Column, layout: Layout) {
+        // Revealing a folded column or turning a field on explicitly must
+        // have a visible effect, even before the user widens the window.
+        if layout.width(col) == 0. && matches!(col, Author | Date | Sha) {
+            self.mask |= col.bit();
+            if self.requested[col as usize] == 0. {
+                self.requested[col as usize] = match col {
+                    Date => 122.,
+                    Author => 120.,
+                    _ => 83.,
+                };
+            }
+            return;
+        }
         if self.mask != col.bit() {
             self.mask ^= col.bit();
         }
@@ -226,12 +239,26 @@ impl Columns {
                 requested.max(minimum[i])
             };
         }
-        // Preserve the graph and subject on small windows. An explicitly
-        // resized field takes precedence over automatic date/author sizing.
+        // Fitting every field into its minimum leaves only four or five
+        // letters of the subject at the minimum window size. Give the
+        // subject some breathing room before fitting secondary details.
+        // Folding is temporary and never alters the stored mask or widths.
+        if fill == Subject {
+            let reserve = (width * 0.42).clamp(155., 324.);
+            for col in [Sha, Author, Date] {
+                if widths.iter().sum::<f32>() - widths[Subject as usize] + reserve <= width {
+                    break;
+                }
+                if self.requested[col as usize] == 0. {
+                    widths[col as usize] = 0.;
+                }
+            }
+        }
+        // An explicitly resized field takes precedence over automatic widths.
         for explicit in [false, true] {
             for col in [Author, Date, Sha, Refs, Graph, Subject] {
                 let i = col as usize;
-                if (self.requested[i] > 0.) != explicit {
+                if widths[i] == 0. || (self.requested[i] > 0.) != explicit {
                     continue;
                 }
                 let excess = widths.iter().sum::<f32>() - width;
@@ -300,13 +327,32 @@ mod tests {
     #[test]
     fn bad_profile_values_and_last_visible_toggle_are_safe() {
         let mut prefs = Columns::load("1,0,NaN,inf,-1,2");
-        prefs.toggle(Refs);
+        prefs.toggle(Refs, prefs.layout(430., false, 0));
         assert!(prefs.enabled(Refs));
         assert_eq!(prefs.layout(430., false, 0).width(Refs), 430.);
         assert_eq!(Columns::load("0,0").mask, DEFAULT);
         prefs.reset(true);
         assert_eq!(Columns::load(&prefs.encode()).mask, DEFAULT);
         assert!(prefs.compact());
+    }
+
+    #[test]
+    fn narrow_center_folds_automatic_fields_but_keeps_explicit_choices() {
+        let mut prefs = Columns::default();
+        let original = prefs.encode();
+        let small = prefs.layout(511., false, 0);
+        assert!(small.width(Subject) >= 270.);
+        assert_eq!((small.width(Date), small.width(Sha)), (0., 0.));
+        let middle = prefs.layout(700., false, 0);
+        assert!(middle.width(Date) > 0.);
+        assert_eq!(middle.width(Sha), 0.);
+        assert!(prefs.layout(1110., false, 0).width(Sha) > 0.);
+        assert_eq!(prefs.encode(), original);
+        prefs.toggle(Sha, small);
+        let shown = Columns::load(&prefs.encode()).layout(511., false, 0);
+        assert_eq!(shown.width(Sha), 83.);
+        prefs.toggle(Sha, shown);
+        assert!(!prefs.enabled(Sha));
     }
 
     #[test]

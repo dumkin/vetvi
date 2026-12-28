@@ -1,28 +1,47 @@
 use super::*;
-use ops::{ChangeKind, RebaseAction as Step, ResetMode as Reset, Resolution as Side};
+use ops::{ChangeKind, ResetMode as Reset, Resolution as Side};
+mod files;
+pub(crate) use files::FileTarget;
 #[derive(Clone)]
 pub enum Action {
+    Resume(String),
     Review(Review),
     Run(&'static str),
     Pin(PathBuf),
+    CloseOthers(PathBuf),
+    EditGroup(PathBuf),
+    ViewGroup(Option<String>),
+    ProjectFetch(PathBuf),
+    ProjectError(PathBuf),
     Forget(PathBuf),
     Open(PathBuf),
     Close(PathBuf),
     Ref(usize),
+    Checkout(usize),
     Go(String),
     File(usize),
+    PickFile(usize, usize),
+    IndexFile(usize),
+    IndexFolder(String),
+    IndexHunk(usize),
     Parent(usize),
     Bind(&'static str),
     Group(String),
     Nav(navigation::Command),
     Folder(String),
     InspectStash(String),
+    InspectTree(PathBuf),
     Stash(usize, bool),
+    StashFiles(usize, String),
     Plan(Op),
     Indexed(String, String),
+    IndexedAgainst(std::sync::Arc<[String]>, usize),
+    AliasedFolders(String),
     Block(Choice),
     MoveBlock(isize),
+    PickSource(usize, usize),
     Copy(String),
+    RevealGap,
     Prompt(&'static str, Vec<(&'static str, String)>),
     Reorder(isize),
     Step(usize),
@@ -32,7 +51,24 @@ pub enum Action {
     Syntax(Option<String>),
     Page,
 }
+impl Action {
+    fn requires_worktree(&self) -> bool {
+        match self {
+            Self::Prompt(title, _) | Self::Run(title) => {
+                bindings::requires_worktree(title) || *title == "Track remote branch"
+            }
+            Self::Plan(op) => !matches!(op, Op::Clone { .. } | Op::Init { .. }),
+            Self::Checkout(_)
+            | Self::Stash(..)
+            | Self::StashFiles(..)
+            | Self::Review(Review::Push { .. } | Review::Worktree(_)) => true,
+            _ => false,
+        }
+    }
+}
 pub enum Menu {
+    Quit(String, Option<Box<Menu>>, Option<FocusHandle>),
+    FetchGroup(Vec<sync::Fetch>),
     Bind(&'static str),
     Cycle,
     Forget(PathBuf),
@@ -41,164 +77,113 @@ pub enum Menu {
     List(&'static str),
     Form(&'static str, Vec<&'static str>),
     Confirm,
-    Mark,
+    Mark(progress::Confirmation),
     Rebase,
+    RebaseMessage(&'static str),
     Conflict,
+    DiscardResolution,
     Notice(String, String),
 }
-pub const COMMANDS: &[&str] = &[
-    "Open repository",
-    "Undo",
-    "Redo",
-    "Activity logs",
-    "Pull mode",
-    "Fetch all",
-    "Repositories",
-    "Pin repository",
-    "Forget repository",
-    "New tab",
-    "Initialize",
-    "Clone",
-    "Refresh",
-    "Find branch",
-    "Find commit",
-    "Find in patch",
-    "Focus next panel",
-    "Focus previous panel",
-    "Working tree",
-    "Commit graph",
-    "Go to HEAD",
-    "Highlight path",
-    "Pin base",
-    "Compare",
-    "Compare trees",
-    "Compare branch",
-    "Swap sides",
-    "Compare with parent",
-    "Go to parent",
-    "Before push",
-    "Push",
-    "Pull",
-    "Create branch",
-    "Create branch at revision",
-    "Switch",
-    "Rename branch",
-    "Delete branch",
-    "Set upstream",
-    "Remove upstream",
-    "Merge",
-    "Rebase",
-    "Interactive rebase",
-    "Cherry-pick",
-    "Add to selection",
-    "Cherry-pick selection",
-    "Clear selection",
-    "Revert",
-    "Reset soft",
-    "Reset mixed",
-    "Reset hard",
-    "Continue",
-    "Skip",
-    "Abort",
-    "Resolve conflict",
-    "Use ours",
-    "Use theirs",
-    "Use working file",
-    "Resolve as deleted",
-    "Stage",
-    "Unstage",
-    "Stage all",
-    "Unstage all",
-    "Discard",
-    "Stage hunk",
-    "Unstage hunk",
-    "Discard hunk",
-    "Commit",
-    "Amend",
-    "Sign commit",
-    "Repository identity",
-    "Stash",
-    "Stashes",
-    "Stash including untracked",
-    "Stash keeping index",
-    "Add worktree",
-    "Worktrees",
-    "Refresh worktrees",
-    "Worktree from existing branch",
-    "Lock worktree",
-    "Unlock worktree",
-    "Stop solo",
-    "Remove worktree",
-    "Create tag",
-    "Annotated tag",
-    "Signed tag",
-    "Delete tag",
-    "Push tag",
-    "Add remote",
-    "Edit remote",
-    "Change remote URL",
-    "Rename remote",
-    "Remove remote",
-    "Prune",
-    "Push with lease",
-    "Delete remote branch",
-    "Deepen",
-    "Unshallow",
-    "Download LFS files",
-    "Update submodule",
-    "Reflog",
-    "File history",
-    "Blame line",
-    "Solo",
-    "Hide branch",
-    "Show all",
-    "Branch labels",
-    "Date order",
-    "Topology",
-    "Toggle sidebar",
-    "Toggle inspector",
-    "Toggle split",
-    "Toggle whitespace",
-    "Toggle tree",
-    "Settings",
-    "Assign shortcut",
-    "Shortcuts",
-    "Copy SHA",
-    "Copy path",
-    "Path collisions",
-    "All tracked changes",
-    "Compare commits",
-    "Resume review",
-    "Reset review marks",
-    "Choose merge base",
-    "History",
-    "Clear history",
-    "Open folder",
-    "Close tab",
-];
+
+fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Vec<usize> {
+    let query = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if query.is_empty() {
+        return (0..options.len()).collect();
+    }
+    let mut hits: Vec<_> = options
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (label, _))| {
+            let label = label.to_lowercase();
+            query
+                .split_whitespace()
+                .all(|q| label.contains(q))
+                .then_some(i)
+        })
+        .collect();
+    if rank {
+        // An exact title must beat a token match, especially for "Delete
+        // branch" vs "Delete remote branch". Preserve scope order on ties.
+        hits.sort_by_cached_key(|&i| {
+            let title = match &options[i].1 {
+                Action::Run(t) | Action::Bind(t) => t.to_lowercase(),
+                _ => return 3,
+            };
+            if title == query {
+                0
+            } else if title.starts_with(&query) {
+                1
+            } else if title.contains(&query) {
+                2
+            } else {
+                3
+            }
+        });
+    }
+    hits
+}
+
 impl Gitik {
     pub fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let return_to_plan = matches!(self.menu, Some(Menu::Form("Reword" | "Squash", _)))
+        if matches!(self.menu, Some(Menu::Quit(..))) {
+            if let Some(Menu::Quit(_, previous, focus)) = self.menu.take() {
+                self.menu = previous.map(|m| *m);
+                if let Some(handle) = focus {
+                    handle.focus(w, cx);
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if matches!(self.menu, Some(Menu::Bind(_))) {
+            self.return_to_help(w, cx);
+            return;
+        }
+        if matches!(self.menu, Some(Menu::Conflict)) {
+            if let Some(editor) = &self.resolution {
+                if editor.dirty {
+                    self.dialog(Menu::DiscardResolution, w, cx);
+                    return;
+                }
+                self.remember_resolution(&editor.original);
+            }
+            self.close_resolution(w, cx);
+        } else if matches!(self.menu, Some(Menu::DiscardResolution)) {
+            self.resume_resolution(String::new(), w, cx);
+            return;
+        }
+        let return_to_plan = matches!(self.menu, Some(Menu::RebaseMessage(_)))
             || matches!(self.pending, Some(Op::InteractiveRebase { .. }));
+        if matches!(self.menu, Some(Menu::Rebase)) {
+            self.rebase = Default::default();
+        }
         let pick = self.pick;
         let resume = matches!(
             self.pending,
             Some(Op::SaveConflict { .. } | Op::Resolve { .. })
-        ) && !self.original.is_empty();
+        ) && self.resolution.is_some();
+        let prior = self.menu_focus.take();
         self.dismiss(w, cx);
+        if let Some(handle) = prior {
+            handle.focus(w, cx);
+        }
         if resume {
-            self.dialog(Menu::Conflict, w, cx);
+            self.resume_resolution(String::new(), w, cx);
         }
         if return_to_plan {
-            self.dialog(Menu::Rebase, w, cx);
-            self.pick = pick;
-            self.palette_scroll
-                .scroll_to_item(pick, ScrollStrategy::Nearest);
+            self.message.clear();
+            self.show_rebase(pick, w, cx);
         }
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.ui_seq += 1;
         self.context = None;
+        self.file_target = None;
+        self.menu_focus = None;
         self.menu = None;
         self.plan = None;
         self.pending = None;
@@ -208,12 +193,17 @@ impl Gitik {
         cx.notify();
     }
     pub fn dialog(&mut self, m: Menu, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_none() && self.draft.read(cx).focus_handle(cx).is_focused(w) {
+            self.menu_focus = Some(self.draft.read(cx).focus_handle(cx));
+        }
         self.ui_seq += 1;
         self.pull_picker = None;
         self.edit_branch = None;
         self.expanded_refs = None;
         self.context = None;
+        self.file_target = None;
         self.menu = Some(m);
+        self.dialog_scroll = ScrollHandle::new();
         self.pick = 0;
         self.palette_scroll = Default::default();
         self.focus.focus(w, cx);
@@ -225,6 +215,16 @@ impl Gitik {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let initial = usize::from(
+            matches!(
+                self.menu,
+                Some(Menu::Form(
+                    "Rename branch" | "Rename remote" | "Push tag",
+                    _
+                ))
+            ) && fields.len() >= 2
+                && !fields[0].1.is_empty(),
+        );
         self.fields = fields
             .into_iter()
             .map(|(hint, v)| field(hint, v, w, cx))
@@ -239,7 +239,7 @@ impl Gitik {
             })
             .detach();
         }
-        if let Some(f) = self.fields.first() {
+        if let Some(f) = self.fields.get(initial) {
             f.update(cx, |v, cx| {
                 v.focus(w, cx);
                 v.select_all(w, cx);
@@ -264,6 +264,13 @@ impl Gitik {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.t.bare() {
+            entries.retain(|(_, action)| !action.requires_worktree());
+            if entries.is_empty() {
+                self.message = Tab::BARE_HINT.into();
+                return;
+            }
+        }
         self.dialog(Menu::List(title), w, cx);
         self.context = Some((
             w.mouse_position(),
@@ -279,19 +286,15 @@ impl Gitik {
         let query = self
             .fields
             .first()
-            .map(|f| f.read(cx).value().to_lowercase())
+            .map(|f| f.read(cx).value())
             .unwrap_or_default();
-        self.options
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| {
-                query.is_empty()
-                    || query
-                        .split_whitespace()
-                        .all(|q| v.0.to_lowercase().contains(q))
-            })
-            .map(|v| v.0)
-            .collect()
+        let rank = matches!(
+            self.menu,
+            Some(Menu::List(
+                "Commands" | "Keyboard shortcuts" | "Assign shortcut"
+            ))
+        );
+        filtered_options(&self.options, &query, rank)
     }
     pub fn menu_commands(
         &mut self,
@@ -323,12 +326,28 @@ impl Gitik {
                 }
             }
             Some(Menu::Trust(loc, key)) => self.accept(loc.clone(), key.clone(), w, cx),
+            Some(Menu::Quit(..)) => {
+                if self.can_close(true, w, cx) {
+                    w.remove_window();
+                } else {
+                    self.cancel(w, cx);
+                }
+            }
             Some(Menu::Confirm) => self.execute(v.first().cloned().unwrap_or_default(), w, cx),
+            Some(Menu::FetchGroup(jobs)) => {
+                for job in jobs.iter().cloned() {
+                    self.transfers.enqueue(job);
+                }
+                self.dismiss(w, cx);
+                self.start_fetches(w, cx);
+            }
             Some(Menu::Forget(p)) => {
                 let path = p.clone();
                 self.dismiss(w, cx);
-                if self.t.path == path {
-                    self.home(w, cx);
+                if self.writes.progress(&path).is_some() {
+                    self.message =
+                        "Wait for the current operation before forgetting this repository.".into();
+                    return;
                 }
                 if let Err(e) = self.db.forget(&path) {
                     self.message = e.to_string();
@@ -336,6 +355,18 @@ impl Gitik {
                 }
                 self.tabs.retain(|v| *v != path);
                 self.parked.remove(&path);
+                self.projects.remove(&path);
+                self.transfers.forget(&path);
+                self.writes.forget(&path);
+                if self.last.as_ref() == Some(&path) {
+                    self.last = None;
+                }
+                // Going home starts project status queries immediately. Drop
+                // this path from all lists before creating that work.
+                if self.t.path == path {
+                    self.home(w, cx);
+                }
+                self.save_tab_order();
             }
             Some(Menu::Clear) => {
                 self.dismiss(w, cx);
@@ -343,17 +374,23 @@ impl Gitik {
                     self.message = e.to_string();
                 }
             }
-            Some(Menu::Mark) => {
+            Some(Menu::Mark(target)) => {
+                let target = target.clone();
                 self.dismiss(w, cx);
-                self.mark(true, w, cx);
+                self.mark(Some(target), w, cx);
+            }
+            Some(Menu::DiscardResolution) => {
+                self.close_resolution(w, cx);
+                self.dismiss(w, cx);
             }
             Some(Menu::Conflict) => {
-                let Some(path) = self.t.file_path() else {
+                let Some(editor) = self.resolution.as_ref().filter(|v| v.matches(&self.t)) else {
+                    self.message = "The file selection has changed. Reopen the conflict.".into();
                     return;
                 };
-                let original = self.original.clone();
+                let path = editor.path.clone();
+                let original = editor.original.clone();
                 let contents = self.edit.read(cx).value().as_bytes().to_vec();
-                self.dismiss(w, cx);
                 self.prepare(
                     Op::SaveConflict {
                         path,
@@ -365,23 +402,25 @@ impl Gitik {
                 )
             }
             Some(Menu::Rebase) => {
-                let base = self.rebase_base.clone();
-                let steps = self.rebase.clone();
+                if let Err(e) = ops::validate_rebase(&self.rebase.steps) {
+                    self.message = e.to_string();
+                    return;
+                }
+                let base = self.rebase.base.clone();
+                let steps = self.rebase.steps.clone();
                 self.dismiss(w, cx);
                 self.prepare(
                     Op::InteractiveRebase {
                         base: base.clone(),
                         onto: base,
                         steps,
-                        backup: Some(format!(
-                            "gitik/backup-{}",
-                            short(self.t.head().as_deref().unwrap_or("head"))
-                        )),
+                        backup: Some(self.rebase.backup.clone()),
                     },
                     w,
                     cx,
                 )
             }
+            Some(Menu::RebaseMessage(k)) => self.set_step_message(k, w, cx),
             Some(Menu::Form(k, _)) => {
                 let k = *k;
                 self.dismiss(w, cx);
@@ -403,6 +442,9 @@ impl Gitik {
         let a0 = a(0);
         let a1 = a(1);
         let a2 = a(2);
+        if k == "Repository group" {
+            return self.assign_group(a0, w, cx);
+        }
         anyhow::ensure!(!a0.is_empty(), "A value is required");
         let op = match k {
             "Open folder" => {
@@ -430,16 +472,6 @@ impl Gitik {
                     Op::Init { branch: a1 }
                 }
             }
-            "Find in patch" => {
-                self.search = a0;
-                self.seek_text(false, true);
-                return Ok(());
-            }
-            "Find commit" => {
-                self.search = a0.clone();
-                self.find(a0, w, cx);
-                return Ok(());
-            }
             "Compare trees" | "Compare branch" => {
                 self.review(
                     if k == "Compare trees" {
@@ -462,6 +494,19 @@ impl Gitik {
                 switch: true,
             },
             "Switch" => Op::Switch(a0),
+            "Track remote branch" => {
+                let remote = self
+                    .t
+                    .refs
+                    .iter()
+                    .find(|r| r.kind == RefKind::Remote && r.name == a1 && r.symbolic.is_none())
+                    .context("Select a remote branch from this repository first.")?;
+                Op::Checkout {
+                    name: a0,
+                    tip: remote.oid.clone(),
+                    track: Some(remote.full_name.clone()),
+                }
+            }
             "Rename branch" => Op::RenameBranch { old: a0, new: a1 },
             "Delete branch" => Op::DeleteBranch(a0),
             "Set upstream" | "Remove upstream" => Op::SetUpstream {
@@ -485,6 +530,10 @@ impl Gitik {
                 start: a2,
             },
             "Remove worktree" => Op::RemoveWorktree(a0.into()),
+            "Stash selected files" => Op::StashSelected {
+                message: a0,
+                paths: self.working_selection(k)?.0,
+            },
             "Stash" | "Stash including untracked" | "Stash keeping index" => Op::Stash {
                 message: a0,
                 untracked: k == "Stash including untracked",
@@ -492,10 +541,18 @@ impl Gitik {
             },
             "Prune" => Op::Prune(a0),
             "Pull" => self.prefs.pull.operation(a0),
-            "Push" => Op::Push {
-                remote: a0,
-                branch: a1,
-            },
+            "Push destination" | "Change push destination" => {
+                self.review_push(
+                    k == "Change push destination",
+                    ops::PushTarget {
+                        remote: a0,
+                        branch: a1,
+                    },
+                    w,
+                    cx,
+                );
+                return Ok(());
+            }
             "Push with lease" => Op::PushWithLease {
                 remote: a0,
                 branch: a1,
@@ -539,32 +596,7 @@ impl Gitik {
             "Merge" => Op::Merge(a0),
             "Rebase" => Op::Rebase(a0),
             "Interactive rebase" => {
-                let path = self.t.path.clone();
-                self.rebase_base = a0.clone();
-                self.worker(
-                    w,
-                    cx,
-                    move || ops::rebase_steps(&path, &a0),
-                    |s, r, w, cx| match r {
-                        Ok(steps) if !steps.is_empty() => {
-                            s.rebase = steps;
-                            s.dialog(Menu::Rebase, w, cx);
-                        }
-                        Ok(_) => s.message = "No commits to rebase".into(),
-                        Err(e) => s.message = e.to_string(),
-                    },
-                );
-                return Ok(());
-            }
-            "Reword" | "Squash" => {
-                self.rebase[self.pick].action = if k == "Reword" {
-                    Step::Reword(a0)
-                } else {
-                    Step::Squash(a0)
-                };
-                let old = self.pick;
-                self.dialog(Menu::Rebase, w, cx);
-                self.pick = old;
+                self.start_rebase(ops::RebaseFrom::Base(a0), k, w, cx);
                 return Ok(());
             }
             "Reset soft" | "Reset mixed" | "Reset hard" => Op::Reset {
@@ -590,16 +622,7 @@ impl Gitik {
         self.prepare(op, w, cx);
         Ok(())
     }
-    pub fn find(&mut self, q: String, w: &mut Window, cx: &mut Context<Self>) {
-        let path = self.t.path.clone();
-        self.worker(
-            w,
-            cx,
-            move || read::search(&path, &q, 500),
-            |s, r, w, cx| s.commit_list("Search results", r, w, cx),
-        );
-    }
-    fn commit_list(
+    pub(super) fn commit_list(
         &mut self,
         title: &'static str,
         r: Result<Vec<Commit>>,
@@ -634,16 +657,65 @@ impl Gitik {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || self.writing {
+        if self.writing() {
+            self.message =
+                "Git is still working in this repository. You can read another tab.".into();
             return;
+        }
+        if self.busy {
+            return;
+        }
+        if let Some(linked) = &self.t.linked
+            && !matches!(op, Op::Clone { .. } | Op::Init { .. })
+        {
+            self.message = format!(
+                "Read-only preview. Open {} before making changes.",
+                linked.work.root.display()
+            );
+            return;
+        }
+        let existing = !matches!(op, Op::Clone { .. } | Op::Init { .. });
+        if existing {
+            if self.t.bare() {
+                self.message = Tab::BARE_HINT.into();
+                return;
+            }
+            if self.t.health.issue().is_some() {
+                self.run("Repository problem", w, cx);
+                return;
+            }
+            if !self.db.trusted(&self.t.path, &self.t.key) {
+                self.message = "Open the repository again to verify trust.".into();
+                return;
+            }
+            if !self.preview
+                && let Op::FetchAll | Op::Fetch(_) = &op
+            {
+                self.fetch(
+                    if let Op::Fetch(remote) = op {
+                        Some(remote)
+                    } else {
+                        None
+                    },
+                    w,
+                    cx,
+                );
+                return;
+            }
+            if self.fetching() {
+                self.message =
+                    "Fetch is still running in this repository. You can continue in another tab."
+                        .into();
+                return;
+            }
         }
         if matches!(op, Op::Clone { .. }) && self.cloning.is_some() {
             self.message =
                 "Another clone is running. Wait for completion before cloning again.".into();
             return;
         }
-        if self.t.stale && self.t.working {
-            self.message = "Working tree changed. Press W to refresh first.".into();
+        if existing && self.t.stale && self.t.working {
+            self.message = "Working tree changed. Refresh before continuing.".into();
             return;
         }
         if self.preview && !matches!(op, Op::Clone { .. } | Op::Init { .. }) {
@@ -669,15 +741,47 @@ impl Gitik {
             }
             _ => None,
         };
+        self.undo_notice = None;
         self.busy = true;
         self.message = "Checking operation…".into();
+        // Whole-file staging can include lines hidden by the current view.
+        // Keep a review step when it cannot show everything that will change.
+        let limited_file = matches!(op, Op::Stage(_) | Op::Unstage(_))
+            && self.t.viewing
+            && (self.ignore
+                || self.t.reader.summary.whole_file()
+                || self.t.reader.full.is_some()
+                || self
+                    .t
+                    .patch
+                    .as_ref()
+                    .is_none_or(|p| p.truncated || p.binary || p.invalid_utf8));
         let pending = op.clone();
+        let trusted = existing.then(|| self.t.key.clone());
+        let rebase_checkout = matches!(op, Op::InteractiveRebase { .. })
+            .then(|| (self.rebase.branch.clone(), self.rebase.tip.clone()));
+        let conflict_token = if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. }) {
+            self.resolution
+                .as_ref()
+                .filter(|v| v.matches(&self.t))
+                .map(|v| v.token.clone())
+        } else {
+            None
+        };
+        if matches!(self.menu, Some(Menu::Conflict)) {
+            self.dismiss(w, cx);
+        }
         let req = self.ui_seq;
         self.worker(
             w,
             cx,
             move || {
+                if let Some(key) = trusted {
+                    profile::verified(&path, &key)?;
+                }
                 let plan = ops::plan(&path, op)?;
+                if let Some((branch,tip))=rebase_checkout {plan.check_checkout(&branch,&tip)?;}
+                if let Some(token)=conflict_token {plan.check_conflict(&token)?;}
                 // Execution also rechecks the plan. The selection may predate the preview.
                 if let Some((index, oid)) = selected_stash {
                     anyhow::ensure!(
@@ -697,19 +801,37 @@ impl Gitik {
                 }
                 match r {
                     Ok(plan) => {
+                        let direct = if let Some(status) = &s.t.status {
+                            match plan.direct_for(status) {
+                                Ok(direct) => direct,
+                                Err(e) => {
+                                    s.message = e.to_string();
+                                    s.pending_changes.index = true;
+                                    return;
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if direct && (s.pending_changes.worktree || s.pending_changes.index || s.pending_changes.refs || s.t.stale) {
+                            s.message="The selection may have changed. Review the latest files and retry.".into();
+                            return;
+                        }
                         s.message.clear();
                         s.pending = Some(pending);
                         let typed = plan.confirm_name.is_some();
                         s.plan = Some(plan);
                         if !typed
-                            && (matches!(s.pending, Some(Op::FetchAll | Op::Fetch(_)))
+                            && (direct && !limited_file
                                 || (inline && matches!(s.pending, Some(Op::CreateBranch { .. }))))
                         {
                             s.edit_branch = None;
                             s.execute(String::new(), w, cx);
                             return;
                         }
+                        let step = s.pick;
                         s.dialog(Menu::Confirm, w, cx);
+                        if matches!(s.pending, Some(Op::InteractiveRebase { .. })) { s.pick = step; }
                         if typed {
                             s.inputs(
                                 vec![("Type the exact name to confirm", String::new())],
@@ -720,7 +842,17 @@ impl Gitik {
                     }
                     Err(e) => {
                         s.pending = None;
+                        if e.is::<ops::AlreadyInitialized>() {
+                            s.message.clear();
+                            let path = s.destination.clone();
+                            s.list("Repository already exists", vec![(format!("Open {}", path.display()), Action::Open(path))], w, cx);
+                            return;
+                        }
                         s.message = format!("Cannot proceed: {e:#}");
+                        if matches!(pending,Op::InteractiveRebase{..}) {s.show_rebase(s.pick,w,cx);}
+                        if matches!(pending,Op::Resolve{..}|Op::SaveConflict{..}) {
+                            s.resume_resolution(s.message.clone(),w,cx);
+                        }
                     }
                 }
             },
@@ -728,7 +860,12 @@ impl Gitik {
         cx.notify();
     }
     fn execute(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
-        if self.writing {
+        if self.writing() {
+            return;
+        }
+        if self.writes.full() && !matches!(self.pending, Some(Op::Clone { .. })) {
+            self.message = "Two Git operations are running. Wait for one to finish.".into();
+            cx.notify();
             return;
         }
         let Some(plan) = self.plan.take() else { return };
@@ -737,164 +874,294 @@ impl Gitik {
             self.message = "The confirmation name does not match.".into();
             return;
         }
-        let op = self.pending.take();
-        let log = op
-            .as_ref()
-            .map(|o| self.db.log_start(&self.t.key, o.kind()));
+        let Some(op) = self.pending.take() else {
+            return;
+        };
+        if matches!(op, Op::InteractiveRebase { .. }) {
+            self.rebase = Default::default();
+        }
         self.dismiss(w, cx);
-        if matches!(op, Some(Op::Clone { .. })) {
-            let destination = self.destination.clone();
-            self.cloning = Some(destination.clone());
-            let generation = self.seq;
-            self.message.clear();
-            let task = cx.background_spawn(async move { ops::execute_confirmed(plan, &name) });
-            cx.spawn_in(w, async move |this, cx| {
-                let outcome = task.await;
-                let _ = this.update_in(cx, |s, w, cx| {
-                    s.cloning = None;
-                    if let Some(Ok(id)) = log {
-                        let _ = s.db.log_end(id, outcome.is_ok());
-                    }
-                    match outcome {
-                        Ok(_)
-                            if s.seq == generation && !s.writing && !s.busy && s.menu.is_none() =>
-                        {
-                            s.open(destination, w, cx)
-                        }
-                        Ok(_) => {
-                            s.message = format!(
-                                "Cloned {}. Press Ctrl + Shift + T to open it.",
-                                destination.display()
-                            );
-                            s.last = Some(destination);
-                        }
-                        Err(e) => s.message = format!("Clone failed: {e:#}"),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+        if matches!(op, Op::Clone { .. }) {
+            let log = self.db.log_start(&self.t.key, op.kind()).ok();
+            self.start_clone(plan, log, w, cx);
             return;
         }
-        self.writing = true;
-        self.message = match &op {
-            Some(Op::FetchAll) => "Fetching all remotes…".into(),
-            Some(Op::Fetch(remote)) => format!("Fetching {remote}…"),
-            _ => "Running Git…".into(),
-        };
-        self.worker(
-            w,
-            cx,
-            move || ops::execute_confirmed(plan, &name),
-            move |s, r, w, cx| {
-                s.writing = false;
-                let log_ok = log.is_some_and(|result| {
-                    result.and_then(|id| s.db.log_end(id, r.is_ok())).is_ok()
-                });
-                match r {
-                    Ok(output) => {
-                        s.message = if output.trim().is_empty() {
-                            "Operation completed".into()
-                        } else {
-                            output
-                        };
-                        if let Some(Op::Commit { message, .. }) = &op
-                            && s.draft.read(cx).value().as_ref() == message.as_str()
-                        {
-                            s.amend = false;
-                            s.draft.update(cx, |v, cx| v.set_value("", w, cx));
-                            s.save(format!("draft/{}", s.t.key), "");
-                        }
-                        if matches!(op, Some(Op::Init { .. })) {
-                            s.open(s.destination.clone(), w, cx);
-                            return;
-                        }
-                        if matches!(
-                            op,
-                            Some(
-                                Op::Undo
-                                    | Op::Redo
-                                    | Op::Switch(_)
-                                    | Op::CreateBranch { switch: true, .. }
-                                    | Op::Commit { .. }
-                                    | Op::Reset { .. }
-                                    | Op::Pull(_)
-                                    | Op::PullRebase(_)
-                                    | Op::PullMerge(_)
-                                    | Op::Merge(_)
-                                    | Op::Rebase(_)
-                                    | Op::InteractiveRebase { .. }
-                                    | Op::DropStash(_)
-                                    | Op::ApplyStash { pop: true, .. }
-                            )
-                        ) {
-                            s.t.nav.retarget = true;
-                            s.t.target = None;
-                            s.t.resume = None;
-                            s.t.viewing = false;
-                        }
-                        s.t.picked.clear();
-                        if s.t.working {
-                            s.t.viewing = false;
-                        }
-                    }
-                    Err(e) => s.message = format!("Git: {e:#}"),
-                }
-                if !log_ok {
-                    s.message
-                        .push_str(" · Operation history could not be saved.");
-                }
-                s.refresh(w, cx)
-            },
-        );
+        self.message = "Running Git…".into();
+        self.write_task(op, plan, name, w, cx);
     }
-    pub fn file_op(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+
+    pub fn finish_write(
+        &mut self,
+        op: Op,
+        r: Result<String>,
+        log_ok: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index_only = r.is_ok()
+            && match &op {
+                Op::Stage(_) | Op::Unstage(_) => true,
+                Op::Partial { chunk, .. } => chunk.kind != ChangeKind::Discard,
+                _ => false,
+            };
+        match r {
+            Ok(output) => {
+                let undoable = !output.contains("Undo unavailable")
+                    && !output.contains("Undo is unavailable")
+                    && !output.contains("Undo history could not");
+                self.message = if output.trim().is_empty() {
+                    "Operation completed".into()
+                } else {
+                    output
+                };
+                if undoable && (index_only || matches!(op, Op::Commit { .. })) {
+                    let label = match &op {
+                        Op::Stage(paths) | Op::Unstage(paths) => {
+                            let verb = if matches!(op, Op::Stage(_)) {
+                                "Staged"
+                            } else {
+                                "Unstaged"
+                            };
+                            let noun = if paths.len() == 1 { "file" } else { "files" };
+                            format!("{verb} {} {noun}", paths.len())
+                        }
+                        Op::Partial { chunk, lines } => {
+                            let name = if chunk.kind == ChangeKind::Stage {
+                                "Staged"
+                            } else {
+                                "Unstaged"
+                            };
+                            match lines.len() {
+                                0 => format!("{name} hunk"),
+                                1 => format!("{name} one line"),
+                                n => format!("{name} {n} lines"),
+                            }
+                        }
+                        _ => format!("{} completed", op.kind()),
+                    };
+                    self.message.clear();
+                    self.undo_notice = Some((
+                        label,
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(6)).await;
+                            let _ = this.update(cx, |s, cx| {
+                                s.undo_notice = None;
+                                cx.notify();
+                            });
+                        }),
+                    ));
+                }
+                if let Op::Commit { message, .. } = &op {
+                    self.finish_draft(message, w, cx);
+                }
+                if let Op::SaveConflict { contents, .. } = &op {
+                    self.remember_resolution(contents);
+                }
+                if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. }) {
+                    self.close_resolution(w, cx);
+                }
+                if index_only && self.t.working && self.t.viewing && self.t.focus == Focus::Diff {
+                    self.t.after_index = self
+                        .t
+                        .item()
+                        .map(|file| (file.path.clone(), file.mode, self.t.cursor));
+                }
+                if matches!(op, Op::Init { .. }) {
+                    self.open(self.destination.clone(), w, cx);
+                    return;
+                }
+                if matches!(
+                    op,
+                    Op::Undo
+                        | Op::Redo
+                        | Op::Switch(_)
+                        | Op::Checkout { .. }
+                        | Op::Integrate { .. }
+                        | Op::CreateBranch { switch: true, .. }
+                        | Op::Commit { .. }
+                        | Op::Reset { .. }
+                        | Op::Pull(_)
+                        | Op::PullRebase(_)
+                        | Op::PullMerge(_)
+                        | Op::Merge(_)
+                        | Op::Rebase(_)
+                        | Op::InteractiveRebase { .. }
+                        | Op::DropStash(_)
+                        | Op::ApplyStash { pop: true, .. }
+                ) {
+                    self.t.nav.retarget = true;
+                    self.t.target = None;
+                    self.t.resume = None;
+                    self.t.viewing = false;
+                }
+                self.t.picked.clear();
+                if self.t.working {
+                    self.t.viewing = false;
+                }
+            }
+            Err(e) => {
+                if let Some(check) = e.downcast_ref::<ops::PushCheck>() {
+                    self.t.uncertain_push = Some((check.clone(), format!("{e:#}")));
+                    self.message.clear();
+                } else {
+                    self.message = format!("{} · {e:#}", op.kind());
+                }
+                if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. })
+                    && self.resolution.is_some()
+                {
+                    self.resume_resolution(self.message.clone(), w, cx);
+                    return;
+                }
+            }
+        }
+        if !log_ok {
+            self.message
+                .push_str(" · Operation history could not be saved.");
+        }
+        if index_only && self.t.ongoing.is_none() && !self.pending_changes.refs {
+            self.pending_changes = Default::default();
+            self.t.undo_status = None;
+            let p = self.t.path.clone();
+            self.worker(
+                w,
+                cx,
+                move || ops::undo_status(&p),
+                |s, r, _, _| s.t.undo_status = r.ok(),
+            );
+            self.read_status(w, cx);
+        } else {
+            self.refresh(w, cx)
+        }
+    }
+    fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
+        let stash = k == "Stash selected files";
+        let whole_file = matches!(k, "Stage file" | "Unstage file");
         if self.t.stale {
-            self.message = "Working tree changed. Press W before editing the index.".into();
-            return;
+            anyhow::bail!("Working tree changed. Refresh before editing the index.");
         }
         if self.t.viewing && self.t.collision {
-            self.message = "Colliding index paths are read only".into();
-            return;
+            anyhow::bail!("Colliding index paths are read only");
+        }
+        if !stash && !whole_file && self.t.viewing && self.t.reader.full.is_some() {
+            anyhow::bail!("Switch to Diff before staging or discarding changes.");
         }
         if !self.t.working {
-            self.message = "Select a working tree file first.".into();
-            return;
+            anyhow::bail!("Select a working tree file first.");
         }
         let all = matches!(k, "Stage all" | "Unstage all");
         let unstage = k.starts_with("Unstage");
         let mut paths = Vec::new();
         let Some(st) = self.t.status.as_ref() else {
-            return;
+            anyhow::bail!("Read the working tree before continuing.");
         };
         if all && !st.collisions.is_empty() {
-            self.run("Path collisions", w, cx);
-            return;
+            anyhow::bail!("Review colliding index paths first.");
+        }
+        let ex = &self.t.explorer;
+        let selected = &ex.selected_files;
+        let folder = match ex.files.get(ex.pos) {
+            Some(explorer::FileRow::Heading { key, .. })
+                if self.t.focus == Focus::Files
+                    && selected.is_empty()
+                    && !k.ends_with("hunk")
+                    && !k.ends_with("lines") =>
+            {
+                Some(key)
+            }
+            _ => None,
+        };
+        let bulk = !selected.is_empty() || folder.is_some();
+        if whole_file && (!self.t.viewing || bulk || self.t.patch.is_none()) {
+            anyhow::bail!("Open one file before staging all of its changes.");
         }
         for (i, item) in self.t.files.iter().enumerate() {
-            if !all && i != self.t.file {
+            let included = if let Some(key) = folder {
+                item.in_folder(key)
+            } else if !selected.is_empty() {
+                selected.contains(&i)
+            } else {
+                i == self.t.file
+            };
+            if !all && !included {
                 continue;
             }
-            if item.conflict || unstage != (item.mode == Some(Mode::Staged)) {
+            if item.conflict || !stash && unstage != (item.mode == Some(Mode::Staged)) {
                 continue;
             }
             let Some(source) = st.files.get(item.index).filter(|f| f.path == item.path) else {
-                self.message = "Selection changed. Refresh the working tree.".into();
-                return;
+                anyhow::bail!("Selection changed. Refresh the working tree.");
             };
             let Ok(path) = source.path_buf() else {
-                self.message = "This path cannot be represented by the OS".into();
-                return;
+                anyhow::bail!("This path cannot be represented by the OS");
             };
+            if st.collisions.iter().flatten().any(|name| {
+                name == &item.path || name.ends_with('/') && item.path.starts_with(name)
+            }) {
+                anyhow::bail!("Review the colliding index paths first.");
+            }
+            if (stash || unstage) && source.index == 'R' {
+                let Ok(Some(old_path)) = source.original_path_buf() else {
+                    anyhow::bail!("The original path is unavailable. Refresh the working tree.");
+                };
+                paths.push(old_path);
+            }
             paths.push(path);
         }
         if paths.is_empty() {
-            self.message = "Select a file in the matching group.".into();
+            anyhow::bail!("Select a file in the matching group.");
+        }
+        if stash {
+            paths.sort();
+            paths.dedup();
+        }
+        Ok((paths, bulk))
+    }
+    pub fn file_op(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.health.issue().is_some() {
+            self.run("Repository problem", w, cx);
             return;
         }
+        let all = matches!(k, "Stage all" | "Unstage all");
+        let unstage = k.starts_with("Unstage");
+        if all
+            && self
+                .t
+                .status
+                .as_ref()
+                .is_some_and(|s| !s.collisions.is_empty())
+        {
+            self.run("Path collisions", w, cx);
+            return;
+        }
+        let (mut paths, bulk) = match self.working_selection(k) {
+            Ok(value) => value,
+            Err(e) => {
+                self.message = e.to_string();
+                return;
+            }
+        };
         let discard = k.starts_with("Discard");
-        if k.ends_with("hunk") || (!all && self.t.viewing && k != "Discard") {
-            if self.ignore
+        let partial = k.ends_with("hunk") || k.ends_with("lines");
+        if partial && (bulk || paths.len() != 1) {
+            self.message = "Open one modified file to select individual lines.".into();
+            return;
+        }
+        if partial
+            || (!all
+                && !bulk
+                && self.t.viewing
+                && self.t.focus == Focus::Diff
+                && k != "Discard"
+                && !matches!(k, "Stage file" | "Unstage file")
+                && self.t.item().is_some_and(|f| f.status == 'M'))
+        {
+            if self.t.reader.summary.whole_file() {
+                self.message =
+                    "Choose a whole-file action for links, submodules and LFS pointers.".into();
+                return;
+            }
+            if !self.t.viewing
+                || self.ignore
                 || self
                     .t
                     .patch
@@ -905,40 +1172,41 @@ impl Gitik {
                     "Partial changes require a complete patch with whitespace visible.".into();
                 return;
             }
-            let Some(row) = self.t.diff.row(self.split, self.t.cursor, self.t.right) else {
-                self.message = "Choose a text hunk first.".into();
-                return;
-            };
-            let hunk = row.hunk;
-            let original = self
-                .t
-                .diff
-                .lines
-                .iter()
-                .filter(|l| l.hunk == hunk)
-                .map(|l| l.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let mut lines = vec![];
-            if let Some(anchor) = self.t.anchor {
-                for n in anchor.min(self.t.cursor)..=anchor.max(self.t.cursor) {
-                    if let Some(l) = self.t.diff.row(self.split, n, self.t.right) {
-                        if l.hunk != hunk {
-                            self.message = "Select lines in a single hunk.".into();
+            let (hunk, lines) = match self.t.patch_selection(self.split) {
+                Some(sel) if !k.ends_with("hunk") => {
+                    match sel.changed_lines(&self.t.diff, self.split) {
+                        Ok(value) => value,
+                        Err(e) => {
+                            self.message = e.into();
                             return;
-                        }
-                        if matches!(l.kind, '+' | '-') {
-                            lines.push(l.offset);
                         }
                     }
                 }
-                if lines.is_empty() {
-                    self.message = "No changed lines selected".into();
+                _ if k.ends_with("lines") => {
+                    self.message = "Select changed lines first.".into();
                     return;
                 }
-            }
+                _ => {
+                    let Some(row) = self.t.diff.row(self.split, self.t.cursor, self.t.right) else {
+                        self.message = "Choose a text hunk first.".into();
+                        return;
+                    };
+                    (row.hunk, vec![])
+                }
+            };
+            let (hunk, lines) = if let Some(compact) = self.t.reader.compact.as_ref() {
+                let mapped = reader::compact_selection(&self.t.diff, compact, hunk, &lines);
+                match mapped {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.message = e.to_string();
+                        return;
+                    }
+                }
+            } else {
+                (hunk, lines)
+            };
             let path = paths.remove(0);
-            let root = self.t.path.clone();
             let kind = if discard {
                 ChangeKind::Discard
             } else if unstage {
@@ -946,30 +1214,11 @@ impl Gitik {
             } else {
                 ChangeKind::Stage
             };
-            let id = self.patch_seq;
-            self.worker(
-                w,
-                cx,
-                move || {
-                    let chunk = ops::change_chunks(&root, &path, kind)?
-                        .get(hunk)
-                        .cloned()
-                        .context("Hunk changed. Reload the file.")?;
-                    anyhow::ensure!(
-                        chunk.text.trim_end_matches('\n') == original,
-                        "Patch changed. Reopen the file before staging."
-                    );
-                    Ok(Op::Partial { chunk, lines })
-                },
-                move |s, r, w, cx| {
-                    if id == s.patch_seq {
-                        match r {
-                            Ok(op) => s.prepare(op, w, cx),
-                            Err(e) => s.message = e.to_string(),
-                        }
-                    }
-                },
-            );
+            let Some(preview) = &self.t.patch else { return };
+            match ops::ChangeChunk::from_preview(preview, path, kind, hunk) {
+                Ok(chunk) => self.prepare(Op::Partial { chunk, lines }, w, cx),
+                Err(e) => self.message = e.to_string(),
+            }
             return;
         }
         self.prepare(
@@ -985,7 +1234,12 @@ impl Gitik {
         )
     }
     pub fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.bare() && a.requires_worktree() {
+            self.message = Tab::BARE_HINT.into();
+            return;
+        }
         match a {
+            Action::InspectTree(path) => self.inspect_tree(path, w, cx),
             Action::InspectStash(oid) => {
                 if !self.t.nav_visible(&format!("Stashes/{oid}")) {
                     self.message =
@@ -995,22 +1249,62 @@ impl Gitik {
                 self.info_visible = true;
                 self.jump(oid, w, cx);
             }
+            Action::Resume(value) => {
+                self.t.resume = resume::Bookmark::decode(&value);
+                self.start_resume(w, cx)
+            }
             Action::Review(req) => self.review(req, w, cx),
             Action::Bind(label) => {
                 self.binding_error.clear();
                 self.dialog(Menu::Bind(label), w, cx);
             }
             Action::Run(k) => self.run(k, w, cx),
+            Action::RevealGap => self.read_context(2000, w, cx),
             Action::Choose(i) => {
                 if let Some((_, a)) = self.options.get(i).cloned() {
+                    if let Action::Bind(title) = &a {
+                        self.remember_help(title, cx);
+                    }
+                    let target = self.file_target.take();
                     self.dismiss(w, cx);
+                    if let Some(target) = target
+                        && !self.activate_file_target(target, &a, w, cx)
+                    {
+                        return;
+                    }
                     self.action(a, w, cx);
                 }
             }
             Action::Open(p) | Action::Worktree(p) => self.open(p, w, cx),
+            Action::CloseOthers(p) => self.close_others(p, w, cx),
+            Action::EditGroup(p) => {
+                let previous = self.projects.group(&p).to_owned();
+                self.projects.edit = Some(p);
+                self.action(
+                    Action::Prompt(
+                        "Repository group",
+                        vec![("Group name (leave blank to remove)", previous)],
+                    ),
+                    w,
+                    cx,
+                );
+            }
+            Action::ViewGroup(group) => {
+                self.projects.filter = group;
+                self.scan_projects(w, cx);
+            }
+            Action::ProjectFetch(p) => self.fetch_project(&p, w, cx),
+            Action::ProjectError(p) => self.show_project_error(&p, w, cx),
             Action::Pin(p) => {
                 if let Err(e) = self.db.toggle_pin(&p) {
                     self.message = e.to_string();
+                } else {
+                    self.projects.set_pin(&p, self.db.pinned(&p));
+                    if self.t.key.is_empty() {
+                        self.projects.cursor = Some(p);
+                        self.projects.move_cursor(0);
+                    }
+                    self.save_tab_order();
                 }
             }
             Action::Forget(p) => self.dialog(Menu::Forget(p), w, cx),
@@ -1038,6 +1332,7 @@ impl Gitik {
             Action::Nav(command) => self.navigate(command, w, cx),
             Action::Folder(key) => self.t.folder(key, self.tree),
             Action::Go(oid) => self.jump(oid, w, cx),
+            Action::Checkout(i) => self.checkout_reference(i, w, cx),
             Action::Ref(i) => {
                 self.expanded_refs = None;
                 self.t.reveal_reference(i);
@@ -1062,14 +1357,84 @@ impl Gitik {
                     if !self.t.visible_ref(r) {
                         self.nav_visible = true;
                         self.t.focus = Focus::Refs;
-                        self.message = format!("{} is hidden. Press Space to show it.", r.name);
+                        self.message = format!("{} is hidden. Use the eye to show it.", r.name);
                         return;
                     }
-                    self.jump(r.oid.clone(), w, cx);
-                    self.t.selected_ref = Some(i);
+                    let oid = r.oid.clone();
+                    self.jump(oid.clone(), w, cx);
+                    if self.t.target.as_ref() == Some(&oid) {
+                        self.t.history.reference = Some(i);
+                    } else if self.t.oid() == oid {
+                        self.t.selected_ref = Some(i);
+                    }
                 }
             }
             Action::File(i) => self.open_file(i, w, cx),
+            Action::PickFile(i, pos) => {
+                let m = w.modifiers();
+                let add = m.control || cfg!(target_os = "macos") && m.platform;
+                if self.t.working && (m.shift || add) {
+                    self.t.explorer.extend_selection(pos, m.shift, add);
+                    self.t.file = i;
+                    self.t.focus = Focus::Files;
+                    self.t.viewing = false;
+                    self.patch_seq += 1;
+                    self.focus.focus(w, cx);
+                    cx.notify();
+                } else {
+                    self.open_file(i, w, cx)
+                }
+            }
+            Action::IndexFile(i) => {
+                if let Some(cmd) = self.t.files.get(i).and_then(FileItem::index_action) {
+                    self.t.explorer.clear_files();
+                    self.t.file = i;
+                    self.t.show_file(self.tree);
+                    self.t.viewing = false;
+                    self.t.focus = Focus::Files;
+                    self.patch_seq += 1;
+                    self.file_op(cmd, w, cx);
+                }
+            }
+            Action::IndexFolder(key) => {
+                let ids: HashSet<_> = self
+                    .t
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.in_folder(&key) && f.index_action().is_some())
+                    .map(|(i, _)| i)
+                    .collect();
+                if let Some(cmd) = ids
+                    .iter()
+                    .next()
+                    .and_then(|i| self.t.files.get(*i))
+                    .and_then(FileItem::index_action)
+                {
+                    self.t.explorer.clear_files();
+                    self.t.explorer.selected_files = ids;
+                    self.t.focus = Focus::Files;
+                    self.t.viewing = false;
+                    self.patch_seq += 1;
+                    self.file_op(cmd, w, cx);
+                }
+            }
+            Action::IndexHunk(row) => {
+                if let Some(cmd) = self.t.item().and_then(FileItem::index_action) {
+                    self.t.reader.clear();
+                    self.t.anchor = None;
+                    self.t.cursor = row;
+                    self.file_op(
+                        if cmd == "Stage" {
+                            "Stage hunk"
+                        } else {
+                            "Unstage hunk"
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }
             Action::Parent(parent) => self.review(
                 Review::Commit {
                     oid: self.t.oid(),
@@ -1078,6 +1443,7 @@ impl Gitik {
                 w,
                 cx,
             ),
+            Action::StashFiles(index, oid) => self.pick_stashed_file(index, oid, w, cx),
             Action::Stash(index, pop) => self.prepare(
                 Op::ApplyStash {
                     index,
@@ -1099,13 +1465,10 @@ impl Gitik {
             Action::Reorder(d) => {
                 let i = self.pick;
                 let j = i.saturating_add_signed(d);
-                if j < self.rebase.len() && i < self.rebase.len() {
-                    self.rebase.swap(i, j);
-                    self.pick = j;
-                }
+                self.move_step(i, j);
             }
             Action::Step(i) => {
-                if i < self.rebase.len() {
+                if i < self.rebase.steps.len() {
                     self.pick = i;
                 }
             }
@@ -1119,6 +1482,20 @@ impl Gitik {
                 self.t.anchor = None;
                 self.t.focus = Focus::Diff;
             }
+            Action::AliasedFolders(names) => {
+                self.dialog(Menu::Notice("Overlapping paths".into(), format!(
+                    "These paths overlap on this volume.\n\n{names}\n\nA folder has no single blob to compare. Use a worktree on a case-sensitive volume to view and edit the files separately."
+                )), w, cx);
+            }
+            Action::IndexedAgainst(group, index) => {
+                let entries = group
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != index)
+                    .map(|(_, b)| (b.clone(), Action::Indexed(group[index].clone(), b.clone())))
+                    .collect();
+                self.list("Compare with another index entry", entries, w, cx);
+            }
             Action::Indexed(a, b) => {
                 let path = self.t.path.clone();
                 let ignore = self.ignore;
@@ -1129,16 +1506,14 @@ impl Gitik {
                     cx,
                     move || {
                         let (file, patch) = read::compare_indexed(&path, &a, &b, ignore)?;
-                        let diff = Diff::parse(&patch.text);
-                        let metrics = source::Metrics::measure(&diff);
-                        Ok((file, patch, diff, metrics))
+                        Ok(inspector::RenderedPatch::prepare(&path, file, patch))
                     },
                     move |s, r, w, cx| {
                         if s.patch_seq != seq {
                             return;
                         }
                         match r {
-                            Ok((file, patch, diff, metrics)) => {
+                            Ok(view) => {
                                 s.working(w, cx);
                                 s.t.collision = true;
                                 s.t.viewing = true;
@@ -1146,14 +1521,15 @@ impl Gitik {
                                 s.t.cursor = 0;
                                 s.t.anchor = None;
                                 s.t.pan = 0;
-                                s.t.patch_file = Some(file);
-                                s.t.patch = Some(patch);
-                                s.t.right =
-                                    s.split && diff.lines.iter().any(|line| line.new.is_some());
-                                s.t.diff = Arc::new(diff);
+                                s.t.patch_file = Some(view.file);
+                                s.t.patch = Some(view.patch);
+                                s.t.right = s.split
+                                    && view.diff.lines.iter().any(|line| line.new.is_some());
+                                s.t.diff = view.diff;
                                 s.t.syntax = Default::default();
                                 s.t.reader = Default::default();
-                                s.t.reader.metrics = metrics;
+                                s.t.reader.metrics = view.metrics;
+                                s.t.reader.summary = view.summary;
                                 s.highlight_patch(w, cx);
                                 s.t.code = Default::default();
                             }
@@ -1163,42 +1539,48 @@ impl Gitik {
                 );
             }
             Action::Page => self.next_page(w, cx),
-            Action::Block(choice) => {
-                let value = self.edit.read(cx).value().to_string();
-                match conflicts::parse(&value).and_then(|blocks| {
-                    let index = self.block.min(blocks.len().saturating_sub(1));
-                    conflicts::resolve(&value, index, choice).map(|s| (s, blocks.len()))
-                }) {
-                    Ok((resolved, n)) => {
-                        self.block = self.block.min(n.saturating_sub(2));
-                        self.edit.update(cx, |v, cx| v.set_value(resolved, w, cx));
-                    }
-                    Err(e) => self.message = e.to_string(),
+            Action::Block(choice) => self.accept_block(Some(choice), w, cx),
+            Action::MoveBlock(delta) => self.move_block(delta, w, cx),
+            Action::PickSource(side, line) => {
+                if let Some(editor) = &mut self.resolution {
+                    editor.toggle(side, line);
                 }
-            }
-            Action::MoveBlock(delta) => {
-                if let Ok(blocks) = conflicts::parse(&self.edit.read(cx).value()) {
-                    self.block = self
-                        .block
-                        .saturating_add_signed(delta)
-                        .min(blocks.len().saturating_sub(1));
-                }
+                self.edit.update(cx, |v, cx| v.focus(w, cx));
             }
         }
         cx.notify()
     }
     pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.bare() && bindings::requires_worktree(k) {
+            self.message = Tab::BARE_HINT.into();
+            return;
+        }
         let p = self.t.path.clone();
-        let oid = self.t.oid();
+        let oid = self.t.command_oid().unwrap_or_default().to_owned();
+        if oid.is_empty()
+            && matches!(
+                k,
+                "Copy SHA" | "Pin base" | "Quick compare" | "Highlight path" | "Add to selection"
+            )
+        {
+            self.message = "Select a reference or commit first.".into();
+            return;
+        }
         let branch = self.t.branch();
-        let current = self
-            .t
-            .selected()
+        let reference = self.t.command_ref();
+        let local = reference.filter(|r| r.kind == RefKind::Local);
+        let current = if let Some(r) = local {
+            r.name.clone()
+        } else if reference.is_none() && self.t.focus != Focus::Refs {
+            self.t.branch_name().unwrap_or_default().to_owned()
+        } else {
+            String::new()
+        };
+        let tag = reference
+            .filter(|r| r.kind == RefKind::Tag)
             .map(|r| r.name.clone())
-            .unwrap_or_else(|| branch.clone());
-        let target = self
-            .t
-            .selected()
+            .unwrap_or_default();
+        let target = reference
             .map(|r| r.full_name.clone())
             .unwrap_or_else(|| oid.clone());
         let remote = self.t.remote();
@@ -1210,14 +1592,65 @@ impl Gitik {
             .as_ref()
             .and_then(|s| s.upstream.clone())
             .unwrap_or_else(|| format!("{remote}/{branch}"));
+        let track = match local {
+            Some(r) => r
+                .upstream
+                .clone()
+                .unwrap_or_else(|| format!("{remote}/{}", r.name)),
+            None if current.is_empty() => String::new(),
+            None => upstream.clone(),
+        };
         let mut prompt = |s: &mut Self, fields| s.action(Action::Prompt(k, fields), w, cx);
         match k {
             "Cancel" => self.cancel(w, cx),
+            "Copy report" => {
+                if let Some(Menu::Notice(_, text)) = &self.menu {
+                    self.action(Action::Copy(text.clone()), w, cx);
+                }
+            }
             "Accept" => self.submit(w, cx),
             "Open repository" => self.choose(w, cx),
+            "Open in editor" | "Terminal here" | "Reveal in folder" => self.external(k, w, cx),
+            "Choose editor" | "Choose terminal" => {
+                self.choose_tool(k == "Choose editor", false, w, cx)
+            }
             "Open folder" => prompt(self, vec![("Repository folder", blank)]),
+            "Find recent repository" => self.run("Repositories", w, cx),
+            "Repository actions" | "Pin recent repository" | "Fetch repository" => {
+                self.recent_action(k, w, cx)
+            }
             "New tab" => self.home(w, cx),
+            "Close other tabs" => self.close_others(p, w, cx),
+            "Pin tab" => self.action(Action::Pin(p), w, cx),
+            "Repository groups" => self.pick_group(w, cx),
+            "Change repository group" if !p.as_os_str().is_empty() => {
+                self.action(Action::EditGroup(p), w, cx)
+            }
+            "Change repository group" if self.projects.active().is_some() => {
+                self.recent_action(k, w, cx)
+            }
+            "Change repository group" => self.list(
+                k,
+                self.db
+                    .paths(false)
+                    .into_iter()
+                    .map(|p| (p.display().to_string(), Action::EditGroup(p)))
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Fetch group" => self.confirm_group(w, cx),
+            "Refresh" if self.t.key.is_empty() => self.scan_projects(w, cx),
             "Close tab" => self.close_tab(p, w, cx),
+            "Stop clone" => {
+                if let Some(job) = &self.cloning {
+                    if !job.control.cancel() && job.control.phase() == ops::ClonePhase::Checkout {
+                        self.message = "Checkout is already running. Wait for it to finish.".into();
+                    }
+                } else {
+                    self.message = "No clone is running.".into();
+                }
+            }
             "Clone" => prompt(
                 self,
                 vec![
@@ -1227,13 +1660,32 @@ impl Gitik {
                     ("Depth (optional)", blank),
                 ],
             ),
-            "Initialize" => prompt(
-                self,
-                vec![
-                    ("Destination folder", blank),
-                    ("Initial branch", "main".into()),
-                ],
-            ),
+            "Initialize" => {
+                let ticket = self.ui_seq;
+                self.worker(
+                    w,
+                    cx,
+                    || Ok(ops::initial_branch()),
+                    move |s, result, w, cx| {
+                        if ticket == s.ui_seq {
+                            s.action(
+                                Action::Prompt(
+                                    "Initialize",
+                                    vec![
+                                        ("Destination folder", blank),
+                                        (
+                                            "Initial branch",
+                                            result.unwrap_or_else(|_| "main".into()),
+                                        ),
+                                    ],
+                                ),
+                                w,
+                                cx,
+                            );
+                        }
+                    },
+                );
+            }
             "Pin repository" | "Forget repository" => self.list(
                 k,
                 self.db
@@ -1263,9 +1715,126 @@ impl Gitik {
                 w,
                 cx,
             ),
-            "Refresh" => self.refresh(w, cx),
-            "Commands" => self.menu_commands("Commands", COMMANDS, w, cx),
+            "Refresh" => {
+                if self.t.working && self.t.viewing {
+                    if self.t.collision {
+                        self.working(w, cx);
+                    } else {
+                        self.t.recheck_file = true;
+                    }
+                }
+                self.refresh(w, cx);
+            }
+            "Commands" => self.palette(w, cx),
+            "Reopen tab" => {
+                if let Some(p) = self.last.clone() {
+                    self.open(p, w, cx)
+                }
+            }
+            "Recent tab" | "Previous recent tab" => {
+                self.cycle_tabs(k == "Previous recent tab", w, cx)
+            }
+            "Focus branches" | "Focus graph" | "Focus files" | "Focus diff" => {
+                if self.t.viewing && matches!(k, "Focus branches" | "Focus graph") {
+                    self.run("Back to graph", w, cx);
+                }
+                match k {
+                    "Focus branches" => {
+                        self.nav_visible = true;
+                        self.t.focus = Focus::Refs;
+                    }
+                    "Focus graph" => self.t.focus = Focus::Graph,
+                    "Focus files" => {
+                        self.info_visible = true;
+                        self.t.focus = Focus::Files;
+                    }
+                    _ if self.t.viewing => self.t.focus = Focus::Diff,
+                    _ => self.navigate_key(bindings::Navigation::Activate, w, cx),
+                }
+                self.focus.focus(w, cx);
+            }
+            "Center node" => self.center(),
+            "Column settings" => {
+                if !self.columns.dismiss() {
+                    self.columns.picker = Some(0);
+                }
+            }
+            "Edit commit message" => {
+                if self.t.working && self.draft_key.is_some() {
+                    self.info_visible = true;
+                    self.draft.update(cx, |d, cx| d.focus(w, cx));
+                }
+            }
+            "Filter branches" => self.run("Find branch", w, cx),
+            "Next match" | "Previous match" => self.next_text(k == "Previous match", w, cx),
+            "Find file" => self.list(
+                "Find file",
+                self.t
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (f.path.clone(), Action::File(i)))
+                    .collect(),
+                w,
+                cx,
+            ),
+            "Next file" | "Previous file" => self.adjacent_file(k == "Next file", w, cx),
+            "Previous conflict" | "Next conflict" => self.action(
+                Action::MoveBlock(if k == "Next conflict" { 1 } else { -1 }),
+                w,
+                cx,
+            ),
+            "Save resolution" => self.submit(w, cx),
+            "Accept selected lines" => self.accept_block(None, w, cx),
+            "Toggle base" => {
+                if let Some(editor) = &mut self.resolution {
+                    editor.base = !editor.base;
+                }
+            }
+            "Accept current"
+            | "Accept incoming"
+            | "Accept both"
+            | "Accept base"
+            | "Accept incoming first" => self.action(
+                Action::Block(match k {
+                    "Accept current" => Choice::Current,
+                    "Accept base" => Choice::Base,
+                    "Accept incoming" => Choice::Incoming,
+                    "Accept both" => Choice::Both,
+                    _ => Choice::IncomingFirst,
+                }),
+                w,
+                cx,
+            ),
+            "Move step up" | "Move step down" => self.action(
+                Action::Reorder(if k == "Move step up" { -1 } else { 1 }),
+                w,
+                cx,
+            ),
             "Actions" if self.t.focus == Focus::Refs => self.nav_menu(self.t.explorer.row, w, cx),
+            "Rebase selection" | "Squash selection" | "Fixup selection" => {
+                self.rebase_selection(k, w, cx)
+            }
+            "Actions"
+                if matches!(self.t.request, Some(Review::Selection { .. }))
+                    && self.t.selected_rows().len() > 1 =>
+            {
+                self.menu_commands(
+                    "Commit & branch actions",
+                    &[
+                        "Rebase selection",
+                        "Squash selection",
+                        "Fixup selection",
+                        "Compare",
+                        "Comparison mode",
+                        "Create branch",
+                        "Copy SHA",
+                        "Commands",
+                    ],
+                    w,
+                    cx,
+                )
+            }
             "Actions" => self.menu_commands(
                 "Commit & branch actions",
                 &[
@@ -1276,6 +1845,7 @@ impl Gitik {
                     "Switch",
                     "Merge",
                     "Rebase",
+                    "Rebase selection",
                     "Interactive rebase",
                     "Cherry-pick",
                     "Revert",
@@ -1291,51 +1861,26 @@ impl Gitik {
                     "Show all",
                     "Copy SHA",
                     "Branch labels",
+                    "Terminal here",
+                    "Reveal in folder",
                     "Commands",
                 ],
                 w,
                 cx,
             ),
-            "File actions" => {
-                let mut items = vec![];
-                if self.t.viewing {
-                    items.extend(["Copy selected text", "Select all code", "Copy patch lines"]);
-                }
-                items.extend(["Copy path", "File history", "Blame line"]);
-                if self.t.working
-                    && !self.t.collision
-                    && let Some(file) = self.t.files.get(self.t.file)
-                {
-                    if file.conflict {
-                        items.extend([
-                            "Resolve conflict",
-                            "Use ours",
-                            "Use theirs",
-                            "Use working file",
-                            "Resolve as deleted",
-                        ]);
-                    } else if file.mode == Some(Mode::Staged) {
-                        items.push(if self.t.viewing {
-                            "Unstage hunk"
-                        } else {
-                            "Unstage"
-                        });
-                    } else {
-                        if self.t.viewing {
-                            items.extend(["Stage hunk", "Discard hunk"]);
-                        } else {
-                            items.push("Stage");
-                        }
-                        items.push("Discard");
-                    }
-                }
-                self.menu_commands("File actions", &items, w, cx)
-            }
+            "File actions" => self.file_menu(None, w, cx),
             "Settings" => self.open_preferences(w, cx),
             "Activity logs" => self.open_activity(w, cx),
             "Undo" => self.prepare(Op::Undo, w, cx),
             "Redo" => self.prepare(Op::Redo, w, cx),
             "Fetch all" | "Fetch" => self.prepare(Op::FetchAll, w, cx),
+            "Last fetch" => {
+                if let Some(text) = self.transfers.report(&self.t.path) {
+                    self.dialog(Menu::Notice("Last fetch".into(), text.to_string()), w, cx);
+                } else {
+                    self.message = "No fetch report for this repository in this session.".into();
+                }
+            }
             "Pull mode" => {
                 self.pull_picker = self
                     .pull_picker
@@ -1375,8 +1920,13 @@ impl Gitik {
                 };
                 self.save("density", self.density.to_string());
             }
-            "Larger text" | "Smaller text" => {
-                self.font = (self.font + if k == "Larger text" { 1. } else { -1. }).clamp(11., 19.);
+            "Larger text" | "Smaller text" | "Reset text size" => {
+                self.font = match k {
+                    "Larger text" => self.font + 1.,
+                    "Smaller text" => self.font - 1.,
+                    _ => 13.,
+                }
+                .clamp(11., 19.);
                 self.save("font", self.font.to_string());
             }
             "Toggle sidebar" => {
@@ -1402,6 +1952,7 @@ impl Gitik {
                 if k == "Reset layout" {
                     self.side = 0.;
                     self.inspector = 0.;
+                    self.diff_inspector = 0.;
                 } else {
                     self.step_panel(k.ends_with("sidebar"), d, w);
                 }
@@ -1411,7 +1962,20 @@ impl Gitik {
             "Copy selected text" => self.copy_diff(false, w, cx),
             "Copy patch lines" => self.copy_diff(true, w, cx),
             "Select all code" => self.select_code(),
+            "File view" => self.toggle_file_view(w, cx),
+            "Expand context" | "Collapse context" => {
+                self.context_lines(k == "Expand context", w, cx)
+            }
+            "Toggle split" if self.t.reader.full.is_some() => self.toggle_file_view(w, cx),
+            "Word wrap" => {
+                self.wrap = !self.wrap;
+                self.save("wrap", if self.wrap { "yes" } else { "no" });
+            }
             "Toggle split" => {
+                self.end_patch_search(w, cx);
+                let restored = self.t.patch_selection(self.split).and_then(|sel| {
+                    sel.relocate(&self.t.diff, self.split, &self.t.diff, !self.split)
+                });
                 self.t.reader.clear();
                 self.t.anchor = None;
                 let old = self
@@ -1432,6 +1996,10 @@ impl Gitik {
                         })
                         .is_none_or(|line| line.kind != '-');
                 self.save("split", if self.split { "yes" } else { "no" });
+                if let Some(selection) = restored {
+                    self.t.right = selection.right;
+                    self.t.reader.selection = Some(selection);
+                }
                 if let Some(old) = old {
                     self.t.cursor = (0..self.t.diff.count(self.split))
                         .find(|&i| {
@@ -1441,9 +2009,10 @@ impl Gitik {
                                 .is_some_and(|l| (l.hunk, l.offset) == old)
                         })
                         .unwrap_or(0);
-                    self.t
-                        .code
-                        .scroll_to_item(self.t.cursor, ScrollStrategy::Nearest);
+                    self.t.code.scroll_to_item(
+                        self.t.reader.wrap.visual(self.t.cursor),
+                        ScrollStrategy::Nearest,
+                    );
                 }
             }
             "Toggle tree" => {
@@ -1470,37 +2039,73 @@ impl Gitik {
                     }
                 }
             }
-            "Assign shortcut" => self.list(
-                "Assign shortcut",
-                COMMANDS
-                    .iter()
-                    .map(|&label| (self.binding_label(label), Action::Bind(label)))
-                    .collect(),
-                w,
-                cx,
-            ),
-            "Shortcuts" => self.dialog(
-                Menu::Notice("Keyboard shortcuts".into(), self.binding_help()),
-                w,
-                cx,
-            ),
+            "Assign shortcut" => self.show_shortcuts(true, w, cx),
+            "Shortcuts" => self.show_shortcuts(false, w, cx),
+            "Open keymap" => self.open_shortcuts_file(cx),
+            "Reload shortcuts" => self.reload_shortcuts(cx),
             "Details" => self.dialog(Menu::Notice("Activity".into(), self.message.clone()), w, cx),
+            "Repository problem" => self.dialog(
+                Menu::Notice("Repository unavailable".into(), self.t.health.details()),
+                w,
+                cx,
+            ),
             "Focus next panel" | "Focus previous panel" => {
-                self.advance_focus(k == "Focus previous panel")
+                let reverse = k == "Focus previous panel";
+                let previous = self.t.focus;
+                self.advance_focus(reverse);
+                if self.t.working
+                    && self.info_visible
+                    && !self.t.viewing
+                    && self.draft_key.is_some()
+                    && (if reverse { self.t.focus } else { previous }) == Focus::Files
+                {
+                    self.t.focus = Focus::Files;
+                    self.draft.update(cx, |d, cx| d.focus(w, cx));
+                }
             }
             "Dismiss" => self.message.clear(),
-            "Mark reviewed" => self.mark(false, w, cx),
+            "Mark reviewed" => self.mark(None, w, cx),
+            "Retry saving reviews" => self.retry_reviews(),
+            "Retry saving drafts" => self.retry_drafts(w, cx),
+            "Update review" => self.update_review(w, cx),
+            "Review changes since update" => self.show_review_update(w, cx),
+            "Compare moved revisions" => self.compare_revisions(w, cx),
+            "Filter review" => self.progress_filter(self.t.progress.filter.next(), w, cx),
+            "All review files" => self.progress_filter(progress::Filter::All, w, cx),
+            "Unreviewed" => self.progress_filter(progress::Filter::Unread, w, cx),
+            "Changed since review" => self.progress_filter(progress::Filter::Changed, w, cx),
+            "Stop locating" => self.t.stop_jump(),
+            "Back to graph" if self.t.history.busy() => self.t.stop_jump(),
             "Back to graph" => {
+                // A temporary full-width diff must not leave keyboard focus
+                // (or the selected working file) behind a hidden inspector.
+                self.info_visible = true;
+                if self.t.working && self.t.stale {
+                    self.working(w, cx);
+                    return;
+                }
+                self.leave_file_view();
                 self.patch_seq += 1;
-                self.t.reader = Default::default();
-                self.t.syntax = Default::default();
-                self.t.anchor = None;
+                self.t.clear_patch();
                 self.t.viewing = false;
-                self.t.focus = Focus::Graph;
+                self.t.focus = if self.t.working || self.t.linked.is_some() {
+                    Focus::Files
+                } else {
+                    Focus::Graph
+                };
                 self.focus.focus(w, cx);
             }
             "Working tree" => self.working(w, cx),
+            "Worktree changes" => self.changes_picker(w, cx),
+            "Open previewed worktree" => {
+                if let Some(preview) = &self.t.linked {
+                    self.open(preview.work.root.clone(), w, cx);
+                } else {
+                    self.tree_overview(w, cx);
+                }
+            }
             "Commit graph" => self.select(self.t.row, false, w, cx),
+            "Top of history" | "Newer commits" => self.newer_history(k == "Top of history", w, cx),
             "Go to HEAD" => {
                 if let Some(head) = self.t.head() {
                     self.jump(head, w, cx)
@@ -1508,21 +2113,7 @@ impl Gitik {
                     self.working(w, cx);
                 }
             }
-            "Back" | "Forward" => {
-                let id = if k == "Back" {
-                    self.t.back.pop()
-                } else {
-                    self.t.forward.pop()
-                };
-                if let Some(id) = id {
-                    if k == "Back" {
-                        self.t.forward.push(oid)
-                    } else {
-                        self.t.back.push(oid)
-                    }
-                    self.seek(id, w, cx)
-                }
-            }
+            "Back" | "Forward" => self.navigate_history(k == "Back", w, cx),
             "Date order" | "Topology" => {
                 self.t.topo = k == "Topology";
                 self.save(
@@ -1532,7 +2123,6 @@ impl Gitik {
                 self.refresh(w, cx);
             }
             "Solo" | "Hide branch" | "Show all" | "Stop solo" => self.visibility_command(k, w, cx),
-            "Center" => self.center(),
             "Pan left" => self.t.offset = self.t.offset.saturating_sub(1),
             "Pan right" => {
                 self.t.offset =
@@ -1563,13 +2153,20 @@ impl Gitik {
                 w,
                 cx,
             ),
-            "Find in patch" => prompt(
-                self,
-                vec![("Text to find in this patch", self.search.clone())],
-            ),
-            "Find commit" => prompt(self, vec![("SHA, author or message", self.search.clone())]),
+            "Find in patch" => self.find_text(w, cx),
+            "Search full file" => {
+                self.find_text(w, cx);
+                if self.t.reader.full.is_none() {
+                    self.toggle_file_view(w, cx);
+                }
+            }
+            "Find commit" => self.find_commits(w, cx),
             "Go to parent" | "Compare with parent" => {
                 if let Some(c) = self.t.commits.get(self.t.row) {
+                    if c.parents.is_empty() {
+                        self.message = "This commit has no parent in the available history.".into();
+                        return;
+                    }
                     let items = c
                         .parents
                         .iter()
@@ -1661,6 +2258,7 @@ impl Gitik {
                     ("To", if self.t.pin.is_some() { oid } else { h }),
                 ],
             ),
+            "Comparison mode" => self.comparison_mode(w, cx),
             "Swap sides" => match self.t.request.clone() {
                 Some(Review::Branch { base, tip, .. }) => self.review(
                     Review::Branch {
@@ -1677,7 +2275,7 @@ impl Gitik {
                 _ => self.message = "Choose two trees or branches first".into(),
             },
             "Resume review" => self.restore_review(w, cx),
-            "Reset review marks" => self.clear_marks(),
+            "Reset review marks" => self.clear_marks(w, cx),
             "Choose merge base" => {
                 if let Some(c) = &self.t.comparison
                     && let Review::Branch { base, tip, .. } = &c.request
@@ -1717,14 +2315,32 @@ impl Gitik {
                 }
             }
             "All tracked changes" => self.review(Review::Worktree(Mode::Combined), w, cx),
-            "Before push" => self.review(
-                Review::Push {
-                    source: h,
-                    destination: upstream,
-                },
-                w,
-                cx,
-            ),
+            "Before push" | "Push" => self.before_push(w, cx),
+            "Change push target" => self.choose_push_target(true, w, cx),
+            "Check push result" => self.check_push_result(w, cx),
+            "Dismiss push warning" => self.t.uncertain_push = None,
+            "Push failure details" => {
+                if let Some((_, text)) = &self.t.uncertain_push {
+                    self.dialog(Menu::Notice("Push".into(), text.clone()), w, cx);
+                }
+            }
+            "Track destination" => {
+                if let Some(review) = self.t.push_review.as_mut() {
+                    review.set_upstream = !review.set_upstream;
+                }
+            }
+            "Check remote" => {
+                if let Some(review) = self.t.push_review.clone()
+                    && self.t.comparison.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.push_state,
+                            Some(read::PushState::FastForward | read::PushState::Unknown)
+                        )
+                    })
+                {
+                    self.prepare(Op::Publish(review), w, cx);
+                }
+            }
             "Create branch" => self.start_branch(w, cx),
             "Create branch at revision" => prompt(
                 self,
@@ -1733,14 +2349,21 @@ impl Gitik {
                     ("Start at", target),
                 ],
             ),
+            "Check out selection" => {
+                if let Some(Action::Ref(i)) = self.t.nav_action(self.t.explorer.row) {
+                    self.checkout_reference(i, w, cx);
+                } else {
+                    self.message = "Choose a branch first.".into();
+                }
+            }
             "Switch" | "Delete branch" | "Remove upstream" => {
                 prompt(self, vec![("Local branch", current)])
             }
-            "Rename branch" => prompt(self, vec![("Local branch", current), ("New name", blank)]),
-            "Set upstream" => prompt(
+            "Rename branch" => prompt(
                 self,
-                vec![("Local branch", current), ("Upstream", upstream)],
+                vec![("Local branch", current.clone()), ("New name", current)],
             ),
+            "Set upstream" => prompt(self, vec![("Local branch", current), ("Upstream", track)]),
             "Create tag" => prompt(self, vec![("Tag name", blank), ("Target", target)]),
             "Annotated tag" | "Signed tag" => prompt(
                 self,
@@ -1750,8 +2373,8 @@ impl Gitik {
                     ("Message", blank),
                 ],
             ),
-            "Delete tag" => prompt(self, vec![("Tag name", current)]),
-            "Push tag" => prompt(self, vec![("Remote", remote), ("Tag", current)]),
+            "Delete tag" => prompt(self, vec![("Tag name", tag)]),
+            "Push tag" => prompt(self, vec![("Remote", remote), ("Tag", tag)]),
             "Add worktree" => prompt(
                 self,
                 vec![
@@ -1769,6 +2392,17 @@ impl Gitik {
             "Stash" | "Stash including untracked" | "Stash keeping index" => {
                 prompt(self, vec![("Message", format!("WIP on {branch}"))])
             }
+            "Stash selected files" => match self.working_selection(k) {
+                Err(e) => self.message = e.to_string(),
+                Ok((paths, _)) => prompt(
+                    self,
+                    vec![(
+                        "Message",
+                        format!("WIP on {branch} ({} files)", paths.len()),
+                    )],
+                ),
+            },
+            "Restore file from stash" => self.choose_stash(w, cx),
             "Stashes" => self.list(
                 k,
                 self.t
@@ -1778,6 +2412,10 @@ impl Gitik {
                     .flat_map(|(i, r)| {
                         [
                             (format!("Apply    {}", r.subject), Action::Stash(i, false)),
+                            (
+                                format!("Restore file    {}", r.subject),
+                                Action::StashFiles(i, r.oid.clone()),
+                            ),
                             (format!("Pop    {}", r.subject), Action::Stash(i, true)),
                             (
                                 format!("Restore index    {}", r.subject),
@@ -1811,7 +2449,7 @@ impl Gitik {
                     self.t
                         .modules
                         .first()
-                        .map(|v| v.path.clone())
+                        .and_then(|v| v.link.path_buf().ok()?.into_os_string().into_string().ok())
                         .unwrap_or_default(),
                 )],
             ),
@@ -1834,13 +2472,13 @@ impl Gitik {
             "Change remote URL" => prompt(self, vec![("Name", remote), ("URL", blank)]),
             "Rename remote" => prompt(self, vec![("Remote", remote), ("New name", blank)]),
             "Repository identity" => prompt(self, vec![("Name", blank.clone()), ("Email", blank)]),
-            "Push" | "Push with lease" | "Delete remote branch" => {
+            "Push with lease" | "Delete remote branch" => {
                 let (remote, branch) = upstream
                     .split_once('/')
                     .map(|(a, b)| (a.to_owned(), b.to_owned()))
                     .unwrap_or((remote, branch));
                 let mut fields = vec![("Remote", remote), ("Destination branch", branch)];
-                if k != "Push" {
+                {
                     fields.push((
                         "Expected remote OID",
                         self.t
@@ -1890,7 +2528,7 @@ impl Gitik {
                 Err(e) => self.message = e.to_string(),
             },
             "Clear history" => {
-                if !self.writing {
+                if !self.writing() {
                     self.dialog(Menu::Clear, w, cx);
                 }
             }
@@ -1925,11 +2563,21 @@ impl Gitik {
                     Err(e) => s.message = e.to_string(),
                 },
             ),
-            "Stage" | "Unstage" | "Stage all" | "Unstage all" | "Stage hunk" | "Unstage hunk"
-            | "Discard" | "Discard hunk" => self.file_op(k, w, cx),
-            "Amend" => self.amend = !self.amend,
+            "Stage" | "Unstage" | "Stage file" | "Unstage file" | "Stage all" | "Unstage all"
+            | "Stage hunk" | "Unstage hunk" | "Discard" | "Discard hunk" | "Stage lines"
+            | "Unstage lines" | "Discard lines" => self.file_op(k, w, cx),
+            "Amend" => self.toggle_amend(w, cx),
             "Sign commit" => self.sign = !self.sign,
             "Commit" => {
+                if self.draft_key.is_none() {
+                    self.message = if self.draft_unavailable {
+                        "Cannot read the commit draft. Retry before committing."
+                    } else {
+                        "Waiting for repository metadata."
+                    }
+                    .into();
+                    return;
+                }
                 let message = self.draft.read(cx).value().to_string();
                 if !message.trim().is_empty() && self.t.working {
                     self.prepare(
@@ -1949,11 +2597,23 @@ impl Gitik {
                 if let Some(s) = &self.t.status {
                     let mut entries = Vec::new();
                     for group in &s.collisions {
-                        for (i, a) in group.iter().enumerate() {
-                            for b in group.iter().skip(i + 1) {
+                        if group.iter().any(|name| name.ends_with('/')) {
+                            entries.push((
+                                format!("Review   {}", group.join("   ·   ")),
+                                Action::AliasedFolders(group.join("\n")),
+                            ));
+                        } else if let [a, b] = group.as_slice() {
+                            entries.push((
+                                format!("{a}   ↔   {b}"),
+                                Action::Indexed(a.clone(), b.clone()),
+                            ));
+                        } else {
+                            // Keep the picker linear for many spellings of one path.
+                            let names: std::sync::Arc<[String]> = group.clone().into();
+                            for (i, name) in group.iter().enumerate() {
                                 entries.push((
-                                    format!("{a}   ↔   {b}"),
-                                    Action::Indexed(a.clone(), b.clone()),
+                                    format!("{name}   ↔   Choose…"),
+                                    Action::IndexedAgainst(names.clone(), i),
                                 ));
                             }
                         }
@@ -1961,12 +2621,16 @@ impl Gitik {
                     if entries.is_empty() {
                         self.message = "No path collisions detected".into();
                     } else {
-                        self.list("Path collisions · Compare index entries", entries, w, cx);
+                        self.list("Path collisions · Review index entries", entries, w, cx);
                     }
                 }
             }
             "Resolve conflict" | "Use ours" | "Use theirs" | "Use working file"
             | "Resolve as deleted" => {
+                if self.t.linked.is_some() {
+                    self.message = "Open the worktree to resolve its conflicts.".into();
+                    return;
+                }
                 let Some(path) = self
                     .t
                     .file_path()
@@ -1976,38 +2640,24 @@ impl Gitik {
                     return;
                 };
                 if k == "Resolve conflict" {
-                    self.original.clear();
-                    self.worker(
-                        w,
-                        cx,
-                        move || Ok((path.clone(), ops::conflict_bytes(&p, &path)?)),
-                        |s, r, w, cx| match r {
-                            Ok((path, bytes))
-                                if Some(path.clone()) == s.t.file_path()
-                                    && !bytes.contains(&0)
-                                    && std::str::from_utf8(&bytes).is_ok() =>
-                            {
-                                let text = String::from_utf8_lossy(&bytes).to_string();
-                                s.block = 0;
-                                s.original = bytes;
-                                s.edit.update(cx, |v, cx| v.set_value(text, w, cx));
-                                s.dialog(Menu::Conflict, w, cx);
-                                s.edit.update(cx, |v, cx| v.focus(w, cx));
-                            }
-                            _ => s.menu_commands(
-                                "Resolve file",
-                                &[
-                                    "Use ours",
-                                    "Use theirs",
-                                    "Use working file",
-                                    "Resolve as deleted",
-                                ],
-                                w,
-                                cx,
-                            ),
-                        },
-                    );
+                    self.open_conflict(path, w, cx);
                 } else {
+                    if k == "Resolve as deleted"
+                        && let Some(editor) = &mut self.resolution
+                        && (editor.dirty || (editor.present[1] && editor.present[2]))
+                    {
+                        editor.warning =
+                            "Deletion requires a missing side and no unsaved edits.".into();
+                        return;
+                    }
+                    if k == "Use working file"
+                        && let Some(editor) = &mut self.resolution
+                        && !editor.can_stage()
+                    {
+                        editor.warning =
+                            "Resolve all blocks and save the result before staging.".into();
+                        return;
+                    }
                     self.prepare(
                         Op::Resolve {
                             path,
@@ -2023,67 +2673,54 @@ impl Gitik {
                     );
                 }
             }
-            "File history" | "Blame line" => {
-                let Some(item) = self.t.item() else { return };
-                let path = item.path.clone();
-                let line = self.t.diff.row(self.split, self.t.cursor, self.t.right);
-                let old =
-                    line.is_some_and(|v| v.new.is_none() || (!self.t.right && v.old.is_some()));
-                let path = self
-                    .t
-                    .patch_file
-                    .as_ref()
-                    .map(|f| if old { f.old_path() } else { &f.raw_path })
-                    .unwrap_or(path.as_bytes())
-                    .to_vec();
-                let rev = self
-                    .t
-                    .comparison
-                    .as_ref()
-                    .and_then(|c| if old { c.from.clone() } else { c.to.clone() })
-                    .unwrap_or(h);
-                let n = line
-                    .and_then(|v| if old { v.old } else { v.new })
-                    .unwrap_or(1);
-                self.worker(
-                    w,
-                    cx,
-                    move || {
-                        if k == "File history" {
-                            read::file_history_bytes(&p, &rev, &path, 500)
-                        } else {
-                            read::blame_bytes(&p, &rev, &path, n).map(|v| vec![v])
-                        }
-                    },
-                    move |s, r, w, cx| s.commit_list(k, r, w, cx),
-                );
-            }
+            "File history" | "Blame line" => self.source_history(k, w, cx),
             "Copy SHA" => self.action(Action::Copy(oid), w, cx),
             "Copy path" => {
                 if let Some(item) = self.t.item() {
                     self.action(Action::Copy(item.path.clone()), w, cx)
                 }
             }
-            "Pick" | "Edit" | "Fixup" | "Drop" | "Reword" | "Squash" => {
-                if let Some(step) = self.rebase.get_mut(self.pick) {
-                    if matches!(k, "Reword" | "Squash") {
-                        let subject = step.subject.clone();
-                        let pick = self.pick;
-                        prompt(self, vec![("Commit message", subject)]);
-                        self.pick = pick;
-                    } else {
-                        step.action = match k {
-                            "Edit" => Step::Edit,
-                            "Fixup" => Step::Fixup,
-                            "Drop" => Step::Drop,
-                            _ => Step::Pick,
-                        };
-                    }
-                }
-            }
+            "Pick" | "Edit" | "Fixup" | "Drop" | "Reword" | "Squash" => self.change_step(k, w, cx),
             "Next hunk" | "Previous hunk" => self.hunk(k == "Next hunk"),
             _ => self.message = format!("Unavailable command: {k}"),
         }
         cx.notify()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, filtered_options};
+
+    #[test]
+    fn exact_command_precedes_a_remote_or_partial_match_in_help_and_palette() {
+        let options = [
+            (
+                "Delete remote branch".into(),
+                Action::Run("Delete remote branch"),
+            ),
+            (
+                "Delete branch     Alt+9".into(),
+                Action::Run("Delete branch"),
+            ),
+            (
+                "Graph   Create branch   branch.create".into(),
+                Action::Bind("Create branch"),
+            ),
+            (
+                "Graph   Create branch at revision".into(),
+                Action::Bind("Create branch at revision"),
+            ),
+        ];
+        assert_eq!(filtered_options(&options, " DELETE  branch ", true), [1, 0]);
+        assert_eq!(
+            filtered_options(&options, "delete remote branch", true),
+            [0]
+        );
+        assert_eq!(filtered_options(&options, "delete br", true), [1, 0]);
+        assert_eq!(filtered_options(&options, "branch.create", true), [2]);
+        assert_eq!(filtered_options(&options, "Alt+9", true), [1]);
+        assert_eq!(filtered_options(&options, "delete branch", false), [0, 1]);
+        assert_eq!(filtered_options(&options, "", true), [0, 1, 2, 3]);
     }
 }

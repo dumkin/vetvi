@@ -1,6 +1,7 @@
 """Set one isolated test preference and compare the demo's Git state before and after."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ import sqlite3
 import fixtures
 
 
-def snapshot(repo):
+def snapshot(repo, demo=True):
     def digest(*args):
         return hashlib.sha256(fixtures.run(repo, "--no-optional-locks", *args)).hexdigest()
 
@@ -21,30 +22,140 @@ def snapshot(repo):
         "index": digest("ls-files", "--stage", "-z"),
         "status": digest("status", "--porcelain=v2", "-z"),
         "tracked_edits": digest("diff", "--no-ext-diff", "--no-textconv", "--binary"),
-        "untracked_edit": hashlib.sha256((repo / "docs/shortcuts.md").read_bytes()).hexdigest(),
+        "untracked_edit": hashlib.sha256((repo / "docs/shortcuts.md").read_bytes()).hexdigest() if demo else None,
     }
+
+
+def file_sweep(repo):
+    """One warmup plus 250 distinct files with the same diff shape."""
+    fixtures.init(repo)
+    fixtures.run(repo, "commit", "--allow-empty", "-m", "Start")
+    files = [repo / f"feature_{n:03}.rs" for n in range(251)]
+    for n, path in enumerate(files):
+        rows = [f"pub const FEATURE_{n:03}_{j:03}: u32 = {j};\n" for j in range(120)]
+        fixtures.write(path, "".join(rows))
+    fixtures.run(repo, "add", "--", ".")
+    fixtures.run(repo, "commit", "-m", "Add features")
+    # Keep the commit action visible as the working-tree color marker in
+    # both builds. The unstaged section precedes this single staged path.
+    fixtures.write(repo / "staged.txt", "Sentinel for the preview-only run\n")
+    fixtures.run(repo, "add", "--", "staged.txt")
+    for n, path in enumerate(files):
+        rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for j in (6, 90):
+            rows[j] = f"pub const FEATURE_{n:03}_{j:03}: u32 = {1000 + j};\n"
+        fixtures.write(path, "".join(rows))
+
+
+def scroll_sample(repo):
+    """Enough history and source lines to scroll past a graph page and back."""
+    fixtures.init(repo)
+    commits = bytearray()
+    for i in range(4096):
+        subject = f"Update sample {i}"
+        commits.extend(f"commit refs/heads/main\ncommitter Test <test@example.invalid> {1750000000+i} +0000\n"
+                       f"data {len(subject)}\n{subject}\n\n".encode())
+    fixtures.run(repo, "fast-import", "--quiet", data=commits)
+    sample = repo / "example.rs"
+    fixtures.write(sample, "// sample\n")
+    fixtures.run(repo, "add", "--", "example.rs")
+    fixtures.run(repo, "commit", "-m", "Start file")
+    fixtures.write(repo / "staged.txt", "Keep the commit action visible\n")
+    fixtures.run(repo, "add", "--", "staged.txt")
+    lines = "".join(f'pub const VALUE_{n}: &str = "feature {n}";\n' for n in range(5000))
+    fixtures.write(sample, "// sample\n" + lines)
 
 
 def seed(profile, theme):
     profile.mkdir()
     if theme == "auto":
         return
-    with sqlite3.connect(profile / "profile.sqlite3") as db:
-        db.execute("CREATE TABLE prefs(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+    # Use the app's complete schema. A partial database exercises temporary
+    # profile recovery instead of the requested theme and persistence.
+    schema = fixtures.ROOT / "crates/gitik-app/src/profile-v1.sql"
+    with closing(sqlite3.connect(profile / "profile.sqlite3")) as db, db:
+        db.executescript(schema.read_text(encoding="utf-8"))
         db.execute("INSERT INTO prefs VALUES('theme', ?)", (theme,))
-    db.close()
+
+
+def check_profile(profile):
+    uri = (profile / "profile.sqlite3").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        fixtures.check(db.execute("PRAGMA user_version").fetchone() == (1,),
+                       "The exercise used an incompatible profile")
+        fixtures.check(db.execute("SELECT 1 FROM repos LIMIT 1").fetchone(),
+                       "Gitik did not remember the test repository")
+
+
+
+# One physical file per pair, two different blobs in the index. The extra
+# path verifies that it is safe to keep working on unrelated changes.
+def case_fixture(output, phase):
+    repo = output / "aliases"
+    ordinary = "00-independent.txt"
+    pairs = [(f"headers/firewall/xt_{key}.h", f"headers/firewall/xt_{key.lower()}.h")
+             for key in ("CONNMARK", "DSCP", "MARK", "RATEEST", "TCPMSS", "ECN", "TTL", "HL")]
+    pairs.extend((f"net/xt_{key}.c", f"net/xt_{key.lower()}.c")
+                 for key in ("DSCP", "HL", "RATEEST", "TCPMSS"))
+    pairs.append(("tools/models/A+lock+poonceLock.litmus", "tools/models/A+lock+pooncelock.litmus"))
+    if phase == "aliases":
+        fixtures.init(repo)
+        fixtures.write(repo / ordinary, "original\n")
+        fixtures.run(repo, "add", "--", ordinary)
+        entries = bytearray()
+        for upper, lower in pairs:
+            for name in (upper, lower):
+                text = f"/* Separate version: {name} */\n".encode()
+                oid = fixtures.git(repo, "hash-object", "-w", "--stdin", data=text)
+                entries.extend(f"100644 {oid}\t{name}\0".encode())
+            fixtures.write(repo / upper, f"/* Separate version: {upper} */\n")
+            fixtures.check((repo / lower).exists(), "This exercise needs a case-insensitive volume")
+        fixtures.run(repo, "-c", "core.ignorecase=false", "update-index", "-z", "--index-info", data=entries)
+        fixtures.run(repo, "commit", "-m", "Distinct paths in one checkout")
+        fixtures.write(repo / ordinary, "independent edit\n")
+    changed = fixtures.run(repo, "--no-optional-locks", "diff", "--cached", "--name-only", "-z")
+    expected = ordinary.encode() + b"\0" if phase == "independent" else b""
+    fixtures.check(changed == expected, "Unexpected staged paths in case fixture")
+    for upper, lower in pairs:
+        fixtures.check((repo / upper).read_bytes() == f"/* Separate version: {upper} */\n".encode(),
+                       "Alias contents changed")
+    listing = fixtures.run(repo, "ls-files", "--stage", "-z", "--", "headers", "net", "tools")
+    fixtures.check(listing.count(b"\0") == 2 * len(pairs), "Missing alias entries")
+    state = {"head": fixtures.git(repo, "rev-parse", "HEAD"),
+             "pairs": len(pairs), "index_pairs": hashlib.sha256(listing).hexdigest(),
+             "independent": (repo / ordinary).read_text(encoding="utf-8")}
+    if phase != "aliases":
+        fixtures.check(state == json.loads((output / "aliases.json").read_text(encoding="utf-8")),
+                       "Alias protection changed unrelated state")
+    fixtures.save(output / f"{phase}.json", state)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("before", "after", "recovery", "created", "undone", "redone"))
+    parser.add_argument("phase", choices=("before", "after", "recovery", "created", "undone", "redone",
+                                          "aliases", "protected", "independent"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--theme", choices=("auto", "dark", "light"), default="auto")
+    generated = parser.add_mutually_exclusive_group()
+    generated.add_argument("--files", action="store_true")
+    generated.add_argument("--scroll", action="store_true")
     args = parser.parse_args()
     repo = fixtures.ROOT / "target/fixtures/demo"
-    expected = json.loads(repo.with_suffix(".json").read_text(encoding="utf-8"))["results"]["demo"]
     output = args.output.resolve(strict=True)
     fixtures.ENV.update(fixtures.isolated(output / "home"))
+    demo = not (args.files or args.scroll)
+    if not demo:
+        if args.phase not in ("before", "after"):
+            parser.error("--files and --scroll require before or after")
+        repo = output / "sweep"
+        if args.phase == "before":
+            if args.scroll:
+                scroll_sample(repo)
+            else:
+                file_sweep(repo)
+    if args.phase in ("aliases", "protected", "independent"):
+        case_fixture(output, args.phase)
+        return
     if args.phase == "recovery":
         repo = fixtures.init(output / "recovery")
         fixtures.write(repo / "sample.txt", "tracked content\n")
@@ -61,19 +172,22 @@ def main():
         fixtures.check(fixtures.git(repo, "rev-parse", "HEAD") == fixtures.git(repo, "rev-parse", "main"), "Commit moved")
         fixtures.check(not fixtures.git(repo, "--no-optional-locks", "status", "--porcelain"), "Dirty recovery tree")
         return
-    state = snapshot(repo)
+    state = snapshot(repo, demo=demo)
     record = output / f"{args.phase}.json"
     if record.exists():
         parser.error("Choose a fresh test directory")
     fixtures.save(record, state)
     if args.phase == "before":
-        if state["head"] != expected["head"] or state["branch"] != "refs/heads/feat/review":
-            parser.error("The demo checkout no longer matches the fixture")
+        if demo:
+            expected = json.loads(repo.with_suffix(".json").read_text(encoding="utf-8"))["results"]["demo"]
+            if state["head"] != expected["head"] or state["branch"] != "refs/heads/feat/review":
+                parser.error("The demo checkout no longer matches the fixture")
         seed(output / "profile", args.theme)
     else:
         baseline = json.loads((output / "before.json").read_text(encoding="utf-8"))
         if state != baseline:
-            parser.error("Demo changed during a preview-only keyboard route")
+            parser.error("Fixture changed during a preview-only keyboard route")
+        check_profile(output / "profile")
 
 
 if __name__ == "__main__":

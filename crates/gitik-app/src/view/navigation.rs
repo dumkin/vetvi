@@ -34,8 +34,11 @@ impl Gitik {
         let ref_active = matches!(row.kind,Kind::Ref(i) if self.t.refs[i].kind==RefKind::Local && self.t.refs[i].name==branch);
         let current_tree =
             matches!(row.kind,Kind::Worktree(i) if self.t.current_tree(&self.t.worktrees[i]));
-        let selected = self.t.focus == Focus::Refs && self.t.explorer.row == pos
-            || matches!(row.kind,Kind::Ref(i) if self.t.selected_ref==Some(i));
+        let selected = if self.t.focus == Focus::Refs {
+            self.t.explorer.row == pos
+        } else {
+            matches!(row.kind,Kind::Ref(i) if self.t.selected_ref==Some(i))
+        };
         let hidden = row.visible == 0 && row.count > 0;
         let mixed = row.visible > 0 && row.visible < row.count;
         let solo = self.t.solo.as_ref() == Some(&row.key);
@@ -66,6 +69,23 @@ impl Gitik {
         };
         let action = self.t.nav_action(pos)?;
         let mut el = button(("nav-item", pos), action, c, cx)
+            .role(Role::TreeItem)
+            .aria_selected(selected)
+            .when(
+                matches!(row.kind, Kind::Group(_) | Kind::Folder | Kind::Remote),
+                |v| v.aria_expanded(!closed),
+            )
+            .when(c.reader, |v| {
+                v.accessibility_id(format!("sidebar.item.{pos}"))
+            })
+            .when(
+                c.focus == Some(Focus::Refs) && self.t.explorer.row == pos,
+                |v| {
+                    v.aria_active_descendant()
+                        .relative()
+                        .child(context::anchor(cx))
+                },
+            )
             .rounded_none()
             .w_full()
             .h(px(self.density + 2.))
@@ -98,6 +118,13 @@ impl Gitik {
                     row.count.to_string()
                 };
                 details = format!("{}   {}", row.label, row.count);
+                if row.key == "Submodules" {
+                    let count = self.t.modules.iter().filter(|m| m.changed).count();
+                    if count > 0 {
+                        metric = format!("•{count}/{}", row.count);
+                        details.push_str(&format!("   {count} changed"));
+                    }
+                }
                 let create = match row.key.as_str() {
                     "Local" => Some("Create branch"),
                     "Worktrees" => Some("Add worktree"),
@@ -184,7 +211,7 @@ impl Gitik {
                         "Clean" => "✓".into(),
                         "Checking…" => "…".into(),
                         "Open to trust" | "Unchecked" => "?".into(),
-                        "Unavailable" | "Missing" | "Changed · F5" => "!".into(),
+                        "Unavailable" | "Missing" | "Changed · Refresh" => "!".into(),
                         _ => state
                             .split_once(' ')
                             .map_or(state.clone(), |(n, _)| format!("•{n}")),
@@ -198,8 +225,10 @@ impl Gitik {
                 label = format!("{i} · {}", stash.subject);
                 "archive"
             }
-            Kind::Module(_) => {
-                details = label.clone();
+            Kind::Module(i) => {
+                let module = self.t.modules.get(i)?;
+                details = module.details();
+                metric = module.badge(width < 268.);
                 "boxes"
             }
         };
@@ -278,6 +307,13 @@ impl Gitik {
         el = el
             .child(gutter)
             .aria_label(details.clone())
+            .when(active, |v| {
+                v.aria_description(if ref_active {
+                    "Current branch"
+                } else {
+                    "Current worktree"
+                })
+            })
             .when(self.menu.is_none() && !cx.has_active_drag(), |v| {
                 v.tooltip(move |w, cx| Tooltip::new(details.clone()).build(w, cx))
             })
@@ -323,7 +359,9 @@ impl Gitik {
             )));
         }
         if !metric.is_empty() {
-            let color = if header {
+            let color = if metric.starts_with('•') {
+                c.gold
+            } else if header {
                 c.link
             } else if metric == "Clean" || metric == "✓" {
                 c.green
@@ -331,7 +369,6 @@ impl Gitik {
                 || metric.contains("conflict")
                 || metric == "Missing"
                 || metric == "!"
-                || metric.starts_with('•')
             {
                 c.gold
             } else {
@@ -449,16 +486,17 @@ impl Gitik {
                             .bg(rgb(c.bg))
                             .border_1()
                             .border_color(rgb(c.edge))
-                            .child(fill())
-                            .child(mono("B")),
+                            .child(fill()),
                     ),
             )
-            .child(
-                tool("folder", "Working tree", "Working tree", c, cx)
-                    .when(self.t.working, |v| v.bg(rgb(c.select)))
-                    .child(fill())
-                    .child(mono(n).text_color(rgb(c.gold))),
-            )
+            .when(!self.t.bare(), |bar| {
+                bar.child(
+                    tool("folder", "Working tree", "Working tree", c, cx)
+                        .when(self.t.working, |v| v.bg(rgb(c.select)))
+                        .child(fill())
+                        .child(mono(n).text_color(rgb(c.gold))),
+                )
+            })
             .child(
                 tool("git-graph", "Commit graph", "Commit graph", c, cx)
                     .when(!self.t.working, |v| v.bg(rgb(c.select))),

@@ -114,11 +114,9 @@ $after=Invoke-ReviewSession $false
 $after | Set-Content -LiteralPath "$out/review-after.json"
 python -B "$PSScriptRoot/ui_fixture.py" after $out
 if ($LASTEXITCODE -ne 0){throw 'The repository changed during review.'}
+python -B "$PSScriptRoot/acceptance.py" review $out
+if ($LASTEXITCODE -ne 0){throw 'The stored review did not match the expected demo files and cursor.'}
 $stored=$after | ConvertFrom-Json
-if ($before -ne $after -or $stored.marked.Count -ne 1 -or
-    $stored.review[0] -ne 'branch' -or $stored.review[-3] -ne 'true' -or
-    $stored.review[-2] -ne 'true' -or $stored.review[-1] -ne '1' -or
-    $stored.marked[0] -eq $stored.review[-4]){throw 'Comparison, mark, selected file, side or position mismatch.'}
 [ordered]@{sha256=(Get-FileHash $exe).Hash;review=$stored;verified=$true} |
     ConvertTo-Json -Depth 6 |Set-Content -LiteralPath "$out/review.json"
 Write-Output 'Restored comparison, mark, second file, right side and line cursor without changing the demo.'

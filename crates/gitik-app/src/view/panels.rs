@@ -68,34 +68,27 @@ impl Gitik {
         };
         let mut button_group = line()
             .relative()
-            .child(
-                tool(
-                    "arrow-down-to-line",
-                    if labels { label } else { "" },
-                    "Pull",
-                    c,
-                    cx,
-                )
-                .tooltip(move |w, cx| Tooltip::new(mode.label()).build(w, cx)),
-            )
+            .child(tool_help(
+                "arrow-down-to-line",
+                if labels { label } else { "" },
+                "Pull",
+                mode.label(),
+                c,
+                cx,
+            ))
             .child(
                 tool("chevron-down", "", "Pull mode", c, cx)
                     .px(px(2.))
                     .when(self.pull_picker.is_some(), |el| el.bg(rgb(c.select))),
             );
         if let Some(cursor) = self.pull_picker {
-            let mut popup = col()
+            let mut popup = surface(c)
                 .absolute()
                 .top(px(34.))
                 .left(px(-64.))
                 .w(px(288.))
                 .occlude()
                 .p_1()
-                .bg(rgb(c.panel))
-                .rounded_md()
-                .shadow_lg()
-                .border_1()
-                .border_color(rgb(c.edge))
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                     s.pull_picker = None;
                     cx.notify();
@@ -146,6 +139,11 @@ impl Gitik {
             .child(
                 line()
                     .id("exit-settings")
+                    .role(Role::Button)
+                    .aria_label("Back to workspace")
+                    .when(c.hints, |v| {
+                        v.relative().child(hints::hint("Close panel", cx))
+                    })
                     .gap_2()
                     .h(px(38.))
                     .cursor_pointer()
@@ -158,13 +156,20 @@ impl Gitik {
                         cx.notify()
                     })),
             )
-            .child(Input::new(&panel.search))
+            .child(
+                div()
+                    .relative()
+                    .child(Input::new(&panel.search))
+                    .when(c.hints, |v| v.child(hints::hint("Filter panel", cx))),
+            )
             .child(title("PREFERENCES", c).mt_4().mb_2());
         for (i, &(symbol, label)) in SECTIONS.iter().enumerate() {
             let active = search.is_empty() && panel.section == i;
             nav = nav.child(
                 line()
                     .id(("settings-section", i))
+                    .role(Role::Button)
+                    .aria_label(label)
                     .rounded_md()
                     .cursor_pointer()
                     .gap_3()
@@ -172,6 +177,9 @@ impl Gitik {
                     .h(px(38.))
                     .hover(move |el| el.bg(rgb(c.hover)))
                     .when(active, |v| v.bg(rgb(c.select)).text_color(rgb(c.link)))
+                    .when(c.hints && i == (panel.section + 1) % SECTIONS.len(), |v| {
+                        v.relative().child(hints::hint("Next section", cx))
+                    })
                     .child(icon(symbol))
                     .child(label)
                     .on_click(cx.listener(move |s, _, w, cx| s.preference_page(i, w, cx))),
@@ -192,39 +200,52 @@ impl Gitik {
             .py(px(26.))
             .child(
                 txt(title)
+                    .flex_shrink_0()
                     .text_size(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .mb_2(),
             );
         let mut found = 0;
-        for (id, item) in self
-            .settings_list()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, o)| o.matches(panel.section, search))
-        {
+        for (id, item) in self.visible_settings(panel, cx).into_iter().enumerate() {
             found += 1;
             let key = item.title;
             let mut controls = line().gap_1().flex_wrap();
             for (idx, label) in item.options.iter().copied().enumerate() {
                 let active = item.active == Some(idx);
+                let cursor = panel.row == id && panel.choice(&item) == idx;
                 controls = controls.child(
                     line()
                         .id(("pref", id * 10 + idx))
                         .cursor_pointer()
                         .role(Role::Button)
                         .aria_label(format!("{key} {label}"))
+                        .aria_selected(active)
+                        .when(
+                            cursor && self.menu.is_none() && self.activity.is_none(),
+                            |v| v.aria_active_descendant(),
+                        )
                         .px_3()
                         .h(px(30.))
                         .rounded(px(5.))
                         .gap_1()
                         .border_1()
-                        .border_color(rgb(if active { c.link } else { c.edge }))
+                        .border_color(rgb(if cursor { c.link } else { c.edge }))
                         .bg(rgb(if active { c.select } else { c.panel }))
+                        .when(cursor, |v| v.text_color(rgb(c.link)))
+                        .when(c.hints && cursor, |v| {
+                            v.relative().child(hints::hint("Apply option", cx))
+                        })
                         .hover(move |v| v.bg(rgb(c.hover)))
                         .when(active, |v| v.text_color(rgb(c.link)).child(icon("check")))
                         .child(label)
-                        .on_click(cx.listener(move |s, _, w, cx| s.set_option(key, idx, w, cx))),
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if let Some(p) = &mut s.settings {
+                                p.row = id;
+                                p.option = Some(idx);
+                            }
+                            s.focus.focus(w, cx);
+                            s.set_option(key, idx, w, cx)
+                        })),
                 );
             }
             let caption = if key == "Text size" {
@@ -241,6 +262,7 @@ impl Gitik {
                     .border_color(rgb(c.edge))
                     .child(
                         txt(caption)
+                            .when(panel.row == id, |v| v.text_color(rgb(c.link)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(15.)),
                     )
@@ -265,31 +287,16 @@ impl Gitik {
             }
         }
         div().flex().flex_1().min_h_0().child(nav).child(
-            div()
-                .id((
-                    "settings-main",
-                    if search.is_empty() {
-                        panel.section
-                    } else {
-                        SECTIONS.len()
-                    },
-                ))
+            body.id("settings-main")
+                .track_scroll(&panel.scroll)
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .overflow_y_scroll()
-                .child(body),
+                .overflow_y_scroll(),
         )
     }
     pub(super) fn activity_view(&self, log: &Activity, c: Paint, cx: &Context<Self>) -> Div {
-        let filter = log.search.read(cx).value().to_lowercase();
-        let entries = log
-            .entries
-            .iter()
-            .filter(|v| filter.is_empty() || v.to_lowercase().contains(&filter))
-            .cloned()
-            .collect::<Vec<_>>();
-        let copied = entries.join("\n");
+        let entries = log.filtered(cx);
         let mut tabs = line().gap_2();
         for (i, label) in ["Application", "Repository", "Operations"]
             .into_iter()
@@ -301,6 +308,11 @@ impl Gitik {
             tabs = tabs.child(
                 line()
                     .id(("activity-tab", i))
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .when(c.hints && i == (log.tab + 1) % 3, |v| {
+                        v.relative().child(hints::hint("Next section", cx))
+                    })
                     .h(px(31.))
                     .px_3()
                     .cursor_pointer()
@@ -310,10 +322,11 @@ impl Gitik {
                     })
                     .hover(move |v| v.bg(rgb(c.hover)))
                     .child(label)
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(l) = &mut s.activity {
                             l.tab = i;
                         }
+                        s.focus.focus(w, cx);
                         s.refresh_activity(cx)
                     })),
             );
@@ -324,15 +337,10 @@ impl Gitik {
             cx.stop_propagation();
             cx.notify();
         };
-        let mut body = col()
+        let mut body = surface(c)
             .relative()
             .w(relative(0.92))
             .h(relative(0.88))
-            .bg(rgb(c.panel))
-            .border_1()
-            .border_color(rgb(c.edge))
-            .rounded_lg()
-            .shadow_lg()
             .p_4()
             .gap_3()
             .occlude()
@@ -349,6 +357,11 @@ impl Gitik {
                     .child(
                         line()
                             .id("close-activity")
+                            .role(Role::Button)
+                            .aria_label("Close activity logs")
+                            .when(c.hints, |v| {
+                                v.relative().child(hints::hint("Close panel", cx))
+                            })
                             .cursor_pointer()
                             .p_2()
                             .child(icon("x"))
@@ -356,8 +369,13 @@ impl Gitik {
                     ),
             )
             .child(
-                tabs.child(fill())
-                    .child(div().w(px(180.)).child(Input::new(&log.search))),
+                tabs.child(fill()).child(
+                    div()
+                        .relative()
+                        .w(px(208.))
+                        .child(Input::new(&log.search))
+                        .when(c.hints, |v| v.child(hints::hint("Filter panel", cx))),
+                ),
             )
             .child(
                 line()
@@ -374,12 +392,31 @@ impl Gitik {
                     .child(
                         line()
                             .id("refresh-activity")
+                            .role(Role::Button)
+                            .aria_label("Refresh events")
+                            .when(c.hints, |v| {
+                                v.relative().child(hints::hint("Refresh events", cx))
+                            })
                             .cursor_pointer()
                             .p_1()
                             .child(icon("rotate-cw"))
                             .on_click(cx.listener(|s, _, _, cx| s.refresh_activity(cx))),
                     )
-                    .child(button("copy-activity", Action::Copy(copied), c, cx).child("Copy"))
+                    .child(
+                        line()
+                            .id("copy-activity")
+                            .cursor_pointer()
+                            .gap_1()
+                            .p_1()
+                            .role(Role::Button)
+                            .aria_label("Copy filtered events")
+                            .when(c.hints, |v| {
+                                v.relative().child(hints::hint("Copy filtered events", cx))
+                            })
+                            .child(icon("copy"))
+                            .child(format!("Copy all ({})", entries.len()))
+                            .on_click(cx.listener(|s, _, w, cx| s.copy_events(true, w, cx))),
+                    )
                     .when(log.tab != 2, |v| {
                         v.child(
                             line()
@@ -402,12 +439,38 @@ impl Gitik {
         if entries.is_empty() {
             body = body.child(txt("No matching events").p_3().text_color(rgb(c.muted)));
         } else {
+            let row = log.row;
             body = body.child(
-                uniform_list(("events", log.tab), entries.len(), move |range, _, _| {
-                    range
-                        .map(|i| mono(entries[i].clone()).h(px(22.)).pl_2())
-                        .collect::<Vec<_>>()
-                })
+                uniform_list(
+                    ("events", log.tab),
+                    entries.len(),
+                    cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|i| {
+                                let pick = cx.listener(move |s, _: &ClickEvent, w, cx| {
+                                    if let Some(log) = &mut s.activity {
+                                        log.row = i;
+                                    }
+                                    s.focus.focus(w, cx);
+                                    cx.notify();
+                                });
+                                mono(entries[i].clone())
+                                    .id(("event", i))
+                                    .role(Role::ListItem)
+                                    .aria_label(entries[i].clone())
+                                    .aria_selected(row == i)
+                                    .when(row == i, |v| v.aria_active_descendant())
+                                    .h(px(23.))
+                                    .px_2()
+                                    .cursor_pointer()
+                                    .hover(move |v| v.bg(rgb(c.hover)))
+                                    .when(row == i, |v| v.bg(rgb(c.select)))
+                                    .on_click(pick)
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&log.scroll)
                 .flex_1()
                 .min_h_0()
                 .bg(rgb(c.bg)),
@@ -424,14 +487,19 @@ impl Gitik {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(rgba(0x05081091))
+                    .bg(rgba(SCRIM))
                     .on_mouse_down(MouseButton::Left, cx.listener(close)),
             )
-            .child(body)
+            .child(
+                body.id("activity-dialog")
+                    .role(Role::Dialog)
+                    .aria_label("Activity logs"),
+            )
     }
 }
 fn title_path(label: &'static str, path: &Path, c: Paint) -> Div {
     col()
+        .flex_shrink_0()
         .mt_4()
         .gap_1()
         .child(title(label, c))

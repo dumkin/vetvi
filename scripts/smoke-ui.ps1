@@ -18,8 +18,14 @@ param(
     [ValidateSet('auto','dark','light')][string]$Theme = 'auto',
     [switch]$Extended,
     [switch]$Workspace,
+    # Capture key badges without sending system-wide keystrokes.
+    [switch]$Hints,
+    # Inspect only this process's UI Automation subtree, without a narrator.
+    [switch]$Accessibility,
     # Writes only in the new, isolated recovery fixture. Does not open the demo.
     [switch]$Recovery,
+    # Only writes in a new 13-pair case-insensitive checkout.
+    [switch]$Aliases,
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -45,6 +51,9 @@ public static class GitikSmoke {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key, uint mode);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Point { public int x, y; }
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint sender, uint receiver, bool attach);
     [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
@@ -63,6 +72,17 @@ public static class GitikSmoke {
         if (!PostMessage(hwnd, up ? 0x101u : 0x100u, (IntPtr)code, (IntPtr)info))
             throw new InvalidOperationException("Unable to post a Gitik key event.");
     }
+    // Use the target window's screen coordinates without moving the mouse.
+    public static void Wheel(IntPtr hwnd, uint pid, int x, int y, bool down) {
+        Check(hwnd, pid);
+        var point = new Point { x=x, y=y };
+        if (!ClientToScreen(hwnd, ref point))
+            throw new InvalidOperationException("Cannot locate the test window.");
+        int location = ((int)checked((short)point.y) << 16) | (checked((short)point.x) & 65535);
+        int distance = (down ? -120 : 120) << 16;
+        if (!PostMessage(hwnd, 0x020a, (IntPtr)distance, (IntPtr)location))
+            throw new InvalidOperationException("Cannot scroll the Gitik window.");
+    }
     public static void Filter(IntPtr hwnd, uint pid, string text) {
         // WM_CHAR goes to the focused filter inside this window. It does
         // not depend on the installed keyboard layout or the menu order.
@@ -73,6 +93,13 @@ public static class GitikSmoke {
         }
     }
     public static void Press(IntPtr hwnd, uint pid, ushort code, ushort modifier) {
+        WithModifier(hwnd, pid, modifier, () => {
+            Key(hwnd, pid, code, false);
+            Key(hwnd, pid, code, true);
+            if (modifier != 0) System.Threading.Thread.Sleep(180);
+        });
+    }
+    public static void WithModifier(IntPtr hwnd, uint pid, ushort modifier, Action action) {
         // GPUI reads GetKeyState on its own event queue. Share only the new
         // Gitik window's queue for a modifier, never dispatch global input.
         uint sender = GetCurrentThreadId(), target = Check(hwnd, pid);
@@ -85,15 +112,16 @@ public static class GitikSmoke {
                 if (!SetKeyboardState(keys)) throw new InvalidOperationException("Cannot prepare modifier.");
                 Key(hwnd, pid, modifier, false);
             }
-            Key(hwnd, pid, code, false);
-            Key(hwnd, pid, code, true);
-            if (modifier != 0) {
-                System.Threading.Thread.Sleep(180);
-                SetKeyboardState(new byte[256]);
-                Key(hwnd, pid, modifier, true);
-            }
+            action();
         } finally {
-            if (modifier != 0) AttachThreadInput(sender, target, false);
+            if (modifier != 0) {
+                try {
+                    SetKeyboardState(new byte[256]);
+                    Key(hwnd, pid, modifier, true);
+                } finally {
+                    AttachThreadInput(sender, target, false);
+                }
+            }
         }
     }
 }
@@ -117,6 +145,14 @@ $isolated = (New-Item -ItemType Directory -Path (Join-Path $out 'home')).FullNam
 $helper = Join-Path $PSScriptRoot 'ui_fixture.py'
 python -B $helper before $out --theme $Theme.ToLowerInvariant()
 if ($LASTEXITCODE -ne 0) { throw 'The demo fixture or test profile failed validation' }
+if ([int]$Aliases.IsPresent + [int]$Recovery.IsPresent + [int]$Accessibility.IsPresent -gt 1) {
+    throw 'Select one disposable scenario at a time.'
+}
+if ($Aliases) {
+    $repo = Join-Path $out 'aliases'
+    python -B $helper aliases $out
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the private aliases fixture' }
+}
 if ($Recovery) {
     $repo = Join-Path $out 'recovery'
     python -B $helper recovery $out
@@ -146,6 +182,31 @@ function Invoke-GitikKey([ushort]$Code, [switch]$Ctrl, [switch]$Shift) {
     $modifier = if ($Ctrl) { 17 } elseif ($Shift) { 16 } else { 0 }
     [GitikSmoke]::Press($window, $app.Id, $Code, $modifier)
     Start-Sleep -Milliseconds $Delay
+}
+
+function Read-GitikAccessibility([string]$Phase, [string]$Expected, [string]$Content) {
+    [void][GitikSmoke]::Check($window, $app.Id)
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    if ($null -eq $root -or $root.Current.ProcessId -ne $app.Id) { throw 'Unexpected UIA window' }
+    $children = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    $items = @(foreach ($child in $children) {
+        $record = $child.Current
+        if ($record.ProcessId -ne $app.Id) { throw 'Unexpected UIA child' }
+        if ($record.AutomationId -or $record.HasKeyboardFocus) {
+            [pscustomobject]@{id=$record.AutomationId; name=$record.Name
+                focused=$record.HasKeyboardFocus; role=$record.ControlType.ProgrammaticName}
+        }
+    })
+    [ordered]@{ phase=$Phase; count=$children.Count; items=$items } |
+        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out "$Phase-uia.json") -Encoding utf8
+    Write-Output "$Phase  $($children.Count) elements"
+    $focused = @($items | Where-Object focused)
+    $focused | Format-List
+    if ($Expected -and ($focused.Count -ne 1 -or $focused[0].id -notlike $Expected -or
+        $focused[0].name -notlike $Content)) { throw "Wrong UIA focus or label at $Phase" }
+    if ($Phase -eq 'last' -and !($items | Where-Object { $_.id -eq 'workspace.branch' -and
+        $_.name -eq 'Current branch: feat/review' })) { throw 'Missing current branch for UIA' }
 }
 
 function Save-GitikFrame([string]$Name) {
@@ -178,11 +239,13 @@ function Write-GitikClientArea([string]$Name) {
             # The modal backdrop dims the tab strip. Wait for it before
             # pressing Escape so a slow Git plan cannot open on the next view.
             $luma = $image.GetPixel(3, 3).GetBrightness()
-            $pending = $Name -in @('05b-stage-preview','undone-preview','redone-preview') -and $luma -gt 0.75 * $events[-1].corner_luma
+            $pending = $Name -in @('undone-preview','redone-preview') -and $luma -gt 0.75 * $events[-1].corner_luma
             if ($Name -eq '01-graph' -and $Theme -eq 'dark') {
                 $pending = !(Test-GitikDemoFrame $image graph)
             } elseif ($Name -in @('04-diff','05a-unstaged') -and $Theme -eq 'dark' -and $Width -ge 1300) {
                 $pending = (Test-GitikDemoFrame $image graph) -or !(Test-GitikDemoFrame $image patch)
+            } elseif ($Name -like 'hints-*') {
+                $pending = (Test-GitikDemoFrame $image badges) -ne ($Name -eq 'hints-held')
             }
             if ($pending) { Start-Sleep -Milliseconds 250 }
         } while ($pending -and $watch.ElapsedMilliseconds -lt $deadline)
@@ -222,6 +285,28 @@ try {
     Save-GitikFrame '00-trust'
     Invoke-GitikKey 13 -Ctrl
     Start-Sleep -Milliseconds $OpenDelay
+    if ($Aliases) {
+        Invoke-GitikKey 87
+        Save-GitikFrame '01-working'
+        Invoke-GitikKey 83 -Shift
+        Save-GitikFrame '02-blocked-stage-all'
+        Invoke-GitikKey 13
+        Start-Sleep -Milliseconds $OpenDelay
+        Save-GitikFrame '03-index-comparison'
+        python -B $helper protected $out
+        if ($LASTEXITCODE -ne 0) { throw 'Bulk stage touched the ambiguous checkout' }
+        Invoke-GitikKey 27
+        Invoke-GitikKey 87
+        Invoke-GitikKey 83
+        Start-Sleep -Milliseconds $OpenDelay
+        Save-GitikFrame '04-independent-preview'
+        Invoke-GitikKey 13 -Ctrl
+        Start-Sleep -Milliseconds $OpenDelay
+        Save-GitikFrame '05-independent-staged'
+        python -B $helper independent $out
+        if ($LASTEXITCODE -ne 0) { throw 'The independent file did not stage safely' }
+        return
+    }
     if ($Recovery) {
         Save-GitikFrame '01-initial'
         Invoke-GitikKey 75 -Ctrl
@@ -256,6 +341,46 @@ try {
         return
     }
     Save-GitikFrame '01-graph'
+    if ($Hints) {
+        Save-GitikFrame 'hints-before'
+        [GitikSmoke]::WithModifier($window, $app.Id, 17, [Action]{
+            Start-Sleep -Milliseconds 550
+            Save-GitikFrame 'hints-held' | Out-Null
+        })
+        Save-GitikFrame 'hints-released'
+        Invoke-GitikKey 112
+        [GitikSmoke]::Filter($window, $app.Id, 'working_tree')
+        Start-Sleep -Milliseconds $Delay
+        Save-GitikFrame 'shortcuts'
+        Invoke-GitikKey 27
+    }
+    if ($Accessibility) {
+        Add-Type -AssemblyName UIAutomationClient
+        Read-GitikAccessibility 'initial'
+        Invoke-GitikKey 35
+        Read-GitikAccessibility 'last' 'graph.commit.37' '*Create the repository browser*'
+        Save-GitikFrame '02-last'
+        Invoke-GitikKey 36
+        Invoke-GitikKey 40
+        Invoke-GitikKey 40
+        Invoke-GitikKey 13
+        Read-GitikAccessibility 'files' 'inspector.file.0' 'README.md'
+        Invoke-GitikKey 13
+        Start-Sleep -Milliseconds $OpenDelay
+        Invoke-GitikKey 40
+        Read-GitikAccessibility 'patch' 'diff.right.1' 'New side line 1*Gitik*'
+        Save-GitikFrame '03-patch'
+        Invoke-GitikKey 37
+        Read-GitikAccessibility 'before' 'diff.left.1' 'Old side line 1*Gitik*'
+        Invoke-GitikKey 9 -Shift
+        Read-GitikAccessibility 'list' 'inspector.file.0' 'README.md'
+        Invoke-GitikKey 50 -Ctrl
+        Read-GitikAccessibility 'hidden' 'diff.left.1' 'Old side line 1*Gitik*'
+        Invoke-GitikKey 27
+        Read-GitikAccessibility 'return' 'graph.commit.2' '*On feat/review*'
+        Save-GitikFrame '04-return'
+        return
+    }
     if ($Workspace) {
         Invoke-GitikKey 40 -Shift
         Invoke-GitikKey 40 -Shift
@@ -304,9 +429,9 @@ try {
         Invoke-GitikKey 13
         Start-Sleep -Milliseconds $OpenDelay
         Save-GitikFrame '05a-unstaged'
-        # Preview staging the current hunk. Never confirm a write.
-        Invoke-GitikKey 83
-        Save-GitikFrame '05b-stage-preview'
+        # File actions are read-only until picked. S now stages directly.
+        Invoke-GitikKey 121 -Shift
+        Save-GitikFrame '05b-file-actions'
         Invoke-GitikKey 27
         Invoke-GitikKey 27
         Invoke-GitikKey 72

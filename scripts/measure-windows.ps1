@@ -14,7 +14,9 @@ param(
     [ValidateRange(1, 600)][int]$SettleSeconds = 4,
     [ValidateRange(1, 600)][int]$IdleSeconds = 8,
     [ValidateRange(1, 200)][int]$Reopens = 1,
+    [ValidateRange(0, 200)][int]$CacheMisses = 0,
     [ValidateRange(5, 180)][int]$Timeout = 45,
+    [switch]$Trace,
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -138,12 +140,20 @@ function Wait-GitikPixels([bool]$Trust) {
     throw 'Timed out waiting for Gitik pixels'
 }
 
-function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0) {
-    $phase = if ($First) { 'fresh' } else { 'reopen' }
+function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0, [switch]$Cold) {
+    $phase = if ($First) { 'fresh' } elseif ($Cold) { 'cold' } else { 'reopen' }
     $prefix = Join-Path $out "$Fixture-$phase"
     if ($Trial -gt 0) { $prefix += '-{0:000}' -f $Trial }
     $repo = (Get-Item -LiteralPath "$root\target\fixtures\$Fixture").FullName
     $profilePath = Join-Path $out "profile-$Fixture"
+    if ($Cold) {
+        # Clone only the trust/preferences database of this completed fixture.
+        # Never touch a user's profile, delete files or evict the OS cache.
+        $source = Join-Path $profilePath 'profile.sqlite3'
+        if (Test-Path -LiteralPath "$source-wal") { throw 'Trust database is still open' }
+        $profilePath = (New-Item -ItemType Directory -Path "$prefix-profile").FullName
+        Copy-Item -LiteralPath $source -Destination $profilePath
+    }
     $start = [Diagnostics.ProcessStartInfo]::new($binaryPath)
     $start.UseShellExecute = $false
     $start.WorkingDirectory = $out
@@ -156,6 +166,10 @@ function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0) {
     $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
     $start.Environment['GIT_ALLOW_PROTOCOL'] = 'file'
     $start.Environment['GIT_TERMINAL_PROMPT'] = '0'
+    if ($Trace) {
+        $start.RedirectStandardError = $true
+        $start.Environment['GITIK_FRAME_TRACE'] = '1'
+    }
     $job = [GitikMetrics]::new()
     $startup = [Collections.Generic.List[object]]::new()
     $idle = [Collections.Generic.List[object]]::new()
@@ -164,6 +178,7 @@ function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0) {
         startup = $startup; idle = $idle; boot_cache = 'OS cache unchanged' }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $app = [Diagnostics.Process]::Start($start)
+    if ($Trace) { $stderr = $app.StandardError.ReadToEndAsync() }
     try {
         $job.Attach($app)
         if ($First) {
@@ -193,10 +208,37 @@ function Measure-GitikRun([string]$Fixture, [bool]$First, [int]$Trial = 0) {
     } finally {
         if (-not $app.HasExited) { [void]$app.CloseMainWindow(); [void]$app.WaitForExit(5000) }
         $result.closed = $app.HasExited
+        if ($Trace -and $stderr.Wait(1500)) {
+            $result.load_us = [ordered]@{}
+            $result.updates = @($stderr.Result -split '\r?\n' | Where-Object {
+                if ($_ -match '^load,(\w+),(\d+)$' -and -not $result.load_us.Contains($Matches[1])) {
+                    $result.load_us[$Matches[1]] = [long]$Matches[2]
+                }
+                $_ -match '^frame,\d+,\d+,\w+,\d+,\d+$'
+            })
+        }
         $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$prefix.json" -Encoding utf8
         $app.Dispose()
         $job.Dispose()
     }
+}
+
+function Write-GitikSeries([string]$Fixture, [string]$Phase, [int]$Count) {
+    $runs = @(Get-ChildItem -Path "$out/$Fixture-$Phase*.json" | Sort-Object Name |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json })
+    if ($runs.Count -ne $Count -or @($runs | Where-Object {
+        -not $_.success -or -not $_.closed -or $_.sha256 -ne $digest -or
+            $_.fixture -ne $Fixture -or $_.phase -ne $Phase
+    }).Count) { throw 'Incomplete or mixed sample set' }
+    $times = @($runs.graph_ms | Sort-Object)
+    $label = if ($Phase -eq 'reopen') { $Fixture } else { "$Fixture-$Phase" }
+    [ordered]@{
+        fixture = $Fixture; phase = $Phase; sha256 = $digest; n = $times.Count
+        sorted_graph_ms = $times
+        median_ms = ($times[[Math]::Floor(($Count-1)/2)] + $times[[Math]::Floor($Count/2)]) / 2
+        p95_ms = $times[[Math]::Ceiling(0.95 * $Count)-1]
+        max_ms = $times[-1]
+    } | ConvertTo-Json | Set-Content -LiteralPath "$out/$label-distribution.json" -Encoding utf8
 }
 
 $previous = [GitikSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -208,19 +250,13 @@ try {
         }
         Measure-GitikRun $fixture $false
         if ($Reopens -gt 1) {
-            $runs = @(Get-ChildItem -Path "$out/$fixture-reopen*.json" | Sort-Object Name |
-                ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json })
-            if ($runs.Count -ne $Reopens -or @($runs | Where-Object {
-                -not $_.success -or -not $_.closed -or $_.sha256 -ne $digest -or $_.fixture -ne $fixture
-            }).Count) { throw 'Incomplete or mixed sample set' }
-            $times = @($runs.graph_ms | Sort-Object)
-            [ordered]@{
-                fixture = $fixture; sha256 = $digest; n = $times.Count
-                sorted_graph_ms = $times
-                median_ms = ($times[[Math]::Floor(($Reopens-1)/2)] + $times[[Math]::Floor($Reopens/2)]) / 2
-                p95_ms = $times[[Math]::Ceiling(0.95 * $Reopens)-1]
-                max_ms = $times[-1]
-            } | ConvertTo-Json | Set-Content -LiteralPath "$out/$fixture-distribution.json" -Encoding utf8
+            Write-GitikSeries $fixture 'reopen' $Reopens
+        }
+        for ($trial = 1; $trial -le $CacheMisses; $trial++) {
+            Measure-GitikRun $fixture $false $trial -Cold
+        }
+        if ($CacheMisses -gt 0) {
+            Write-GitikSeries $fixture 'cold' $CacheMisses
         }
     }
 } finally { [void][GitikSmoke]::SetThreadDpiAwarenessContext($previous) }

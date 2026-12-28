@@ -270,12 +270,8 @@ try {
     if ([IO.File]::ReadAllText($settings) -cne $expected -or $saved.entries -cne $before.entries -or
         $saved.status -ne 'UU settings.ini') { throw 'Save did not preserve all three stages and the exact edited text' }
     Send-ConflictKey 87
-    Send-ConflictKey 121 Shift
-    # File actions, first row Copy path, thirteenth row Use working file.
-    foreach ($i in 1..12) { Send-ConflictKey 40 None 100 }
-    Start-Sleep -Milliseconds $Delay
-    Save-ConflictFrame '09-use-working-file' -WaitForDialog
-    Send-ConflictKey 13 None 2000
+    Save-ConflictFrame '09-use-working-file'
+    Send-ConflictKey 54 Alt 2000
     Save-ConflictFrame '10-resolve-preview' -WaitForDialog
     Send-ConflictKey 13 Ctrl
     $deadline = $clock.ElapsedMilliseconds + 30000

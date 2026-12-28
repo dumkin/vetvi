@@ -33,6 +33,8 @@ Windows builders without Inno Setup can run `python scripts/package.py --portabl
 
 ## Inspect a candidate
 
+Open the packaged README offline. Follow its keyboard and undo links and check both screenshots. The Windows and Linux archives keep these files under `docs/` beside the README. The DEB places the README in `/usr/share/doc/gitik`. On macOS use `Gitik.app/Contents/Resources`. The design, validation, packaging and test references give paths in the source tree.
+
 - `manifest.json` records host, version, source revision and worktree state when available, lockfile digest, original executable digest, tool versions, file sizes and SHA-256. A dirty checkout requires a new build from committed sources for distribution. `--verify` checks that the exact local files match the supplied manifest. Obtain independent proof of the publisher and manifest before trusting a downloaded build. An attacker able to replace both files and manifest can also replace these hashes.
 - `--check-lock` requires crates.io checksums for all registry packages. Review any new source before changing the allowlist. Local workspace packages are tracked by the source revision.
 - `*.cdx.json` is a CycloneDX 1.6 inventory of the target's reachable Cargo dependencies, including build inputs. `THIRD-PARTY-NOTICES.md` collects declared licenses and notices found at crate roots. Manually review missing or nested notices, bundled native libraries, compiled assets and system dependencies. Run the RustSec audit and resolve or explicitly review every finding before distribution.

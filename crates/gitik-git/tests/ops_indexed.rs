@@ -75,11 +75,59 @@ fn directory_aliases_expand_to_full_paths() -> Result<()> {
     if alias {
         assert_eq!(groups, [vec!["Folder/file", "folder/file"]]);
         assert!(plan(r.root(), Operation::Stage(vec!["Folder/file".into()])).is_err());
+        let err = plan(r.root(), Operation::Stage(vec!["FOLDER/FILE".into()]))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("Path collisions"), "{err:#}");
     } else {
         assert!(groups.is_empty());
     }
     let (_, diff) = compare_indexed(r.root(), "Folder/file", "folder/file", false)?;
     assert!(diff.text.contains("-top\n+bottom"));
+    Ok(())
+}
+
+#[test]
+fn aliased_directories_with_distinct_children_are_not_blobs() -> Result<()> {
+    if !isolated(Some(
+        "aliased_directories_with_distinct_children_are_not_blobs",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    fs::create_dir(r.root().join("Каталог"))?;
+    fs::create_dir(r.root().join("Каталоги"))?;
+    r.commit("Каталог/a", "top\n", "first");
+    r.commit("Каталоги/a", "bottom\n", "second");
+    let right = r.git(&["rev-parse", "HEAD:Каталоги/a"]);
+    cache(&r, "каталог/b", &right);
+    let alias = r.root().join("каталог").exists();
+    if !alias {
+        fs::create_dir(r.root().join("каталог"))?;
+    }
+    fs::write(r.root().join("каталог/b"), "bottom\n")?;
+    fs::write(r.root().join("Каталог/a"), "local\n")?;
+    fs::write(r.root().join("Каталоги/a"), "independent\n")?;
+    let before = fs::read(r.root().join(".git/index"))?;
+    let groups = path_collisions(r.root())?;
+    if alias {
+        assert_eq!(groups, [vec!["Каталог/", "каталог/"]]);
+        for name in ["Каталог/a", "КАТАЛОГ/a", "каталог/b"] {
+            let err = plan(r.root(), Operation::Stage(vec![name.into()]))
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains("Path collisions"), "{err:#}");
+        }
+    } else {
+        assert!(groups.is_empty());
+        plan(r.root(), Operation::Stage(vec!["Каталог/a".into()]))?;
+    }
+    assert_eq!(fs::read(r.root().join(".git/index"))?, before);
+    gitik_git::ops::execute(plan(r.root(), Operation::Stage(vec!["Каталоги/a".into()]))?)?;
+    assert_eq!(r.git(&["show", ":Каталог/a"]), "top");
+    assert_eq!(r.git(&["show", ":каталог/b"]), "bottom");
+    assert_eq!(r.git(&["show", ":Каталоги/a"]), "independent");
+    assert_eq!(fs::read(r.root().join("Каталог/a"))?, b"local\n");
     Ok(())
 }
 

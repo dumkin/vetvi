@@ -46,6 +46,8 @@ These timings cover Git reads only. Measure input to visible frame separately fo
 
 ## Prepare a change for review
 
+For a new command or UI component, follow the [interface guide](docs/interface.md) and [keyboard conventions](docs/shortcuts.md).
+
 1. Describe the problem with the source revision, OS, architecture, Git version, fixture, exact steps, expected result and observed result. For a security issue, follow [SECURITY.md](SECURITY.md).
 2. Keep the change focused. Add a regression test. For Git operations, check repository state before and after success, refusal and cancellation.
 3. Keep UI text in English and preserve user text. Include before and after screenshots from the same fixture, theme, scale and window size. Exercise keyboard-only navigation, focus restoration, a second keyboard layout and text composition. Check graph edges at page boundaries.

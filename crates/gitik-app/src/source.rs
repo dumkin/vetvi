@@ -13,16 +13,31 @@ pub fn body(line: &Line) -> &str {
 
 // A position addresses a byte in the *unexpanded* source on one side.
 // Keep the virtualized rows and visual tab stops out of clipboard contents.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Site {
     pub row: usize,
     pub byte: usize,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Selection {
     pub anchor: Site,
     pub head: Site,
     pub right: bool,
+    /// A selection made in one split pane must not silently acquire
+    /// opposite edits when the user switches to a unified patch.
+    #[serde(default)]
+    pub only_side: Option<bool>,
 }
 
 pub fn index(diff: &Diff, split: bool, row: usize, right: bool) -> Option<usize> {
@@ -38,6 +53,51 @@ pub fn code(diff: &Diff, split: bool, row: usize, right: bool) -> Option<&str> {
     (line.old.is_some() || line.new.is_some()).then(|| body(line))
 }
 impl Selection {
+    pub fn includes(&self, line: &Line) -> bool {
+        !matches!(
+            (self.only_side, line.kind),
+            (Some(true), '-') | (Some(false), '+')
+        )
+    }
+    /// Patch offsets for the same visual side as Copy. Empty split rows never
+    /// borrow the opposite side. An empty vector means "whole hunk" to Git,
+    /// so a real selection without edits must be rejected here.
+    pub fn changed_lines(
+        &self,
+        diff: &Diff,
+        split: bool,
+    ) -> Result<(usize, Vec<usize>), &'static str> {
+        let first = self.anchor.min(self.head);
+        let end = self.anchor.max(self.head);
+        let last = end
+            .row
+            .saturating_sub(usize::from(end.byte == 0 && end.row > first.row));
+        if first == end || last >= diff.count(split) {
+            return Err("Select changed lines first.");
+        }
+        let mut hunk = None;
+        let mut lines = Vec::new();
+        for row in first.row..=last {
+            let Some(idx) = index(diff, split, row, self.right) else {
+                continue;
+            };
+            let l = &diff.lines[idx];
+            if !self.includes(l) {
+                continue;
+            }
+            if *hunk.get_or_insert(l.hunk) != l.hunk {
+                return Err("Select lines in a single hunk.");
+            }
+            if matches!(l.kind, '+' | '-') {
+                lines.push(l.offset);
+            }
+        }
+        if lines.is_empty() {
+            return Err("No changed lines selected.");
+        }
+        Ok((hunk.ok_or("No hunk selected.")?, lines))
+    }
+
     pub fn all(diff: &Diff, split: bool, right: bool) -> Self {
         let has = |right: bool| {
             diff.lines.iter().any(|line| {
@@ -73,6 +133,7 @@ impl Selection {
                 byte: usize::MAX,
             },
             right,
+            only_side: None,
         }
     }
     pub fn fragment(&self, row: usize, text: &str) -> Option<Range<usize>> {
@@ -107,6 +168,9 @@ impl Selection {
                 continue;
             };
             let line = &diff.lines[idx];
+            if !self.includes(line) {
+                continue;
+            }
             let part = if raw {
                 line.text.as_str()
             } else {
@@ -126,6 +190,103 @@ impl Selection {
             first = false;
         }
         result
+    }
+
+    /// A plain-text copy across hunks would silently join non-adjacent
+    /// source lines. Detect that before touching the system clipboard.
+    pub fn crosses_gap(&self, diff: &Diff, split: bool) -> bool {
+        let start = self.anchor.min(self.head).row;
+        let end = self
+            .anchor
+            .max(self.head)
+            .row
+            .min(diff.count(split).saturating_sub(1));
+        let mut hunk = None;
+        for row in start..=end {
+            let Some(idx) = index(diff, split, row, self.right) else {
+                continue;
+            };
+            let l = &diff.lines[idx];
+            if self.includes(l)
+                && (l.old.is_some() || l.new.is_some())
+                && *hunk.get_or_insert(l.hunk) != l.hunk
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Line offsets in a patch change when Git includes more context.
+    /// Restore both ends by source line and content, including reversed
+    /// selections. Never guess when selected text was collapsed or edited.
+    pub fn relocate(
+        &self,
+        before: &Diff,
+        was_split: bool,
+        after: &Diff,
+        split: bool,
+    ) -> Option<Self> {
+        let mut a = self.anchor.min(self.head);
+        let mut b = self.anchor.max(self.head);
+        b.row = b.row.min(before.count(was_split).checked_sub(1)?);
+        let at = |row| {
+            index(before, was_split, row, self.right)
+                .map(|i| &before.lines[i])
+                .filter(|l| self.includes(l))
+                .filter(|line| line.old.is_some() || line.new.is_some())
+        };
+        while a.row < b.row && at(a.row).is_none() {
+            a = Site {
+                row: a.row + 1,
+                byte: 0,
+            };
+        }
+        while b.row > a.row && at(b.row).is_none() {
+            b = Site {
+                row: b.row - 1,
+                byte: usize::MAX,
+            };
+        }
+        let pane = if was_split {
+            Some(self.right)
+        } else {
+            self.only_side
+        };
+        let right = split
+            && if let Some(side) = pane {
+                side
+            } else {
+                let old = (a.row..=b.row).filter_map(at).any(|l| l.new.is_none());
+                let new = (a.row..=b.row).filter_map(at).any(|l| l.old.is_none());
+                if old && new {
+                    return None;
+                }
+                !old
+            };
+        let locate = |site: Site| {
+            let original = at(site.row)?;
+            let row = (0..after.count(split)).find(|&row| {
+                index(after, split, row, right).is_some_and(|i| {
+                    let l = &after.lines[i];
+                    (original.old, original.new) == (l.old, l.new) && original.text == l.text
+                })
+            })?;
+            Some(Site {
+                row,
+                byte: site.byte.min(body(original).len()),
+            })
+        };
+        let (mut anchor, mut head) = (locate(a)?, locate(b)?);
+        if self.anchor > self.head {
+            std::mem::swap(&mut anchor, &mut head);
+        }
+        Some(Self {
+            anchor,
+            head,
+            right,
+            only_side: if split { None } else { pane },
+        })
     }
 }
 
@@ -179,6 +340,15 @@ pub struct DisplayLine {
     stops: Vec<(usize, usize)>,
 }
 impl DisplayLine {
+    pub fn fragment(text: &str, range: Range<usize>, pan: usize, tab: usize) -> Self {
+        let mut part = Self::new(&text[range.clone()], pan, tab);
+        if range.start != 0 {
+            for (_, pos) in &mut part.stops {
+                *pos += range.start;
+            }
+        }
+        part
+    }
     pub fn new(text: &str, pan: usize, tab: usize) -> Self {
         let mut shown = String::new();
         let mut stops = Vec::new();
@@ -249,10 +419,67 @@ pub fn changed(a: &str, b: &str) -> Option<Range<usize>> {
     (start < end && (start > 0 || end < a.len())).then_some(start..end)
 }
 
-#[derive(Default)]
+// Keep unchanged words between two edits legible. A bounded word alignment
+// avoids the quadratic worst case on generated lines. The fallback is a
+// single changed span between the common prefix and suffix.
+fn word_changes(a: &str, b: &str) -> Vec<Range<usize>> {
+    let Some(bounds) = changed(a, b) else {
+        return Vec::new();
+    };
+    if bounds.len() < 3 {
+        return vec![bounds];
+    }
+    let start = bounds.start;
+    let end = b.len() - (a.len() - bounds.end);
+    let left = a[bounds.clone()]
+        .split_word_bound_indices()
+        .take(65)
+        .collect::<Vec<_>>();
+    let right = b[start..end]
+        .split_word_bounds()
+        .take(65)
+        .collect::<Vec<_>>();
+    let (n, m) = (left.len(), right.len());
+    if n > 64 || m > 64 || n < 3 || m < 3 {
+        return vec![bounds];
+    }
+    let mut scores = [[0u8; 65]; 65];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            scores[i][j] = if left[i].1 == right[j] {
+                1 + scores[i + 1][j + 1]
+            } else {
+                scores[i + 1][j].max(scores[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut cursor) = (0, 0, start);
+    let mut ranges = Vec::new();
+    while i < n && j < m {
+        if left[i].1 == right[j] {
+            let (offset, part) = left[i];
+            if cursor < start + offset {
+                ranges.push(cursor..start + offset);
+            }
+            cursor = start + offset + part.len();
+            i += 1;
+            j += 1;
+        } else if scores[i + 1][j] >= scores[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    if cursor < bounds.end {
+        ranges.push(cursor..bounds.end);
+    }
+    ranges
+}
+
+#[derive(Clone, Default)]
 pub struct Metrics {
     pub widths: [usize; 3],
-    pub changes: std::collections::HashMap<usize, Range<usize>>,
+    pub changes: std::collections::HashMap<usize, Vec<Range<usize>>>,
 }
 impl Metrics {
     pub fn measure(diff: &Diff) -> Self {
@@ -275,8 +502,9 @@ impl Metrics {
                 && a != b
             {
                 for (i, j) in [(a, b), (b, a)] {
-                    if let Some(range) = changed(body(&diff.lines[i]), body(&diff.lines[j])) {
-                        result.changes.insert(i, range);
+                    let ranges = word_changes(body(&diff.lines[i]), body(&diff.lines[j]));
+                    if !ranges.is_empty() {
+                        result.changes.insert(i, ranges);
                     }
                 }
             }
@@ -288,6 +516,48 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_selection_matches_copy_not_the_opposite_column_or_entire_hunk() {
+        let d = Diff::parse(
+            "@@ -1,4 +1,3 @@\n same\n-gone\n-more\n+added\n end\n@@ -9 +9 @@\n-other\n+new\n",
+        );
+        assert_eq!(
+            Selection::lines(2, 2, true).changed_lines(&d, true),
+            Ok((0, vec![4]))
+        );
+        assert_eq!(
+            Selection::lines(2, 3, true).changed_lines(&d, true),
+            Ok((0, vec![4]))
+        );
+        assert_eq!(
+            Selection::lines(2, 3, false).changed_lines(&d, true),
+            Ok((0, vec![2, 3]))
+        );
+        assert!(
+            Selection::lines(3, 3, true)
+                .changed_lines(&d, true)
+                .is_err()
+        );
+        assert!(
+            Selection::lines(1, 1, false)
+                .changed_lines(&d, false)
+                .is_err()
+        );
+        assert!(
+            Selection::all(&d, false, false)
+                .changed_lines(&d, false)
+                .is_err()
+        );
+        let mut mouse = Selection {
+            only_side: None,
+            anchor: Site { row: 3, byte: 0 },
+            head: Site { row: 2, byte: 3 },
+            right: false,
+        };
+        assert_eq!(mouse.changed_lines(&d, false), Ok((0, vec![2])));
+        std::mem::swap(&mut mouse.anchor, &mut mouse.head);
+        assert_eq!(mouse.changed_lines(&d, false), Ok((0, vec![2])));
+    }
     #[test]
     fn select_all_handles_new_and_deleted_files_without_a_click() {
         let new = Diff::parse("@@ -0,0 +1,2 @@\n+<tag>данные</tag>\n+\t中文 🌐\n");
@@ -322,6 +592,29 @@ mod tests {
         let l = DisplayLine::new(&big, 5000, 4);
         assert_eq!(l.text.len(), 1024);
         assert_eq!(l.original(1024), 6024);
+        let xml = r#"<img old='123' id='а' value='значение' version='4'/>"#;
+        let next = xml.replace("123", "567").replace("значение", "имя");
+        let parts = super::word_changes(xml, &next)
+            .into_iter()
+            .map(|r| &xml[r])
+            .collect::<Vec<_>>();
+        assert_eq!(parts, ["123", "значение"]);
+    }
+    #[test]
+    fn expanding_hidden_code_preserves_endpoints_and_detects_an_omission() {
+        let short = Diff::parse("@@ -1 +1 @@\n-old\n+new\n@@ -4 +4 @@\n-end\n+end2\n");
+        let expanded = Diff::parse("@@ -1,4 +1,4 @@\n-old\n+new\n a\n b\n-end\n+end2\n");
+        let range = Selection::all(&short, true, true);
+        assert!(range.crosses_gap(&short, true));
+        assert!(!Selection::lines(0, 2, true).crosses_gap(&short, true));
+        let remapped = range.relocate(&short, true, &expanded, true).unwrap();
+        assert!(!remapped.crosses_gap(&expanded, true));
+        assert_eq!(remapped.copy(&expanded, true, false), "new\na\nb\nend2");
+        let single = Selection::lines(1, 1, false);
+        let unified = single.relocate(&short, true, &short, false).unwrap();
+        assert_eq!(unified.copy(&short, false, false), "old");
+        let other = Diff::parse("@@ -1 +1 @@\n-again\n+new\n");
+        assert!(single.relocate(&short, true, &other, true).is_none());
     }
     #[test]
     fn clipboard_is_direction_independent_and_side_specific() {
@@ -337,11 +630,17 @@ mod tests {
             "💚new"
         );
         let mut selection = Selection {
+            only_side: None,
             right: true,
             anchor: Site { row: 4, byte: 2 },
             head: Site { row: 1, byte: 1 },
         };
         assert_eq!(selection.copy(&d, true, false), "\tline\n💚new\nta");
+        let unified = selection.relocate(&d, true, &d, false).unwrap();
+        assert_eq!(unified.copy(&d, false, false), "\tline\n💚new\nta");
+        assert_eq!(unified.changed_lines(&d, false).unwrap().1.len(), 1);
+        let back = unified.relocate(&d, false, &d, true).unwrap();
+        assert_eq!(back.copy(&d, true, false), "\tline\n💚new\nta");
         std::mem::swap(&mut selection.anchor, &mut selection.head);
         assert_eq!(selection.copy(&d, true, false), "\tline\n💚new\nta");
         selection.right = false;

@@ -549,6 +549,138 @@ fn middle_label(name: &str, limit: usize) -> String {
             .collect::<String>()
     )
 }
+fn work_row(
+    s: &Gitik,
+    work: &wip::Work,
+    row: usize,
+    visual: usize,
+    dimensions: (f32, f32, f32),
+    c: Paint,
+    cx: &Context<Gitik>,
+) -> Stateful<Div> {
+    let (labels, graph, spacing) = dimensions;
+    let local = work.root == s.t.path;
+    let selected = if local {
+        s.t.working
+    } else {
+        s.t.linked
+            .as_ref()
+            .is_some_and(|v| v.work.path == work.path)
+    };
+    let color = if work.conflicts > 0 { c.red } else { c.gold };
+    let path = work.path.clone();
+    let tooltip = format!(
+        "{}   ·   {}",
+        display_path(&work.root),
+        if local {
+            "Working tree"
+        } else {
+            "Click to preview · Double-click to open"
+        }
+    );
+    let node = &s.t.graph.nodes[row];
+    let slot = node.lane.slot;
+    let start = s.t.offset;
+    let mut through = s.t.graph.passing(row, start, s.lanes + 1);
+    if node.incoming {
+        through.push(node.lane);
+    }
+    let ink = canvas(
+        |_, _, _| {},
+        move |b, _, w, _| {
+            let h: f32 = b.size.height.into();
+            let x = |n: usize| 16. + (n as f32 - start as f32) * spacing;
+            for lane in &through {
+                let left = x(lane.slot);
+                if left > 0. && left < graph {
+                    w.paint_quad(gpui::fill(
+                        Bounds::new(
+                            b.origin + point(px(left - 1.), px(-0.5)),
+                            size(px(2.), px(h + 1.)),
+                        ),
+                        rgb(c.color(lane.color)),
+                    ));
+                }
+            }
+            let at = x(slot);
+            if at >= 6. && at <= graph - 6. {
+                let mut y = h / 2. + 6.;
+                while y < h {
+                    w.paint_quad(gpui::fill(
+                        Bounds::new(b.origin + point(px(at - 1.), px(y)), size(px(2.), px(2.))),
+                        rgb(color),
+                    ));
+                    y += 4.;
+                }
+                w.paint_quad(
+                    gpui::fill(
+                        Bounds::new(
+                            b.origin + point(px(at - 5.), px(h / 2. - 5.)),
+                            size(px(10.), px(10.)),
+                        ),
+                        rgb(color),
+                    )
+                    .corner_radii(px(2.)),
+                );
+            }
+        },
+    )
+    .w(px(graph))
+    .h_full();
+    let project = if local {
+        "Working tree".to_owned()
+    } else {
+        name(&work.path)
+    };
+    line()
+        .id(("dirty-tree", visual))
+        .role(Role::ListItem)
+        .aria_label(format!("{} {}", project, work.caption()))
+        .w_full()
+        .h(px(s.density))
+        .cursor_pointer()
+        .bg(rgb(if selected {
+            c.select
+        } else {
+            tint(c.bg, color, 5)
+        }))
+        .hover(move |el| el.bg(rgb(c.hover)))
+        .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
+        .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+            if e.click_count() >= 2 && !local {
+                s.open(path.clone(), w, cx);
+            } else {
+                s.inspect_tree(path.clone(), w, cx);
+            }
+        }))
+        .when(labels > 0., |v| {
+            v.child(
+                line()
+                    .w(px(labels))
+                    .overflow_hidden()
+                    .pl_2()
+                    .gap_1()
+                    .text_color(rgb(color))
+                    .child(icon("folder-open"))
+                    .child(txt(project).flex_shrink(1.)),
+            )
+        })
+        .when(graph > 0., |v| v.child(ink))
+        .child(
+            txt("WIP")
+                .pl_2()
+                .pr_2()
+                .text_color(rgb(color))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(txt(work.caption()).flex_1())
+        .child(
+            txt(short(&work.head).to_string())
+                .text_color(rgb(c.muted))
+                .pr_2(),
+        )
+}
+
 fn graph_cell(
     n: Node,
     through: Vec<Lane>,
@@ -821,9 +953,14 @@ fn header(layout: Layout, topo: bool, c: Paint, cx: &Context<Gitik>) -> Div {
 }
 
 impl Gitik {
-    fn pick_column(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn pick_column(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) {
         if let Some(&col) = ALL.get(i) {
-            self.columns.toggle(col);
+            let width = w.viewport_size().width.into();
+            let (l, r) = self.panel_sizes(width);
+            let layout =
+                self.columns
+                    .layout(width - l - r, self.edit_branch.is_some(), self.prefs.date);
+            self.columns.toggle(col, layout);
             self.columns.picker = Some(i);
         } else {
             self.columns.reset(i == ALL.len());
@@ -838,17 +975,12 @@ impl Gitik {
             return false;
         }
         let k = e.keystroke.key.as_str();
-        let m = e.keystroke.modifiers;
         let count = ALL.len() + 2;
-        if m.alt && m.shift && k.eq_ignore_ascii_case("c") {
-            if !e.is_held && !self.columns.dismiss() {
-                self.columns.picker = Some(0);
-            }
-        } else if let Some(i) = self.columns.picker {
+        if let Some(i) = self.columns.picker {
             match k {
                 "up" | "k" => self.columns.picker = Some((i + count - 1) % count),
                 "down" | "j" => self.columns.picker = Some((i + 1) % count),
-                "enter" | "space" if !e.is_held => self.pick_column(i, cx),
+                "enter" | "space" if !e.is_held => self.pick_column(i, w, cx),
                 "escape" => {
                     self.columns.dismiss();
                 }
@@ -863,7 +995,7 @@ impl Gitik {
         true
     }
 
-    fn column_picker(&self, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
+    fn column_picker(&self, layout: Layout, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
         let mut menu = col()
             .id("history-columns")
             .absolute()
@@ -881,7 +1013,10 @@ impl Gitik {
                     .aria_label("History columns")
                     .text_color(rgb(c.muted))
                     .hover(move |v| v.bg(rgb(c.hover)))
-                    .tooltip(|w, cx| Tooltip::new("History columns    Alt+Shift+C").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new("History columns").build(w, cx))
+                    .when(c.hints, |v| {
+                        v.relative().child(hints::hint("Column settings", cx))
+                    })
                     .child(icon("settings"))
                     .on_click(cx.listener(|s, _, _, cx| {
                         if !s.columns.dismiss() {
@@ -892,26 +1027,19 @@ impl Gitik {
                     })),
             );
         if let Some(pick) = self.columns.picker {
-            let mut panel = col()
-                .w(px(215.))
-                .p_1()
-                .bg(rgb(c.panel))
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(c.edge))
-                .shadow_lg()
-                .occlude()
-                .child(
-                    line()
-                        .h(px(28.))
-                        .px_2()
-                        .child(title("HISTORY COLUMNS", c))
-                        .child(fill())
-                        .child(title("Esc", c)),
-                );
+            let mut panel = surface(c).w(px(240.)).p_1().occlude().child(
+                line()
+                    .h(px(28.))
+                    .px_2()
+                    .child(title("HISTORY COLUMNS", c))
+                    .child(fill())
+                    .child(title("Esc", c)),
+            );
             for i in 0..ALL.len() + 2 {
                 let col = ALL.get(i).copied();
-                let checked = col.is_some_and(|col| self.columns.enabled(col));
+                let checked =
+                    col.is_some_and(|col| self.columns.enabled(col) && layout.width(col) > 0.);
+                let folded = !checked && col.is_some_and(|col| self.columns.enabled(col));
                 let label = col.map_or(
                     if i == ALL.len() {
                         "Compact columns"
@@ -934,7 +1062,16 @@ impl Gitik {
                     line()
                         .id(("pick-column", i))
                         .role(Role::Button)
-                        .aria_label(format!("{label}{}", if checked { " enabled" } else { "" }))
+                        .aria_label(format!(
+                            "{label}{}",
+                            if checked {
+                                " enabled"
+                            } else if folded {
+                                " hidden to fit"
+                            } else {
+                                ""
+                            }
+                        ))
                         .rounded(px(3.))
                         .cursor_pointer()
                         .gap_2()
@@ -949,8 +1086,9 @@ impl Gitik {
                                 .when(checked || col.is_none(), |v| v.child(icon(symbol))),
                         )
                         .child(label)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.pick_column(i, cx);
+                        .when(folded, |row| row.child(fill()).child(title("Auto", c)))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.pick_column(i, w, cx);
                             cx.stop_propagation();
                         })),
                 );
@@ -997,6 +1135,18 @@ impl Gitik {
                 cx.notify();
             }))
             .child(header(layout, self.t.topo, c, cx));
+        let skipped = self.t.history.start.visible_offset();
+        if skipped > 0 {
+            container = container.child(
+                line()
+                    .bg(rgb(c.panel))
+                    .px_2()
+                    .gap_2()
+                    .child(btn("↑ Newer", "Newer commits", c, cx))
+                    .child(btn("Top", "Top of history", c, cx))
+                    .child(txt(format!("From commit #{}", skipped + 1)).text_color(rgb(c.muted))),
+            );
+        }
         if self.t.pin.is_some() || self.t.solo.is_some() || !self.t.hidden.is_empty() {
             container = container.child(
                 line()
@@ -1018,18 +1168,21 @@ impl Gitik {
                         .text_color(rgb(c.muted))
                         .child(if self.t.loading {
                             "Reading history…"
+                        } else if self.t.health.issue().is_some() {
+                            "History unavailable. Check the repository and retry."
                         } else {
                             "No commits to display"
                         }),
                 )
-                .child(self.column_picker(c, cx));
+                .child(self.column_picker(layout, c, cx));
         }
-        let len = self.t.commits.len();
+        let work = self.t.work_rows();
+        let len = self.t.commits.len() + work.0.len();
         let list = uniform_list(
             "history",
             len + usize::from(self.t.more),
             cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
-                if range.end + 45 >= s.t.commits.len() && s.t.more && !s.t.loading {
+                if range.end + 45 >= len && s.t.more && !s.t.loading {
                     s.next_page(w, cx);
                 }
                 let route =
@@ -1042,18 +1195,29 @@ impl Gitik {
                     s.t.visible_stashes()
                         .filter_map(|st| {
                             let i = *s.t.graph.positions.get(&st.oid)?;
-                            range.contains(&i).then(|| (i, st.name.clone()))
+                            range
+                                .contains(&work.visual(i))
+                                .then(|| (i, st.name.clone()))
                         })
                         .collect::<HashMap<_, _>>();
                 range
-                    .map(|i| {
+                    .map(|visual| {
+                        let (i, extra) = work.at(visual);
+                        if let Some(tree) = extra
+                            && i < s.t.graph.nodes.len()
+                        {
+                            return work_row(s, tree, i, visual, (labels, graph, spacing), c, cx);
+                        }
                         let Some(commit) = s.t.commits.get(i) else {
                             return button("more", Action::Page, c, cx)
                                 .h(px(s.density))
                                 .child("Load more commits…");
                         };
                         let selected = s.t.range_selected(i);
-                        let node = &s.t.graph.nodes[i];
+                        let mut node = s.t.graph.nodes[i].clone();
+                        if visual > 0 && work.at(visual - 1).1.is_some() {
+                            node.incoming = true;
+                        }
                         let entry = stashes.get(&i).map(String::as_str);
                         let tag = (labels > 0.).then(|| labels_cell(s, i, labels, entry, c, cx));
                         let stash = entry.is_some();
@@ -1118,6 +1282,15 @@ impl Gitik {
                                 }
                             }))
                             .role(Role::ListItem)
+                            .aria_selected(selected)
+                            .when(c.reader, |v| {
+                                v.accessibility_id(format!("graph.commit.{i}"))
+                            })
+                            .when(c.focus == Some(Focus::Graph) && i == s.t.row, |v| {
+                                v.aria_active_descendant()
+                                    .relative()
+                                    .child(context::anchor(cx))
+                            })
                             .aria_label(format!(
                                 "{} {} {}",
                                 short(&commit.oid),
@@ -1135,7 +1308,12 @@ impl Gitik {
                             })
                             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                                 s.focus.focus(w, cx);
-                                s.select(i, e.modifiers().shift, w, cx);
+                                let m = e.modifiers();
+                                if !m.shift && (m.control || m.platform) {
+                                    s.pair(i, w, cx)
+                                } else {
+                                    s.select(i, m.shift, w, cx);
+                                }
                                 if s.t.graph.nodes[i].lane.slot < s.t.offset
                                     || s.t.graph.nodes[i].lane.slot >= s.t.offset + s.lanes
                                 {
@@ -1145,7 +1323,13 @@ impl Gitik {
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |s, _, w, cx| {
-                                    s.select(i, false, w, cx);
+                                    if matches!(s.t.request, Some(Review::Selection { .. }))
+                                        && s.t.range_selected(i)
+                                    {
+                                        s.t.focus = Focus::Graph;
+                                    } else {
+                                        s.select(i, false, w, cx);
+                                    }
                                     s.run("Actions", w, cx);
                                 }),
                             )
@@ -1153,9 +1337,21 @@ impl Gitik {
                             .children(graph_node)
                             .when(layout.width(Column::Subject) > 0., |v| {
                                 v.child(
-                                    txt(commit.subject.clone())
+                                    line()
                                         .px(px(9.))
-                                        .w(px(layout.width(Column::Subject))),
+                                        .gap_1()
+                                        .w(px(layout.width(Column::Subject)))
+                                        .when_some(s.t.endpoint(i), |v, side| {
+                                            v.child(
+                                                mono(side)
+                                                    .px_1()
+                                                    .rounded_sm()
+                                                    .bg(rgb(c.link))
+                                                    .text_color(rgb(c.bg))
+                                                    .font_weight(FontWeight::BOLD),
+                                            )
+                                        })
+                                        .child(txt(commit.subject.clone()).flex_1().min_w_0()),
                                 )
                             })
                             .when(layout.width(Column::Author) > 0., |v| {
@@ -1193,8 +1389,12 @@ impl Gitik {
         if graph > 0. && self.t.graph.width() > self.lanes {
             container = container.child(
                 line()
-                    .h(px(23.))
-                    .pl(px(labels))
+                    .h(px(28.))
+                    .flex_none()
+                    .bg(rgb(c.panel))
+                    .border_t_1()
+                    .border_color(rgb(c.edge))
+                    .pl(px(labels.min((width - 245.).max(0.))))
                     .child(btn("‹", "Pan left", c, cx))
                     .child(mono(format!(
                         "{}–{} / {}",
@@ -1203,13 +1403,13 @@ impl Gitik {
                         self.t.graph.width()
                     )))
                     .child(btn("›", "Pan right", c, cx))
-                    .child(btn("Center   G", "Center", c, cx)),
+                    .child(btn("Center", "Center node", c, cx)),
             );
         }
         for (left, right) in layout.visible().zip(layout.visible().skip(1)) {
             container = container.child(grip(layout, left, right, c, cx));
         }
-        container.child(self.column_picker(c, cx))
+        container.child(self.column_picker(layout, c, cx))
     }
 }
 

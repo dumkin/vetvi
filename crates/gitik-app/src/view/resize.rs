@@ -32,6 +32,14 @@ impl Render for Resize {
 }
 
 impl Gitik {
+    fn inspector_delta(&self) -> f32 {
+        if self.t.viewing {
+            self.diff_inspector
+        } else {
+            self.inspector
+        }
+    }
+
     pub(crate) fn panel_sizes(&self, width: f32) -> (f32, f32) {
         let mut left = 0.;
         let mut right = 0.;
@@ -44,7 +52,7 @@ impl Gitik {
         }
         if self.info_visible {
             right = Edge::Right.clamp(
-                Edge::Right.default_width(width) + self.inspector,
+                Edge::Right.default_width(width) + self.inspector_delta(),
                 width,
                 left,
             );
@@ -54,12 +62,14 @@ impl Gitik {
     fn set_panel(&mut self, edge: Edge, delta: f32) {
         match edge {
             Edge::Left => self.side = delta,
+            Edge::Right if self.t.viewing => self.diff_inspector = delta,
             Edge::Right => self.inspector = delta,
         }
     }
     pub(crate) fn save_panels(&mut self) {
         self.save("side", self.side.to_string());
         self.save("inspector", self.inspector.to_string());
+        self.save("diff_inspector", self.diff_inspector.to_string());
     }
     pub(crate) fn step_panel(&mut self, sidebar: bool, delta: f32, w: &Window) {
         let width = w.viewport_size().width.into();
@@ -75,7 +85,7 @@ impl Gitik {
         } else if sidebar {
             base + self.side
         } else {
-            base + self.inspector
+            base + self.inspector_delta()
         };
         self.set_panel(edge, edge.clamp(current + delta, width, other) - base);
     }

@@ -161,6 +161,37 @@ fn five_branch_commits_two_outgoing_four_dirty_paths() {
             .any(|c| c.oid == feature)
     );
     assert_eq!(counts(root, "main", "feature").unwrap(), (1, 5));
+    assert!(branch.revision_changes(root).unwrap().is_empty());
+    assert!(trees.revision_changes(root).unwrap().is_empty());
+    assert!(push.revision_changes(root).unwrap().is_empty());
+    let old_tracking = run(root, &["rev-parse", "origin/feature"]);
+    run(
+        root,
+        &["update-ref", "refs/remotes/origin/feature", "feature"],
+    );
+    assert_eq!(
+        push.revision_changes(root).unwrap(),
+        [RevisionChange {
+            side: "Destination",
+            before: Some(old_tracking),
+            after: Some(feature.clone())
+        }]
+    );
+    run(root, &["update-ref", "-d", "refs/remotes/origin/feature"]);
+    assert!(push.revision_changes(root).unwrap()[0].after.is_none());
+    let main = run(root, &["rev-parse", "main"]);
+    run(root, &["branch", "-f", "main", &common]);
+    assert_eq!(
+        branch.revision_changes(root).unwrap(),
+        [RevisionChange {
+            side: "Base",
+            before: Some(main.clone()),
+            after: Some(common.clone())
+        }]
+    );
+    assert_eq!(trees.revision_changes(root).unwrap()[0].side, "A");
+    assert_eq!(branch.from.as_ref(), Some(&common));
+    run(root, &["branch", "-f", "main", &main]);
     assert_eq!(
         review(
             root,
@@ -245,6 +276,59 @@ fn graph_pages_match_git_and_preserve_parent_order() {
 }
 
 #[test]
+fn history_search_is_literal_bounded_and_cancellable() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "new [name]", "first\n");
+    run(
+        root,
+        &[
+            "commit",
+            "--amend",
+            "-m",
+            "Subject",
+            "-m",
+            "Find this in the body",
+        ],
+    );
+    run(root, &["tag", "old-tag"]);
+    save(root, "new [name]", "second\n");
+    save(root, "another", "third\n");
+    let run_query = |q: &str, n| {
+        search_history(
+            root,
+            &HistoryFilter::parse(q).unwrap(),
+            n,
+            &SearchProgress::default(),
+        )
+        .unwrap()
+    };
+    let body = run_query(
+        "ref:old-tag author:\"Fixture User\" path:\"new [name]\" since:1971-01-01 until:2090-01-01 this in the body",
+        10,
+    );
+    assert_eq!(body.commits.len(), 1);
+    assert_eq!(body.commits[0].subject, "Subject");
+    assert!(!body.more);
+    assert_eq!(run_query("path:\"new [name]\"", 100).commits.len(), 2);
+    assert_eq!(run_query("old-tag", 10).commits[0].oid, body.commits[0].oid);
+    assert_eq!(run_query("until:1970-01-01", 10).commits.len(), 0);
+    assert!(run_query("author:fixture", 1).more);
+    let token = SearchProgress::default();
+    token.cancel();
+    assert!(search_history(root, &HistoryFilter::default(), 20, &token).is_err());
+    assert!(
+        search_history(
+            root,
+            &HistoryFilter::parse("path:../outside").unwrap(),
+            20,
+            &SearchProgress::default()
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn rename_blame_and_binary() {
     let dir = repo();
     let root = dir.path();
@@ -267,6 +351,19 @@ fn rename_blame_and_binary() {
             .contains("rename from old file")
     );
     assert_eq!(blame(root, "HEAD", "new [name]", 1).unwrap().oid, old);
+    let contents = b"inserted\nfirst\nsecond\nthird\n".to_vec();
+    assert!(
+        blame_contents(root, b"new [name]", 1, contents.clone())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        blame_contents(root, b"new [name]", 2, contents)
+            .unwrap()
+            .unwrap()
+            .oid,
+        old
+    );
     assert_eq!(
         file_at(root, "HEAD", "new [name]").unwrap(),
         b"first\nsecond\nthird\n"
@@ -425,6 +522,49 @@ fn upstream_and_push_direction() {
     assert_eq!(push("origin/main", "HEAD"), Some(PushState::Behind));
 }
 
+#[test]
+fn sparse_tracking_across_many_loose_heads_matches_git() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "a", "a\n");
+    let id = run(root, &["rev-parse", "HEAD"]);
+    let heads = root.join(".git/refs/heads/topic");
+    fs::create_dir(&heads).unwrap();
+    for i in 0..520 {
+        fs::write(heads.join(format!("topic-{i}")), format!("{id}\n")).unwrap();
+    }
+    let upstreams = || {
+        refs(root)
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| Some((r.name, r.upstream?)))
+            .collect::<Vec<_>>()
+    };
+    assert!(upstreams().is_empty());
+    run(root, &["remote", "add", "origin", "unused"]);
+    run(
+        root,
+        &["update-ref", "refs/remotes/origin/remote-tip", "HEAD"],
+    );
+    run(root, &["branch", "--set-upstream-to", "origin/remote-tip"]);
+    run(
+        root,
+        &["branch", "--set-upstream-to", "main", "topic/topic-5"],
+    );
+    run(root, &["branch", "--track", "feature/Mixed.Case", "main"]);
+    // A stale or wildcard subsection must not select all the topic branches.
+    run(root, &["config", "branch.topic/*.merge", "refs/heads/main"]);
+    let expected = vec![
+        ("feature/Mixed.Case".into(), "main".into()),
+        ("main".into(), "origin/remote-tip".into()),
+        ("topic/topic-5".into(), "main".into()),
+    ];
+    assert_eq!(upstreams(), expected);
+    // Packed and loose refs must give the same labels.
+    run(root, &["pack-refs", "--all"]);
+    assert_eq!(upstreams(), expected);
+}
+
 /// Diagnostic wall times only. Run after generating the corresponding presets
 /// with scripts/fixtures.py. Output is deliberately separate from UI timings.
 #[test]
@@ -483,5 +623,99 @@ fn read_latency() {
                 ms(patched, checked)
             );
         }
+    }
+}
+
+#[test]
+fn one_file_worktree_reads_match_full_comparisons() {
+    let dir = repo();
+    let root = dir.path();
+    let name = "- example ☂.txt";
+    let file = root.join(name);
+    let verify = |mode: WorktreeMode, ignore: bool, context: usize| {
+        let status = status(root).unwrap();
+        let row = status.files.iter().find(|f| f.path == name).unwrap();
+        let full = wip(root, mode);
+        let change = full.files.iter().find(|c| c.path == name).unwrap();
+        let expected = patch_context(root, &full, change, ignore, context).unwrap();
+        let (patch, actual) = working_patch(root, mode, row, ignore, context).unwrap();
+        assert_eq!(&actual, change, "{mode:?}");
+        assert_eq!(patch.bytes, expected.bytes, "{mode:?}");
+        assert_eq!(patch.binary, expected.binary);
+        assert_eq!(patch.truncated, expected.truncated);
+        assert_eq!(patch.filters_disabled, expected.filters_disabled);
+        assert_eq!(patch.additions, expected.additions);
+        assert_eq!(patch.deletions, expected.deletions);
+    };
+    use WorktreeMode::*;
+    fs::write(&file, "first version\n").unwrap();
+    verify(Untracked, false, 3);
+    verify(Untracked, true, 3);
+    let untracked = status(root)
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|f| f.path == name)
+        .unwrap();
+    fs::write(root.join(".git/info/exclude"), "*.txt\n").unwrap();
+    assert!(working_patch(root, Untracked, &untracked, false, 3).is_err());
+    fs::write(root.join(".git/info/exclude"), "").unwrap();
+    run(root, &["add", "--", name]);
+    assert!(working_patch(root, Untracked, &untracked, false, 3).is_err());
+    verify(Staged, false, 3);
+    run(root, &["commit", "-m", "file"]);
+    fs::write(&file, "first   version\n").unwrap();
+    verify(Unstaged, true, 3);
+    run(root, &["add", "--", name]);
+    verify(Staged, true, 3);
+    fs::write(&file, "second version\n").unwrap();
+    run(root, &["add", "--", name]);
+    fs::write(&file, "third version\n").unwrap();
+    verify(Staged, false, 0);
+    verify(Unstaged, false, 24);
+    verify(Staged, true, 3);
+    verify(Unstaged, true, 3);
+    let stale = status(root).unwrap().files.remove(0);
+    fs::write(&file, b"\0\x02binary").unwrap();
+    verify(Unstaged, false, 3);
+    verify(Unstaged, true, 3);
+    fs::remove_file(&file).unwrap();
+    verify(Unstaged, false, 3);
+    assert!(working_patch(root, Unstaged, &stale, false, 3).is_err());
+    run(root, &["restore", "--", name]);
+    run(root, &["mv", "--", name, "initial"]);
+    run(root, &["commit", "-m", "move"]);
+    run(root, &["mv", "--", "initial", name]);
+    verify(Staged, false, 3);
+    fs::write(&file, "a".repeat(2 * 1024 * 1024 + 8192)).unwrap();
+    verify(Unstaged, false, 3);
+}
+
+#[test]
+fn endpoint_batch_peels_tags_and_rejects_non_commits_and_ranges() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "absent", "one\n");
+    run(root, &["tag", "-a", "first", "-m", "releases"]);
+    save(root, "absent", "two\n");
+    let trees = |name: &str| {
+        review(
+            root,
+            &Review::Trees {
+                from: name.to_owned(),
+                to: "HEAD".to_owned(),
+            },
+        )
+    };
+    let parent = run(root, &["rev-parse", "HEAD^"]);
+    for valid in ["first", "HEAD~1", &parent] {
+        let c = trees(valid).unwrap();
+        assert_eq!(c.from.as_deref(), Some(parent.as_str()));
+        assert_eq!(c.files.len(), 1);
+        assert!(c.notice.is_none());
+    }
+    let tree = run(root, &["rev-parse", "HEAD^{tree}"]);
+    for invalid in ["absent", "first..HEAD", "--help", "^first", &tree] {
+        assert!(trees(invalid).is_err(), "{invalid}");
     }
 }

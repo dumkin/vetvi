@@ -25,11 +25,15 @@ impl Entry {
 }
 #[derive(Default)]
 pub struct Explorer {
+    pub selected_files: HashSet<usize>,
+    pub anchor: Option<usize>,
     pub rows: Vec<Entry>,
     pub refs: (usize, usize),
     pub row: usize,
     pub scroll: UniformListScrollHandle,
     pub files: Vec<FileRow>,
+    pub staged: usize,
+    pub unstaged: usize,
     pub pos: usize,
     pub folded: HashSet<String>,
 }
@@ -43,7 +47,7 @@ pub enum FileRow {
     File(usize, usize),
 }
 impl FileItem {
-    fn section(&self) -> &'static str {
+    pub fn section(&self) -> &'static str {
         if self.conflict {
             "Conflicts"
         } else {
@@ -54,6 +58,73 @@ impl FileItem {
                 _ => "",
             }
         }
+    }
+    pub fn in_folder(&self, key: &str) -> bool {
+        let Some(tail) = key.strip_prefix(self.section()) else {
+            return false;
+        };
+        tail.is_empty()
+            || tail.strip_prefix('/').is_some_and(|directory| {
+                self.path
+                    .strip_prefix(directory)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            })
+    }
+    pub fn index_action(&self) -> Option<&'static str> {
+        if self.conflict {
+            return None;
+        }
+        match self.mode {
+            Some(Mode::Staged) => Some("Unstage"),
+            Some(Mode::Untracked | Mode::Unstaged) => Some("Stage"),
+            _ => None,
+        }
+    }
+}
+impl Explorer {
+    #[cfg(test)]
+    pub fn selected_indices(&self) -> Vec<usize> {
+        let mut ids = self.selected_files.iter().copied().collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+    pub fn clear_files(&mut self) {
+        self.anchor = None;
+        self.selected_files.clear();
+    }
+    pub fn extend_selection(&mut self, pos: usize, range: bool, add: bool) {
+        if range {
+            let anchor = *self.anchor.get_or_insert(self.pos);
+            if !add {
+                self.selected_files.clear();
+            }
+            for row in self
+                .files
+                .iter()
+                .take(anchor.max(pos) + 1)
+                .skip(anchor.min(pos))
+            {
+                if let FileRow::File(i, _) = row {
+                    self.selected_files.insert(*i);
+                }
+            }
+        } else if add {
+            if self.anchor.is_none()
+                && self.selected_files.is_empty()
+                && let Some(FileRow::File(i, _)) = self.files.get(self.pos)
+            {
+                self.selected_files.insert(*i);
+            }
+            self.anchor = Some(pos);
+            if let Some(FileRow::File(i, _)) = self.files.get(pos)
+                && !self.selected_files.remove(i)
+            {
+                self.selected_files.insert(*i);
+            }
+        } else {
+            self.clear_files();
+        }
+        self.pos = pos;
     }
 }
 impl Tab {
@@ -100,8 +171,8 @@ impl Tab {
                 })),
                 "Submodules" => leaves.extend(self.modules.iter().enumerate().map(|(i, t)| {
                     (
-                        format!("Submodules/{}", hex(&t.raw_path)),
-                        t.path.clone(),
+                        format!("Submodules/{}", hex(&t.link.raw_path)),
+                        t.link.path.clone(),
                         Kind::Module(i),
                     )
                 })),
@@ -217,13 +288,54 @@ impl Tab {
                     Action::Worktree(tree.path.clone())
                 }
             }
-            Kind::Module(i) => Action::Open(self.path.join(&self.modules.get(i)?.path)),
+            Kind::Module(i) => self
+                .modules
+                .get(i)?
+                .root
+                .clone()
+                .map(Action::Open)
+                .unwrap_or(Action::Nav(navigation::Command::Menu(pos))),
         })
+    }
+    /// Labels for the inspector must describe what Stage and Unstage
+    /// actually affect, especially for a mixed multi-selection.
+    pub fn index_counts(&self) -> (usize, usize) {
+        let ex = &self.explorer;
+        if !ex.selected_files.is_empty() {
+            let mut counts = (0, 0);
+            for &i in &ex.selected_files {
+                match self.files.get(i).and_then(FileItem::index_action) {
+                    Some("Stage") => counts.0 += 1,
+                    Some("Unstage") => counts.1 += 1,
+                    _ => {}
+                }
+            }
+            return counts;
+        }
+        if self.focus == Focus::Files
+            && let Some(FileRow::Heading { key, count, .. }) = ex.files.get(ex.pos)
+        {
+            return match key.split('/').next() {
+                Some("Staged") => (0, *count),
+                Some("Unstaged" | "Untracked") => (*count, 0),
+                _ => (0, 0),
+            };
+        }
+        match self.item().and_then(FileItem::index_action) {
+            Some("Stage") => (1, 0),
+            Some("Unstage") => (0, 1),
+            _ => (0, 0),
+        }
     }
     pub fn build_files(&mut self, tree: bool) {
         let ex = &mut self.explorer;
+        ex.clear_files();
         ex.files.clear();
-        let mut order = (0..self.files.len()).collect::<Vec<_>>();
+        ex.staged = 0;
+        ex.unstaged = 0;
+        let mut order = (0..self.files.len())
+            .filter(|&i| self.progress.visible(i))
+            .collect::<Vec<_>>();
         if tree {
             order.sort_by(|&a, &b| {
                 let x = &self.files[a];
@@ -243,6 +355,11 @@ impl Tab {
         let mut heads: Vec<usize> = vec![];
         for i in order {
             let f = &self.files[i];
+            match f.index_action() {
+                Some("Stage") => ex.unstaged += 1,
+                Some("Unstage") => ex.staged += 1,
+                _ => {}
+            }
             let sec = f.section();
             let mut key = sec.to_owned();
             let mut depth = 0;
@@ -351,6 +468,10 @@ mod tests {
             });
         }
         t.build_files(true);
+        assert_eq!((t.explorer.staged, t.explorer.unstaged), (1, 3));
+        t.focus = super::Focus::Files;
+        t.explorer.pos = 0;
+        assert_eq!(t.index_counts(), (2, 0));
         let indices = |t: &Tab| {
             t.explorer
                 .files
@@ -362,6 +483,27 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(indices(&t), [1, 0, 3, 2]);
+        assert!(t.files[1].in_folder("Unstaged/src"));
+        assert!(t.files[0].in_folder("Unstaged"));
+        assert!(!t.files[1].in_folder("Unstaged/sr"));
+        assert!(!t.files[2].in_folder("Unstaged/src"));
+        let positions = t
+            .explorer
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| matches!(row, FileRow::File(..)).then_some(i))
+            .collect::<Vec<_>>();
+        t.explorer.pos = positions[0];
+        t.explorer.extend_selection(positions[2], true, false);
+        assert_eq!(t.index_counts(), (3, 0));
+        t.explorer.selected_files.insert(2);
+        assert_eq!(t.index_counts(), (3, 1));
+        t.explorer.selected_files.remove(&2);
+        assert_eq!(t.explorer.selected_indices(), [0, 1, 3]);
+        t.explorer.extend_selection(positions[1], false, true);
+        assert_eq!(t.explorer.selected_indices(), [1, 3]);
+        t.explorer.clear_files();
         t.folder("Unstaged/src".into(), true);
         assert_eq!(indices(&t), [3, 2]);
         assert!(matches!(

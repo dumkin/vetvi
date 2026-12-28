@@ -3,6 +3,7 @@ use super::{clean_path, command, display, oid, os, single_line};
 pub use crate::ops::path_collisions as collisions;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -18,11 +19,17 @@ pub struct Location {
 
 fn metadata_path(path: &Path, prefix: &[u8]) -> Result<PathBuf> {
     let mut bytes = vec![];
-    fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+    crate::ops::regular_file(path)?
+        .take(65537)
+        .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 65536, "Git metadata path too long");
     let value = single_line(&bytes)?
         .strip_prefix(prefix)
         .context("Invalid Git metadata file")?;
+    ensure!(
+        !value.is_empty() && !value.contains(&b'\n'),
+        "Invalid Git metadata path"
+    );
     let path = path
         .parent()
         .context("Missing parent directory")?
@@ -42,6 +49,10 @@ pub fn locate(path: &Path) -> Result<Location> {
             (marker.canonicalize()?, false)
         } else if marker.is_file() {
             (metadata_path(&marker, b"gitdir: ")?, false)
+        } else if fs::symlink_metadata(&marker).is_ok() {
+            // A broken link or special file must not fall through to an
+            // unrelated repository higher up the directory tree.
+            bail!("Git metadata is not a usable file or directory")
         } else if dir.join("HEAD").is_file()
             && dir.join("objects").is_dir()
             && dir.join("refs").is_dir()
@@ -55,10 +66,10 @@ pub fn locate(path: &Path) -> Result<Location> {
             "Git metadata is missing HEAD"
         );
         let common = git_dir.join("commondir");
-        let common_dir = if common.try_exists()? {
-            metadata_path(&common, b"")?
-        } else {
-            git_dir.clone()
+        let common_dir = match fs::symlink_metadata(&common) {
+            Ok(_) => metadata_path(&common, b"")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+            Err(e) => return Err(e.into()),
         };
         ensure!(
             common_dir.join("objects").is_dir(),
@@ -193,24 +204,34 @@ pub fn branch(root: &Path) -> Result<Option<String>> {
 }
 
 pub(super) fn resolve_optional(root: &Path, name: &str) -> Result<Option<String>> {
+    resolve_name(root, name, true)
+}
+
+fn resolve_name(root: &Path, name: &str, optional: bool) -> Result<Option<String>> {
     ensure!(
         !name.is_empty() && !name.starts_with('-') && !name.contains(['\n', '\r', '\0']),
         "Invalid revision"
     );
     let target = format!("{name}^{{commit}}");
+    let mut cmd = command(root)?;
+    cmd.args(["-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify"]);
+    // --quiet suppresses ambiguity diagnostics too. Reserve it for
+    // internal probes of HEAD and optional remote-tracking refs.
+    if optional {
+        cmd.arg("--quiet");
+    }
     let out = capture(
-        command(root)?.args([
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &target,
-        ]),
+        cmd.args(["--end-of-options", &target]),
         None,
         4096,
-        &[0, 1],
+        if optional { &[0, 1] } else { &[0, 1, 128] },
     )?;
-    if out.code == 1 {
+    ensure!(
+        !out.ambiguous,
+        "Ambiguous revision. Use refs/heads/…, refs/tags/… or a longer commit ID."
+    );
+    ensure!(!out.truncated, "Unexpected revision output");
+    if out.code != 0 {
         return Ok(None);
     }
     let id = std::str::from_utf8(single_line(&out.bytes)?)?;
@@ -219,7 +240,7 @@ pub(super) fn resolve_optional(root: &Path, name: &str) -> Result<Option<String>
 }
 
 pub fn resolve(root: &Path, name: &str) -> Result<String> {
-    resolve_optional(root, name)?
+    resolve_name(root, name, false)?
         .context("Revision is missing, ambiguous, or does not resolve to a local commit")
 }
 
@@ -285,28 +306,107 @@ fn many_loose_heads(root: &Path) -> bool {
     false
 }
 
-fn upstream_atom(root: &Path) -> Result<&'static str> {
-    if many_loose_heads(root) {
-        let result = capture(
-            command(root)?.args([
-                "config",
-                "--name-only",
-                "--get-regexp",
-                r"^branch\..*\.merge$",
-            ]),
-            None,
-            4096,
-            &[0, 1],
-        )?;
-        if result.code == 1 && !result.truncated {
-            return Ok("");
-        }
+// A sparse set of tracking branches is common in large forks. Ask Git to
+// expand the fetch refspecs for just those heads. Bound the second command
+// line and fall back to the original single query for large/unusual configs.
+fn tracking_subset(root: &Path) -> Result<Option<HashSet<String>>> {
+    let result = capture(
+        command(root)?.args([
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            r"^branch\..*\.merge$",
+        ]),
+        None,
+        4096,
+        &[0, 1],
+    )?;
+    if result.truncated {
+        return Ok(None);
     }
-    Ok("%(upstream)")
+    Ok(result
+        .bytes
+        .split(|&b| b == 0)
+        .filter(|k| !k.is_empty())
+        .map(|key| {
+            let name = std::str::from_utf8(key)
+                .ok()?
+                .strip_prefix("branch.")?
+                .strip_suffix(".merge")?;
+            Some(format!("refs/heads/{name}"))
+        })
+        .collect())
+}
+
+fn upstream_label(name: &[u8]) -> Option<String> {
+    opt(name
+        .strip_prefix(b"refs/remotes/")
+        .or_else(|| name.strip_prefix(b"refs/heads/"))
+        .unwrap_or(name))
+}
+
+fn fill_upstreams(root: &Path, refs: &mut [Reference], names: &HashSet<String>) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    // Arguments must be existing, exact ref names, never config patterns.
+    let mut pending: HashMap<_, _> = refs
+        .iter_mut()
+        .filter(|r| names.contains(&r.full_name) && r.raw_name == r.full_name.as_bytes())
+        .map(|r| {
+            (
+                r.raw_name.as_slice(),
+                (r.object_oid.as_str(), &mut r.upstream),
+            )
+        })
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let bytes = checked(
+        command(root)?
+            .args([
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(upstream)",
+            ])
+            .args(
+                pending
+                    .keys()
+                    .map(|name| os(name))
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+    )?;
+    for row in bytes.split(|&b| b == b'\n').filter(|r| !r.is_empty()) {
+        let mut fields = row.splitn(3, |&b| b == 0);
+        let (expected, upstream) = fields
+            .next()
+            .and_then(|name| pending.remove(name))
+            .context("Unexpected tracking branch")?;
+        ensure!(
+            fields.next() == Some(expected.as_bytes()),
+            "Tracking branch moved"
+        );
+        *upstream = upstream_label(fields.next().context("Incomplete tracking data")?);
+    }
+    ensure!(pending.is_empty(), "Tracking branch disappeared");
+    Ok(())
 }
 
 pub fn refs(root: &Path) -> Result<Vec<Reference>> {
-    let upstream = upstream_atom(root)?;
+    if many_loose_heads(root)
+        && let Some(tracked) = tracking_subset(root)?
+    {
+        let mut refs = query_refs(root, "")?;
+        if fill_upstreams(root, &mut refs, &tracked).is_ok() {
+            return Ok(refs);
+        }
+        // A concurrent update may have moved or removed a tracked tip.
+    }
+    query_refs(root, "%(upstream)")
+}
+
+fn query_refs(root: &Path, upstream: &str) -> Result<Vec<Reference>> {
     let bytes = git(
         root,
         [
@@ -363,10 +463,7 @@ pub fn refs(root: &Path) -> Result<Vec<Reference>> {
             oid: target,
             object_oid,
             object_type,
-            upstream: opt(upstream
-                .strip_prefix(b"refs/remotes/")
-                .or_else(|| upstream.strip_prefix(b"refs/heads/"))
-                .unwrap_or(upstream)),
+            upstream: upstream_label(upstream),
             worktree: if wt.is_empty() {
                 None
             } else {
@@ -380,6 +477,7 @@ pub fn refs(root: &Path) -> Result<Vec<Reference>> {
 
 #[derive(Debug, Clone, Default)]
 pub struct Status {
+    pub(crate) staged_proof: Option<[u8; 32]>,
     pub branch: Option<String>,
     pub head: Option<String>,
     pub upstream: Option<String>,
@@ -389,6 +487,15 @@ pub struct Status {
     pub files: Vec<StatusFile>,
     pub collisions: Vec<Vec<String>>,
     pub filters_disabled: bool,
+}
+
+impl Status {
+    pub fn same_changes(&self, other: &Self) -> bool {
+        self.files == other.files
+            && self.staged_proof == other.staged_proof
+            && self.head == other.head
+            && self.branch == other.branch
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -403,6 +510,29 @@ pub struct StatusFile {
 }
 
 impl StatusFile {
+    /// Base, ours and theirs for the unmerged XY codes in status v2.
+    pub fn conflict_sides(&self) -> Option<[bool; 3]> {
+        if !self.conflict {
+            return None;
+        }
+        Some(match (self.index, self.worktree) {
+            ('D', 'D') => [true, false, false],
+            ('A', 'U') => [false, true, false],
+            ('U', 'D') => [true, true, false],
+            ('U', 'A') => [false, false, true],
+            ('D', 'U') => [true, false, true],
+            ('A', 'A') => [false, true, true],
+            ('U', 'U') => [true, true, true],
+            _ => return None,
+        })
+    }
+
+    pub fn original_path_buf(&self) -> Result<Option<PathBuf>> {
+        self.raw_original_path
+            .as_deref()
+            .map(clean_path)
+            .transpose()
+    }
     pub fn path_buf(&self) -> Result<PathBuf> {
         clean_path(&self.raw_path)
     }
@@ -417,8 +547,30 @@ impl StatusFile {
     }
 }
 
+// The same staged paths can acquire new object IDs while the editor is open.
+// Compare the actual porcelain records before offering a direct commit.
+// The write snapshot disables rename detection, so keep previews for renames.
+pub(crate) fn staged_proof(bytes: &[u8]) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for field in bytes.split(|&c| c == 0) {
+        match field {
+            [b'1', b' ', x, ..] if *x != b'.' => {
+                hash.update(field);
+                hash.update([0]);
+            }
+            [b'2' | b'u', ..] => return None,
+            _ => {}
+        }
+    }
+    Some(hash.finalize().into())
+}
+
 fn parse_status(bytes: &[u8]) -> Result<Status> {
-    let mut status = Status::default();
+    let mut status = Status {
+        staged_proof: staged_proof(bytes),
+        ..Default::default()
+    };
     let mut fields = bytes.split(|&b| b == 0);
     while let Some(row) = fields.next() {
         if row.is_empty() {
@@ -626,6 +778,11 @@ pub struct Submodule {
     pub oid: String,
     pub raw_path: Vec<u8>,
 }
+impl Submodule {
+    pub fn path_buf(&self) -> Result<PathBuf> {
+        clean_path(&self.raw_path)
+    }
+}
 pub fn submodules(root: &Path) -> Result<Vec<Submodule>> {
     let bytes = git(root, ["ls-files", "--stage", "-z"])?;
     let mut result = vec![];
@@ -638,6 +795,11 @@ pub fn submodules(root: &Path) -> Result<Vec<Submodule>> {
             .position(|&c| c == b'\t')
             .context("Invalid gitlink")?;
         let path = &entry[tab + 1..];
+        // Unmerged entries can have three different gitlinks for one path.
+        // They belong in the conflict list, never in the update menu.
+        if !entry[..tab].ends_with(b" 0") {
+            continue;
+        }
         let id = entry[..tab]
             .split(|&b| b == b' ')
             .nth(1)

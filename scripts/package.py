@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import posixpath
+import re
 import shutil
 import subprocess
 import tarfile
@@ -24,7 +26,11 @@ HOSTS = {
     "x86_64-unknown-linux-gnu": "linux-x64",
     "aarch64-unknown-linux-gnu": "linux-arm64",
 }
-DOCS = ("README.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE")
+# Explicit list. In particular, never package captures, test reports or a
+# developer's untracked files by recursing through the source documentation.
+DOCS = ("README.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE",
+        "docs/shortcuts.md", "docs/undo.md", "docs/interface.md",
+        "docs/screenshots/graph.png", "docs/screenshots/review.png")
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -126,10 +132,54 @@ def inventory(metadata, triple):
             "components": components, "dependencies": dependencies}, "\n".join(notices)
 
 
+def offline_links(name, text):
+    """Keep links to shipped guides, identify source-only files by path."""
+    def replace(match):
+        label, link = match.groups()
+        if link.startswith(("https:", "http:", "#")):
+            return match[0]
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(name), link.split("#")[0]))
+        if path in DOCS:
+            return match[0]
+        check(not path.startswith(("/", "../")) and (ROOT / path).is_file(),
+              f"Broken documentation link in {name}: {link}")
+        return f"{label} (source tree, `{path}`)"
+
+    return re.sub(r"\[([^\]\n]+)\]\(([^)\n]+)\)", replace, text)
+
+
+def stage_docs(stage):
+    for name in DOCS:
+        source = ROOT / name
+        if not source.is_file():
+            check(name == "LICENSE", f"Missing public document {name}")
+            continue
+        check(source.resolve() == source, f"Unexpected document link {name}")
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if name.endswith(".md"):
+            text = source.read_bytes().decode("utf-8")
+            offline = offline_links(name, text)
+            if text != offline:
+                target.write_bytes(offline.encode("utf-8"))
+                continue
+        shutil.copy2(source, target)
+
+
+def install_stage(stage, binary, resources):
+    for file in stage.rglob("*"):
+        if file.is_file():
+            path = file.relative_to(stage)
+            target = binary if path == Path("gitik") else resources / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, target)
+
+
 def win(stage, destination, stem, portable_only):
     with zipfile.ZipFile(destination / (stem + ".zip"), "w", zipfile.ZIP_DEFLATED) as archive:
-        for file in sorted(stage.iterdir()):
-            archive.write(file, "Gitik/" + file.name)
+        for file in sorted(stage.rglob("*")):
+            if file.is_file():
+                archive.write(file, "Gitik/" + file.relative_to(stage).as_posix())
     if portable_only:
         return
     compiler = shutil.which("ISCC")
@@ -149,8 +199,7 @@ def mac(stage, destination, stem):
     binary.parent.mkdir(parents=True)
     resources = contents / "Resources"
     resources.mkdir()
-    for file in stage.iterdir():
-        shutil.copy2(file, binary if file.name == "gitik" else resources / file.name)
+    install_stage(stage, binary, resources)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "org.gitik.desktop", "CFBundleExecutable": "gitik",
         "CFBundleDisplayName": "Gitik", "CFBundleName": "Gitik", "CFBundlePackageType": "APPL",
@@ -171,9 +220,7 @@ def linux(stage, destination, stem):
     for path in ("DEBIAN", "usr/bin", "usr/share/applications",
                  "usr/share/icons/hicolor/scalable/apps", "usr/share/doc/gitik"):
         (package / path).mkdir(parents=True)
-    for file in stage.iterdir():
-        location = "usr/bin" if file.name == "gitik" else "usr/share/doc/gitik"
-        shutil.copy2(file, package / location)
+    install_stage(stage, package / "usr/bin/gitik", package / "usr/share/doc/gitik")
     shutil.copy2(CONFIG / "gitik.desktop", package / "usr/share/applications")
     shutil.copy2(CONFIG / "gitik.svg", package / "usr/share/icons/hicolor/scalable/apps")
     architecture = "amd64" if stem.endswith("x64") else "arm64"
@@ -227,9 +274,7 @@ def package(args):
             stage.mkdir()
             shutil.copy2(binary, stage / exe)
             shutil.copy2(dest / "THIRD-PARTY-NOTICES.md", stage)
-            for name in DOCS:
-                if (ROOT / name).is_file():
-                    shutil.copy2(ROOT / name, stage)
+            stage_docs(stage)
             if host == "windows-x64":
                 win(stage, dest, stem, args.portable_only)
             elif host == "macos-arm64":

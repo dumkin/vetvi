@@ -3,6 +3,8 @@
 import csv
 import json
 from pathlib import Path
+import re
+import sqlite3
 import tempfile
 import unittest
 import zipfile
@@ -10,6 +12,7 @@ import zipfile
 import acceptance
 import fixtures
 import package
+import ui_fixture
 
 
 class Isolated(unittest.TestCase):
@@ -120,6 +123,21 @@ class Acceptance(Isolated):
         with self.assertRaisesRegex(ValueError, "binary mismatch"):
             acceptance.windows_report(self.root / "mixed", candidate, ui, installer_log)
 
+    def test_versioned_review_requires_the_expected_side_and_files(self):
+        first = acceptance.demo_path_id("crates/app/src/files.rs")
+        second = acceptance.demo_path_id("crates/review/src/progress.rs")
+        reader = {"split": True, "full": None, "patch": {"cursor": 1, "right": True}}
+        fields = ["v2", json.dumps(reader), "branch", "base", "tip", "",
+                  second + ":" + "b" * 64 + ":true", "true", "true", "1"]
+        state = {"review": fields, "marked": [first + " " + "a" * 64]}
+        self.assertTrue(acceptance.review_matches(state, "tip"))
+        self.assertFalse(acceptance.review_matches(state, "base"))
+        self.assertFalse(acceptance.review_matches(dict(state, marked=[second + " " + "a" * 64]), "tip"))
+        for bad in ["{}", "truncated", json.dumps(dict(reader, patch={"cursor": 1, "right": False})),
+                    json.dumps(dict(reader, patch={"cursor": 2, "right": True}))]:
+            fields[1] = bad
+            self.assertFalse(acceptance.review_matches(state, "tip"))
+
     def test_restart_evidence_checks_state_and_binary(self):
         candidate, ui, installer_log, data = self.windows_candidate()
         review, session = self.root / "review", self.root / "session"
@@ -156,6 +174,18 @@ class Acceptance(Isolated):
 
 
 class Fixtures(Isolated):
+    def test_profile_must_be_used_by_the_app(self):
+        profile = self.root / "seeded"
+        ui_fixture.seed(profile, "dark")
+        with self.assertRaisesRegex(ValueError, "did not remember"):
+            ui_fixture.check_profile(profile)
+        db = sqlite3.connect(profile / "profile.sqlite3")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT v FROM prefs WHERE k='theme'").fetchone(), ("dark",))
+        db.execute("INSERT INTO repos VALUES('demo','id',1,1)")
+        db.commit()
+        ui_fixture.check_profile(profile)
+
     def test_small_graph(self):
         data = fixtures.manual(self.root)
         self.assertEqual(len(data["parents"]), 14)
@@ -172,6 +202,32 @@ class Fixtures(Isolated):
 
 
 class Packaging(Isolated):
+    def test_offline_guides(self):
+        stage = self.root / "stage"
+        stage.mkdir()
+        package.stage_docs(stage)
+        files = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
+        self.assertEqual(files - {"LICENSE"}, set(package.DOCS) - {"LICENSE"})
+        self.assertIn("docs/shortcuts.md", files)
+        for doc in stage.rglob("*.md"):
+            text = doc.read_text(encoding="utf-8")
+            for link in re.findall(r"\]\(([^)]+)\)", text):
+                if link.startswith(("https:", "http:", "#")):
+                    continue
+                ref = (doc.parent / link.split("#")[0]).resolve()
+                self.assertTrue(ref.is_relative_to(stage.resolve()) and ref.is_file(), (doc, link))
+        (stage / "gitik").write_bytes(b"demo")
+        binary, resources = self.root / "bin/gitik", self.root / "resources"
+        package.install_stage(stage, binary, resources)
+        self.assertEqual(binary.read_bytes(), b"demo")
+        self.assertFalse((resources / "gitik").exists())
+        package.win(stage, self.root, "guides", True)
+        with zipfile.ZipFile(self.root / "guides.zip") as archive:
+            for name in files:
+                expected = (stage / name).read_bytes()
+                self.assertEqual(archive.read("Gitik/" + name), expected)
+                self.assertEqual((resources / name).read_bytes(), expected)
+
     def test_portable_archive(self):
         stage = self.root / "portable"
         stage.mkdir()

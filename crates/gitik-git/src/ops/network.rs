@@ -1,4 +1,6 @@
 use super::*;
+mod fetch_report;
+pub(super) use fetch_report::run as run_fetches;
 
 pub(super) fn check_name(name: &str) -> Result<()> {
     ensure!(
@@ -50,20 +52,20 @@ pub(super) fn validate_url(url: &str) -> Result<()> {
 }
 
 pub(super) fn create(git: &Git, op: &Operation, dest: &Path) -> Result<Prepared> {
-    command::empty_or_missing(dest)?;
     match op {
-        Operation::Init { branch } => {
-            git.branch_name(branch)?;
-            Ok(Prepared::new(
-                format!("Create a repository with initial branch {branch}"),
-                Cmd::new(&["init", "-b", branch, "--"]).arg(dest),
-            ))
-        }
+        Operation::Init { branch } => init::prepare(git, dest, branch),
         Operation::Clone { url, branch, depth } => {
+            command::empty_or_missing(dest)?;
             validate_url(url)?;
-            let mut cmd = Cmd::new(&["clone", "--no-recurse-submodules", "--no-local"])
-                .online()
-                .env("GIT_LFS_SKIP_SMUDGE", "1");
+            let mut cmd = Cmd::new(&[
+                "clone",
+                "--no-recurse-submodules",
+                "--no-local",
+                "--no-checkout",
+                "--progress",
+            ])
+            .online()
+            .env("GIT_LFS_SKIP_SMUDGE", "1");
             if let Some(refname) = branch {
                 git.branch_name(refname)?;
                 cmd = cmd.arg("-b").arg(refname);
@@ -80,7 +82,7 @@ pub(super) fn create(git: &Git, op: &Operation, dest: &Path) -> Result<Prepared>
         _ => bail!("Expected clone or init"),
     }
 }
-fn endpoint(git: &Git, remote: &str, push: bool) -> Result<String> {
+pub(super) fn endpoint(git: &Git, remote: &str, push: bool) -> Result<String> {
     check_name(remote)?;
     let url = if push {
         git.text(&["remote", "get-url", "--push", "--all", remote])?
@@ -114,6 +116,64 @@ fn remote_oid(git: &Git, url: &str, reference: &str) -> Result<Option<String>> {
     }
     Ok(oid)
 }
+/// Attached to errors after a push actually started. Checking is a separate
+/// user-initiated read against the exact push URL. No automatic auth retry,
+/// fetch, tracking update or second publication.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PushCheck {
+    root: PathBuf,
+    remote: String,
+    url: String,
+    reference: String,
+    before: Option<String>,
+    intended: Option<String>,
+}
+impl std::fmt::Display for PushCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Push result unknown. Check {} {} before retrying.",
+            self.remote, self.reference
+        )
+    }
+}
+impl std::fmt::Debug for PushCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+impl PushCheck {
+    pub fn verify(&self, root: &Path) -> Result<String> {
+        let git = Git::new(root)?;
+        ensure!(
+            git.root == self.root,
+            "Open the original worktree to verify this push."
+        );
+        git.git_dirs()?;
+        ensure!(
+            endpoint(&git, &self.remote, true)? == self.url,
+            "The push URL changed. Check the original destination separately."
+        );
+        let actual = remote_oid(&git, &self.url, &self.reference)?;
+        let status = if actual == self.intended {
+            "The destination now matches the requested change."
+        } else if actual == self.before {
+            "The destination is at its previous value."
+        } else {
+            "The destination changed to a different value. Fetch and review it."
+        };
+        let value = |oid: &Option<String>| oid.clone().unwrap_or_else(|| "absent".into());
+        Ok(format!(
+            "{status}\n\n{}  {}\nBefore   {}\nRequested   {}\nNow   {}\n\nGitik only read the remote. The push was not repeated.",
+            self.remote,
+            self.reference,
+            value(&self.before),
+            value(&self.intended),
+            value(&actual)
+        ))
+    }
+}
+
 fn fetch(git: &Git, remote: &str, url: &str, op: &Operation) -> Result<Prepared> {
     let mut cmd = Cmd::new(&[
         "fetch",
@@ -126,6 +186,10 @@ fn fetch(git: &Git, remote: &str, url: &str, op: &Operation) -> Result<Prepared>
     ])
     .online();
     let mut subtitle = String::new();
+    if matches!(op, Operation::Fetch(_) | Operation::FetchAll) {
+        cmd = cmd.arg("--porcelain").arg("--show-forced-updates");
+        cmd.fetch_site = Some(Box::new((remote.into(), url.into())));
+    }
     match op {
         Operation::Prune(_) => {
             cmd = cmd.arg("--prune");
@@ -181,7 +245,24 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
     );
     let is_tag = matches!(op, Operation::PushTag { .. });
     let dest = format!("refs/{}/{target}", if is_tag { "tags" } else { "heads" });
+    if let Operation::Publish(review) = op {
+        git.branch_name(&review.source_branch)?;
+        ensure!(
+            review.url == url
+                && s.oid()? == review.checkout.1
+                && s.branch()? == review.checkout.0
+                && git.commit_oid(&format!("refs/heads/{}", review.source_branch))?
+                    == review.source,
+            "Push settings or source changed. Review the destination again."
+        );
+    }
     let old = remote_oid(git, &url, &dest)?;
+    if let Operation::Publish(review) = op {
+        ensure!(
+            old == review.expected,
+            "The destination differs from the reviewed version. Fetch and review it again."
+        );
+    }
     let old_id = old.as_deref().unwrap_or_default();
     let mut risky = false;
     let (verb, source) = match op {
@@ -205,7 +286,10 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
             ("Publish tag", git.text(&["rev-parse", "--verify", &dest])?)
         }
         _ => {
-            let head = s.oid()?;
+            let head = match op {
+                Operation::Publish(review) => review.source.as_str(),
+                _ => s.oid()?,
+            };
             if let Some(expected) = old.as_deref() {
                 ensure!(expected != head, "The destination is already up to date.");
                 ensure!(
@@ -252,7 +336,34 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
             "\n{count} commits will no longer be reachable from this ref.\n{log}"
         ));
     }
-    let p = Prepared::new(description, cmd);
+    let mut p = Prepared::new(description, cmd);
+    p.push_check = Some(Box::new(PushCheck {
+        root: git.root.clone(),
+        remote: remote.into(),
+        url,
+        reference: dest,
+        before: old,
+        intended: (!source.is_empty()).then_some(source),
+    }));
+    if let Operation::Publish(review) = op {
+        p.description
+            .push_str(&format!("\nSource branch: {}", review.source_branch));
+    }
+    if let Operation::Publish(review) = op
+        && review.set_upstream
+    {
+        let upstream = review.target.tracking_ref();
+        p.description.push_str(&format!(
+            "\nTrack {remote}/{target} on {}",
+            review.source_branch
+        ));
+        p.commands.push(Cmd::new(&[
+            "branch",
+            &format!("--set-upstream-to={upstream}"),
+            "--",
+            &review.source_branch,
+        ]));
+    }
     Ok(if risky { p.require(target) } else { p })
 }
 
@@ -318,7 +429,7 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 all.commands.extend(next.commands);
             }
             all.description
-                .push_str("\nCompleted fetches remain if a later remote fails.");
+                .push_str("\nEach remote is fetched independently.");
             all
         }
         Pull(remote) | PullRebase(remote) | PullMerge(remote) => {
@@ -376,6 +487,7 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             p.commands.push(command);
             p
         }
+        Publish(review) => push(git, &review.target.remote, &review.target.branch, op, s)?,
         Push { remote, branch }
         | PushWithLease { remote, branch, .. }
         | DeleteRemoteBranch { remote, branch, .. }
@@ -472,5 +584,6 @@ pub(super) fn integrate(git: &Git, before: &Snapshot, _remote: &str, cmd: &Cmd) 
         "The upstream changed during fetch. Review before integrating."
     );
     safety::incoming(git, &tip)?;
+    now.require_free_index()?;
     git.write(cmd)
 }

@@ -1,6 +1,7 @@
 mod ops_support;
 use anyhow::Result;
 use gitik_git::ops::{Operation::*, *};
+use gitik_git::read::{self, WorktreeMode};
 use ops_support::*;
 use std::fs;
 use std::path::Path;
@@ -27,6 +28,63 @@ fn separate_names_and_untracked_aliases() -> Result<()> {
         r.git(&["add", "é", "e\u{301}"]);
         assert!(path_collisions(r.root())?.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn cached_patch_checks_even_distant_changes_before_a_partial_write() -> Result<()> {
+    if !isolated(Some(
+        "cached_patch_checks_even_distant_changes_before_a_partial_write",
+    )) {
+        return Ok(());
+    }
+    let repo = Fixture::new();
+    let path = Path::new("изменения patch.rs");
+    repo.git(&["config", "core.quotePath", "false"]);
+    let original = (0..90).map(|i| format!("line {i}\r\n")).collect::<String>();
+    repo.commit(path.to_str().unwrap(), &original, "initial");
+    let edited = original
+        .replace("line 12\r\n", "edited\r\n")
+        .replace("line 82\r\n", "other\r\n");
+    let root = repo.root();
+    fs::write(root.join(path), &edited)?;
+    let preview = |mode| -> Result<_> {
+        let status = read::status(root)?;
+        let (patch, _) = read::working_patch(root, mode, &status.files[0], false, 3)?;
+        Ok(patch)
+    };
+    let patch = preview(WorktreeMode::Unstaged)?;
+    let stage = || -> Result<_> {
+        let chunk = ChangeChunk::from_preview(&patch, path.into(), ChangeKind::Stage, 0)?;
+        plan(
+            root,
+            Partial {
+                chunk,
+                lines: vec![],
+            },
+        )
+    };
+    let initial_plan = stage()?;
+    // The selected hunk is identical. The file as a whole is not.
+    fs::write(root.join(path), edited.replace("other", "external"))?;
+    assert!(stage().is_err());
+    assert!(execute(initial_plan).is_err());
+    assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
+    fs::write(root.join(path), &edited)?;
+    execute(stage()?)?;
+    let patch = preview(WorktreeMode::Staged)?;
+    let chunk = ChangeChunk::from_preview(&patch, path.into(), ChangeKind::Unstage, 0)?;
+    assert!(chunk.text.contains("+edited"));
+    assert!(!chunk.text.contains("+other"));
+    execute(plan(
+        root,
+        Partial {
+            chunk,
+            lines: vec![],
+        },
+    )?)?;
+    assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(fs::read_to_string(root.join(path))?, edited);
     Ok(())
 }
 

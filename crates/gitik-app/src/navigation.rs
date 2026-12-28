@@ -56,6 +56,30 @@ fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 impl Tab {
+    // Moving the explorer cursor need not have navigated the graph yet. Names
+    // matter here even when two labels point at exactly the same commit.
+    pub(crate) fn command_ref(&self) -> Option<&Reference> {
+        if self.focus != Focus::Refs {
+            return self.selected();
+        }
+        let Kind::Ref(i) = self.explorer.rows.get(self.explorer.row)?.kind else {
+            return None;
+        };
+        self.refs.get(i)
+    }
+
+    pub(crate) fn command_oid(&self) -> Option<&str> {
+        if self.focus != Focus::Refs {
+            return Some(&self.commits.get(self.row)?.oid);
+        }
+        match self.explorer.rows.get(self.explorer.row)?.kind {
+            Kind::Ref(i) => Some(&self.refs.get(i)?.oid),
+            Kind::Stash(i) => Some(&self.stashes.get(i)?.oid),
+            Kind::Worktree(i) => self.worktrees.get(i)?.head.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn nav_visible(&self, key: &str) -> bool {
         if let Some(solo) = &self.solo {
             return inside(key, solo);
@@ -260,7 +284,7 @@ impl Tab {
         }
     }
 }
-fn summary(status: &read::Status) -> String {
+pub(crate) fn summary(status: &read::Status) -> String {
     let conflicts = status.files.iter().filter(|f| f.conflict).count();
     if conflicts > 0 {
         format!("{conflicts} conflicts")
@@ -292,9 +316,7 @@ impl Gitik {
         self.t.rebuild_nav();
         if self.t.nav.loaded == 7 {
             self.start_graph(w, cx);
-            if !self.t.collapsed.contains("Worktrees") {
-                self.scan_trees(None, w, cx);
-            }
+            self.scan_trees(None, w, cx);
         }
     }
     pub fn toggle_group(&mut self, key: String) {
@@ -344,7 +366,7 @@ impl Gitik {
         }
     }
     pub fn visibility_command(&mut self, k: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.writing {
+        if self.busy || self.writing() {
             self.message = "Wait for the current operation to finish before filtering.".into();
             return;
         }
@@ -384,6 +406,92 @@ impl Gitik {
         }
         self.refresh_filters(w, cx);
     }
+    pub fn checkout_reference(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.bare() {
+            self.action(Action::Ref(index), w, cx);
+            return;
+        }
+        let Some(r) = self.t.refs.get(index) else {
+            return;
+        };
+        if self.preview || r.symbolic.is_some() || r.object_type != "commit" {
+            self.message = "Choose a verified branch first.".into();
+            return;
+        }
+        match r.kind {
+            RefKind::Local => {
+                if self.t.repo.as_ref().and_then(|repo| repo.branch.as_ref()) == Some(&r.name) {
+                    self.action(Action::Ref(index), w, cx);
+                } else if let Some(path) = r.worktree.clone().or_else(|| {
+                    self.t
+                        .worktrees
+                        .iter()
+                        .find(|tree| tree.branch.as_ref() == Some(&r.name))
+                        .map(|tree| tree.path.clone())
+                }) {
+                    self.open(path, w, cx);
+                } else {
+                    self.plan_action(
+                        Op::Checkout {
+                            name: r.name.clone(),
+                            tip: r.oid.clone(),
+                            track: None,
+                        },
+                        false,
+                        w,
+                        cx,
+                    );
+                }
+            }
+            RefKind::Remote => {
+                let Some((remote, branch)) = self
+                    .t
+                    .remotes
+                    .iter()
+                    .filter_map(|rmt| {
+                        r.name
+                            .strip_prefix(rmt)?
+                            .strip_prefix('/')
+                            .map(|branch| (rmt, branch))
+                    })
+                    .max_by_key(|(r, _)| r.len())
+                else {
+                    self.message = "This remote is not configured.".into();
+                    return;
+                };
+                if let Some((i, _)) = self.t.refs.iter().enumerate().find(|(_, l)| {
+                    l.kind == RefKind::Local
+                        && l.name == branch
+                        && l.upstream.as_deref() == Some(r.name.as_str())
+                }) {
+                    self.checkout_reference(i, w, cx);
+                    return;
+                }
+                let name = if self
+                    .t
+                    .refs
+                    .iter()
+                    .any(|v| v.kind == RefKind::Local && v.name == branch)
+                {
+                    format!("{branch}-{remote}")
+                } else {
+                    branch.into()
+                };
+                self.action(
+                    Action::Prompt(
+                        "Track remote branch",
+                        vec![
+                            ("New local branch", name),
+                            ("Remote branch", r.name.clone()),
+                        ],
+                    ),
+                    w,
+                    cx,
+                );
+            }
+            _ => self.action(Action::Ref(index), w, cx),
+        }
+    }
     pub fn navigate(&mut self, action: Command, w: &mut Window, cx: &mut Context<Self>) {
         match action {
             Command::Pin(oid) => {
@@ -407,7 +515,7 @@ impl Gitik {
                 cx,
             ),
             Command::Check(path) => self.scan_trees(Some(path), w, cx),
-            Command::Toggle(key) | Command::Solo(key) if self.busy || self.writing => {
+            Command::Toggle(key) | Command::Solo(key) if self.busy || self.writing() => {
                 self.message =
                     format!("Wait for the current operation to finish before filtering {key}.");
             }
@@ -432,6 +540,12 @@ impl Gitik {
                 !tree.prunable
                     && !tree.bare
                     && !self.t.current_tree(tree)
+                    && (one.is_some()
+                        || self
+                            .projects
+                            .items
+                            .iter()
+                            .any(|p| same_path(&p.path, &tree.path)))
                     && one.as_ref().is_none_or(|p| p == &tree.path)
             })
             .map(|tree| tree.path.clone())
@@ -455,6 +569,7 @@ impl Gitik {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = queue.pop() else { return };
+        self.t.work.remove(&path);
         let Some(repo) = &self.t.repo else { return };
         let common = repo.common_dir.clone();
         self.t.nav.status.insert(path.clone(), "Checking…".into());
@@ -497,23 +612,29 @@ impl Gitik {
                             "Worktree identity changed"
                         );
                         read::discover_trusted(&loc)?;
-                        read::status(&loc.root)
+                        let status = read::status(&loc.root)?;
+                        Ok((loc.root, key, status))
                     },
                     move |s, r, w, cx| {
                         if s.t.nav.scan != scan {
                             return;
                         }
                         let text = match r {
-                            Ok(status)
+                            Ok((root, key, status))
                                 if s.t.worktrees.iter().any(|t| {
                                     t.path == path
                                         && t.head == status.head
                                         && t.branch == status.branch
                                 }) =>
                             {
+                                s.t.work.insert(
+                                    path.clone(),
+                                    wip::Work::new(&path, &root, &key, &status),
+                                );
+                                s.projects.update(&root, &status);
                                 summary(&status)
                             }
-                            Ok(_) => "Changed · F5".into(),
+                            Ok(_) => "Changed · Refresh".into(),
                             Err(_) => "Unavailable".into(),
                         };
                         s.t.nav.status.insert(path, text);
@@ -692,10 +813,6 @@ impl Gitik {
         };
         self.t.focus = Focus::Refs;
         self.t.explorer.row = pos;
-        self.t.selected_ref = match row.kind {
-            Kind::Ref(i) => Some(i),
-            _ => None,
-        };
         let mut options: Vec<(String, Action)> = vec![];
         let mut add = |title: &str, a: Action| options.push((title.to_owned(), a));
         let mut title = "Navigation";
@@ -812,6 +929,10 @@ impl Gitik {
                 );
                 add("Apply stash", Action::Stash(i, false));
                 add(
+                    "Restore file from stash",
+                    Action::StashFiles(i, stash.oid.clone()),
+                );
+                add(
                     "Apply with staged changes",
                     Action::Plan(Op::ApplyStash {
                         index: i,
@@ -825,13 +946,20 @@ impl Gitik {
             }
             Kind::Module(i) => {
                 title = "Submodule actions";
-                if let Some(action) = self.t.nav_action(pos) {
+                let module = &self.t.modules[i];
+                if let Some(action @ Action::Open(_)) = self.t.nav_action(pos) {
                     add("Open submodule", action);
                 }
+                if let Ok(path) = module.link.path_buf() {
+                    add("Update submodule", Action::Plan(Op::UpdateSubmodule(path)));
+                }
                 add(
-                    "Update submodule",
-                    Action::Plan(Op::UpdateSubmodule(self.t.modules[i].path.clone().into())),
+                    "Copy recorded commit",
+                    Action::Copy(module.link.oid.clone()),
                 );
+                if let Some(head) = &module.head {
+                    add("Copy checked out commit", Action::Copy(head.clone()));
+                }
             }
             Kind::Ref(i) => {
                 title = "Reference actions";
@@ -848,6 +976,7 @@ impl Gitik {
                     if r.kind == RefKind::Remote
                         && let Some((remote, branch)) = r.name.split_once('/')
                     {
+                        add("Check out tracking branch…", Action::Checkout(i));
                         add(
                             &format!("Fetch {remote}"),
                             Action::Plan(Op::Fetch(remote.into())),
@@ -973,7 +1102,7 @@ impl Gitik {
 
 #[cfg(test)]
 mod tests {
-    use super::{RefKind, Reference, Tab, read, tree_key};
+    use super::{Focus, RefKind, Reference, Tab, read, tree_key};
     fn reference(name: &str, kind: RefKind, oid: &str) -> Reference {
         Reference {
             name: name.into(),
@@ -1018,6 +1147,23 @@ mod tests {
     }
     fn index(t: &Tab, key: &str) -> usize {
         t.explorer.rows.iter().position(|r| r.key == key).unwrap()
+    }
+    #[test]
+    fn branch_commands_use_the_focused_name_even_when_two_tips_coincide() {
+        let mut t = fixture();
+        t.refs[2] = reference("feature/b", RefKind::Local, "aa");
+        t.focus = Focus::Refs;
+        t.selected_ref = Some(0);
+        t.explorer.row = index(&t, "Local/feature/b");
+        assert_eq!(t.command_ref().unwrap().name, "feature/b");
+        assert_eq!(t.command_oid(), Some("aa"));
+        t.explorer.row = index(&t, "Remote/origin/feature/a");
+        assert_eq!(t.command_oid(), Some("dd"));
+        t.explorer.row = index(&t, "Local/feature");
+        assert!(t.command_ref().is_none());
+        assert!(t.command_oid().is_none());
+        t.focus = Focus::Graph;
+        assert_eq!(t.command_ref().unwrap().name, "feature/a");
     }
     #[test]
     fn folders_keep_counters_and_selection_as_references_move() {

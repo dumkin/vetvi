@@ -91,7 +91,7 @@ pub fn acquire(profile: &Path, initial: Option<&Path>) -> Result<Option<Instance
     let (sender, requests) = async_channel::bounded(CAPACITY);
     let handle = thread::Builder::new()
         .name("gitik-instance".into())
-        .spawn(move || listen(db, sender))?;
+        .spawn(move || listen(db, sender, &dir))?;
     Ok(Some(Instance {
         requests,
         worker: handle.thread().clone(),
@@ -99,18 +99,48 @@ pub fn acquire(profile: &Path, initial: Option<&Path>) -> Result<Option<Instance
     }))
 }
 
-fn listen(mut db: Connection, sender: Sender<Option<PathBuf>>) {
-    // Checking a read-only PRAGMA avoids idle write locks and journal writes.
+fn activation_watcher(dir: &Path) -> notify::Result<notify::RecommendedWatcher> {
+    use notify::{EventKind, RecursiveMode, Watcher};
+    let thread = thread::current();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if !matches!(
+            event,
+            Ok(notify::Event {
+                kind: EventKind::Access(_),
+                ..
+            })
+        ) {
+            thread.unpark();
+        }
+    })?;
+    // The endpoint has its own directory. Include the SQLite journal so the
+    // commit wakes us even on systems that coalesce writes to open files.
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+fn listen(mut db: Connection, sender: Sender<Option<PathBuf>>, dir: &Path) {
+    let watcher = activation_watcher(dir).ok();
+    // Notifications are hints only. Recheck on timeout for mounts without
+    // reliable native events, and poll promptly on backpressure or errors.
     let mut version = None;
     while !sender.is_closed() {
         let current = db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
-        if let Ok(current) = current
-            && version != Some(current)
-            && let Ok(true) = drain(&mut db, &sender)
-        {
-            version = Some(current);
-        }
-        thread::park_timeout(Duration::from_millis(200));
+        let caught_up = current.is_ok_and(|current| {
+            if version == Some(current) {
+                return true;
+            }
+            if let Ok(true) = drain(&mut db, &sender) {
+                version = Some(current);
+                return true;
+            }
+            false
+        });
+        thread::park_timeout(if watcher.is_some() && caught_up {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(200)
+        });
     }
 }
 

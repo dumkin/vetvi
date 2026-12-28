@@ -1,3 +1,4 @@
+use super::controls::CodeContrast;
 use super::*;
 use crate::source::{self, DisplayLine, Selection, Site};
 use std::{cell::RefCell, ops::Range, rc::Rc};
@@ -22,7 +23,16 @@ impl Hit {
 }
 #[derive(Default)]
 pub(crate) struct Reader {
+    pub(super) find: Option<super::patch_search::PatchSearch>,
+    pub restore: Option<visits::Position>,
+    pub restore_offset: Option<Point<Pixels>>,
+    pub blame: Option<reader::Attribution>,
+    pub full: Option<reader::Original>,
+    pub context: usize,
+    pub compact: Option<Arc<Diff>>,
+    pub wrap: wrap::Wrap,
     pub metrics: source::Metrics,
+    pub summary: inspector::Summary,
     hits: Rc<RefCell<Vec<Hit>>>,
     pub selection: Option<Selection>,
     dragging: bool,
@@ -67,6 +77,26 @@ impl Gitik {
                 )
             });
         let text = selection.copy(&t.diff, self.split, raw);
+        if !raw && selection.crosses_gap(&t.diff, self.split) {
+            let mut choices = vec![];
+            if !t.collision
+                && t.reader.context < 2000
+                && t.patch
+                    .as_ref()
+                    .is_some_and(|p| !p.invalid_utf8 && !p.binary && !p.truncated)
+            {
+                choices.push((
+                    "Expand context and review selection".into(),
+                    Action::RevealGap,
+                ));
+            }
+            if !t.collision {
+                choices.push(("View the entire file".into(), Action::Run("File view")));
+            }
+            choices.push(("Copy visible lines only".into(), Action::Copy(text)));
+            self.list("Selection crosses hidden lines", choices, w, cx);
+            return;
+        }
         if !text.is_empty() {
             self.action(Action::Copy(text), w, cx);
         }
@@ -89,6 +119,7 @@ impl Gitik {
     ) {
         self.focus.focus(w, cx);
         let t = &mut self.t;
+        t.reader.find = None;
         t.focus = Focus::Diff;
         t.cursor = row;
         t.anchor = None;
@@ -107,6 +138,7 @@ impl Gitik {
             anchor: hit,
             head: hit,
             right,
+            only_side: None,
         };
         if event.click_count >= 3 {
             selection = Selection::lines(row, row, right);
@@ -219,15 +251,16 @@ impl Gitik {
             }));
         }
     }
-    fn patch_line(&self, i: usize, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
+    fn patch_line(&self, visual: usize, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
         let t = &self.t;
+        let (i, continuation) = t.reader.wrap.row(visual);
         let split = self.split;
         let height = (self.density - 5.).max(self.font + 5.);
         let selected = (t.anchor.unwrap_or(t.cursor).min(t.cursor)
             ..=t.anchor.unwrap_or(t.cursor).max(t.cursor))
             .contains(&i);
         let mut row = line()
-            .id(("change", i))
+            .id(("change", visual))
             .h(px(height))
             .w_full()
             .font_family(mono_font());
@@ -262,7 +295,33 @@ impl Gitik {
                 base
             };
             let mut cell = line()
-                .id(("line", i * 2 + usize::from(right)))
+                .id(("line", visual * 2 + usize::from(right)))
+                .when(
+                    c.focus == Some(Focus::Diff)
+                        && i == t.cursor
+                        && !continuation
+                        && (head || !split || t.right == right),
+                    |el| el.relative().child(context::anchor(cx)),
+                )
+                .when(c.reader, |el| {
+                    let active =
+                        i == t.cursor && !continuation && (head || !split || t.right == right);
+                    // Hunk headers span both sides. Keep the user's selected
+                    // side in the announcement as they move between hunks.
+                    let side = if head { t.right } else { right };
+                    let label = spoken_line(l, split, side, continuation);
+                    el.role(Role::ListItem)
+                        .accessibility_id(format!(
+                            "diff.{}.{}",
+                            if right { "right" } else { "left" },
+                            visual
+                        ))
+                        .aria_label(label)
+                        .aria_selected(selected && (head || !split || t.right == right))
+                        .when(c.focus == Some(Focus::Diff) && active, |v| {
+                            v.aria_active_descendant()
+                        })
+                })
                 .flex_1()
                 .flex_shrink(1.)
                 .h_full()
@@ -280,13 +339,14 @@ impl Gitik {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |s, _, w, cx| {
-                        if s.t.reader.selection.is_none_or(|r| {
+                        if s.t.patch_selection(s.split).is_none_or(|r| {
                             r.head == r.anchor
                                 || r.right != right
                                 || i < r.anchor.row.min(r.head.row)
                                 || i > r.anchor.row.max(r.head.row)
                         }) {
                             s.t.reader.clear();
+                            s.t.anchor = None;
                             s.action(Action::DiffLine(i, right), w, cx);
                         }
                         s.run("File actions", w, cx);
@@ -314,13 +374,48 @@ impl Gitik {
                 continue;
             };
             if head || (l.old.is_none() && l.new.is_none()) {
-                cell = cell.child(mono(l.text.clone()).px_3().text_color(rgb(if head {
-                    c.link
-                } else {
-                    c.muted
-                })));
+                if head && !t.collision && t.reader.context < 2000 {
+                    cell = cell.child(
+                        button(("more-context", i), Action::Run("Expand context"), c, cx)
+                            .aria_label("Expand context")
+                            .h(px(height - 2.))
+                            .px_1()
+                            .text_color(rgb(c.link))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(icon("chevrons-up-down"))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Show more lines around changes").build(w, cx)
+                            }),
+                    );
+                }
+                cell = cell.child(
+                    mono(l.text.clone())
+                        .flex_1()
+                        .px_3()
+                        .text_color(rgb(if head { c.link } else { c.muted })),
+                );
+                if head
+                    && t.can_edit_hunk(self.ignore)
+                    && let Some(item) = t.item()
+                    && let Some(action) = item.index_action()
+                {
+                    cell = cell.child(
+                        button(("stage-block", i), Action::IndexHunk(i), c, cx)
+                            .aria_label(format!("{action} hunk"))
+                            .text_size(px(12.))
+                            .h(px(height - 2.))
+                            .text_color(rgb(c.link))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(icon(if action == "Stage" { "plus" } else { "minus" }))
+                            .child(format!("{action} hunk")),
+                    );
+                }
             } else {
                 let text = source::body(l);
+                let Some(fragment) = t.reader.wrap.range(visual, right, text.len()) else {
+                    row = row.child(cell);
+                    continue;
+                };
                 let gutter = if selected {
                     tint(c.panel, c.link, 18)
                 } else {
@@ -332,18 +427,24 @@ impl Gitik {
                     .border_r_1()
                     .border_color(rgb(c.edge));
                 for (side, n) in [(false, l.old), (true, l.new)] {
-                    if !split || right == side {
+                    if t.reader.full.is_some() && !side
+                        || t.reader.full.is_none() && (!split || right == side)
+                    {
                         numbers = numbers.child(
-                            mono(n.map(|v| v.to_string()).unwrap_or_default())
-                                .w(px(50.))
-                                .pr(px(7.))
-                                .text_right()
-                                .text_color(rgb(if selected { c.txt } else { c.muted }))
-                                .flex_shrink_0(),
+                            mono(
+                                n.filter(|_| !continuation)
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_default(),
+                            )
+                            .w(px(50.))
+                            .pr(px(7.))
+                            .text_right()
+                            .text_color(rgb(if selected { c.txt } else { c.muted }))
+                            .flex_shrink_0(),
                         );
                     }
                 }
-                let sign = if matches!(l.kind, '+' | '-') {
+                let sign = if !continuation && matches!(l.kind, '+' | '-') {
                     l.kind.to_string()
                 } else {
                     String::new()
@@ -356,12 +457,18 @@ impl Gitik {
                         .flex_shrink_0(),
                 );
                 let changed = t.reader.metrics.changes.get(&idx).cloned();
+                let matches = t
+                    .reader
+                    .find
+                    .as_ref()
+                    .map(|f| f.matches_on(i, right))
+                    .unwrap_or_default();
                 let range = t
                     .reader
                     .selection
-                    .filter(|s| s.right == right)
+                    .filter(|s| s.right == right && s.includes(&t.diff.lines[idx]))
                     .and_then(|s| s.fragment(i, text));
-                let mut displayed = DisplayLine::new(text, t.pan, self.prefs.tab);
+                let mut displayed = DisplayLine::fragment(text, fragment, t.pan, self.prefs.tab);
                 let mut runs = Vec::new();
                 let mut start = 0;
                 let run = |len: usize, color: u32| TextRun {
@@ -372,14 +479,35 @@ impl Gitik {
                     underline: None,
                     strikethrough: None,
                 };
+                let marks = c.patch_marks(bg, color);
                 if self.prefs.syntax {
+                    let contrast = CodeContrast::new(bg, c.dark);
+                    let mut first = 0;
                     for span in t.syntax.ink.spans(idx, split && !right) {
-                        let end = displayed.display(span.end as usize);
+                        let last = span.end as usize;
+                        let end = displayed.display(last);
                         if end > start {
-                            let color = if c.dark { span.dark } else { span.light };
-                            runs.push(run(end - start, readable(color, bg, c)));
+                            let mut ink = contrast;
+                            if changed
+                                .as_deref()
+                                .is_some_and(|r| intersects(r, first, last))
+                            {
+                                ink.include(marks.word);
+                            }
+                            if intersects(&matches, first, last) {
+                                ink.include(marks.found);
+                            }
+                            if range
+                                .as_ref()
+                                .is_some_and(|r| first < r.end && r.start < last)
+                            {
+                                ink.include(marks.selected);
+                            }
+                            let fg = if c.dark { span.dark } else { span.light };
+                            runs.push(run(end - start, ink.text(fg)));
                             start = end;
                         }
+                        first = last;
                     }
                 }
                 if start < displayed.text.len() || runs.is_empty() {
@@ -405,15 +533,14 @@ impl Gitik {
                                     ));
                                 }
                             };
-                            if let Some(r) = changed {
-                                mark(r, tint(bg, color, 22), false);
+                            for r in changed.into_iter().flatten() {
+                                mark(r, marks.word, false);
+                            }
+                            for r in matches {
+                                mark(r, marks.found, false);
                             }
                             if let Some(r) = range {
-                                mark(
-                                    r,
-                                    if c.dark { 0x36578c } else { 0xbcd8ff },
-                                    shaped.len() == 0,
-                                );
+                                mark(r, marks.selected, shaped.len() == 0);
                             }
                             let _ = shaped.paint(
                                 bounds.origin,
@@ -454,15 +581,44 @@ impl Gitik {
     }
 }
 
-// Some grammar themes use faint comments on white or muted punctuation
-// on dark gray. Nudge only those colors toward the reading foreground.
-fn readable(color: u32, base: u32, c: Paint) -> u32 {
-    let luma = |rgb: u32| ((rgb >> 16) * 3 + ((rgb >> 8) & 255) * 6 + (rgb & 255)) / 10;
-    if luma(color).abs_diff(luma(base)) < 98 {
-        tint(color, c.txt, 47)
+fn spoken_line(
+    line: Option<&gitik_core::diff::Line>,
+    split: bool,
+    right: bool,
+    continuation: bool,
+) -> String {
+    let side = match (split, right) {
+        (true, true) => "New side",
+        (true, false) => "Old side",
+        _ => "File",
+    };
+    let Some(line) = line else {
+        return format!("{side}, no line");
+    };
+    let kind = match line.kind {
+        '+' => "added",
+        '-' => "removed",
+        '@' => "hunk",
+        _ if continuation => "continued",
+        _ => "context",
+    };
+    let number = if split && !right {
+        line.old
     } else {
-        color
+        line.new.or(line.old)
     }
+    .map(|v| format!(" line {v}"))
+    .unwrap_or_default();
+    let body = source::body(line);
+    // Bound the accessibility node even for minified files.
+    let excerpt: String = body.chars().take(384).collect();
+    format!("{side}{number}, {kind}, {excerpt}")
+}
+
+// Word diffs and search results are sorted by source byte, before wrapping.
+fn intersects(ranges: &[Range<usize>], first: usize, last: usize) -> bool {
+    let i = ranges.partition_point(|r| r.end <= first);
+    ranges.get(i).is_some_and(|r| r.start < last)
 }
 
 impl Gitik {
@@ -471,7 +627,7 @@ impl Gitik {
         t.reader.hits.borrow_mut().clear();
         let rows = uniform_list(
             "patch",
-            t.diff.count(self.split),
+            t.reader.wrap.len(t.diff.count(self.split)),
             cx.processor(move |s, range: Range<usize>, _, cx| {
                 range.map(|i| s.patch_line(i, c, cx)).collect::<Vec<_>>()
             }),

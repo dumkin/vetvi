@@ -1,8 +1,7 @@
 use super::*;
-pub const SHORTCUTS: &str = "Ctrl / Cmd   ,   Settings      Z   Undo      Y / Shift+Z   Redo\nShift + click or ↑/↓   Select a commit range     Alt+Shift+C   Columns\nCtrl / Cmd   O  Open     P  Repositories     B  Branches     K  Commands\nCtrl+Tab   Recent tab      Ctrl+W   Close tab      F5   Refresh\nTab / F6   Next panel      Shift+F6   Previous panel      Esc   Back\n↑ ↓ or K J   Navigate      ←   Parent      →   Child      Alt+↓   Choose parent\nH   HEAD      W   Working tree      G   Center node      /   Search\nShift+←/→   Pan lanes      V   Pin base      =   Compare      Enter   Open\nSpace   Review file      N P   Next / previous file      [ ]   Hunk\nShift+↑/↓   Select lines      S   Stage      U   Unstage      C   Commit editor\nCtrl+Enter   Commit / confirm      Shift+F10   Actions      Ctrl+C   Copy text\nCtrl+A   Select all code     Ctrl+Shift+C   Copy patch lines\nInteractive rebase     Alt+↑/↓   Reorder     P E F D R S   Action";
 impl Gitik {
-    fn cycle_tabs(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.writing || self.tabs.is_empty() {
+    pub fn cycle_tabs(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.writes.keep_open() || self.tabs.is_empty() {
             return;
         }
         if !matches!(self.menu, Some(Menu::Cycle)) {
@@ -39,6 +38,17 @@ impl Gitik {
         }
     }
     pub fn advance_focus(&mut self, reverse: bool) {
+        if self.t.viewing && self.split {
+            let (focus, right) =
+                cycle_split(self.t.focus, self.t.right, self.info_visible, reverse);
+            if self.t.right != right {
+                self.t.reader.clear();
+                self.t.anchor = None;
+                self.t.right = right;
+            }
+            self.t.focus = focus;
+            return;
+        }
         let mut order = Vec::new();
         if self.nav_visible && !self.t.viewing {
             order.push(Focus::Refs);
@@ -55,36 +65,46 @@ impl Gitik {
         let n = order.iter().position(|&v| v == self.t.focus).unwrap_or(0);
         self.t.focus = order[(n + if reverse { order.len() - 1 } else { 1 }) % order.len()];
     }
-    pub fn seek_text(&mut self, reverse: bool, first: bool) {
-        let d = &self.t.diff;
-        let n = d.count(self.split);
-        if self.search.is_empty() || n == 0 {
+    // When the diff is already open the tree acts as a preview navigator.
+    // Keep focus on the list and coalesce key repeat before starting Git.
+    fn preview_row(&mut self, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let ex = &self.t.explorer;
+        let Some(&explorer::FileRow::File(i, _)) = ex.files.get(ex.pos) else {
+            return;
+        };
+        if self.t.file == i && !extend {
             return;
         }
-        let query = self.search.to_lowercase();
-        let cur = self.t.cursor.min(n - 1);
-        for off in 0..n {
-            let shift = off + usize::from(!first);
-            let row = if reverse {
-                (cur + n - shift) % n
-            } else {
-                (cur + shift) % n
-            };
-            for right in [self.t.right, !self.t.right] {
-                if source::index(d, self.split, row, right)
-                    .and_then(|i| d.lines.get(i))
-                    .is_some_and(|l| l.text.to_lowercase().contains(&query))
-                {
-                    self.t.cursor = row;
-                    self.t.right = self.split && right;
-                    self.t.anchor = None;
-                    self.t.reader.clear();
-                    self.t.code.scroll_to_item(row, ScrollStrategy::Center);
-                    return;
-                }
-            }
+        let show = self.t.viewing
+            && !extend
+            && !self.t.collision
+            && self.t.files.get(i).is_some_and(|v| !v.conflict);
+        self.queue_preview(i, show, w, cx);
+    }
+    pub fn queue_preview(&mut self, i: usize, show: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_file_view();
+        self.t.file = i;
+        self.t.viewing = show;
+        self.t.clear_patch();
+        self.patch_seq += 1;
+        if !show {
+            return;
         }
-        self.message = format!("No matches for “{}”", self.search);
+        let seq = self.patch_seq;
+        self.t.file_preview = Some(cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(72))
+                .await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                if s.patch_seq == seq && s.t.viewing && s.t.file == i {
+                    let focus = s.t.focus;
+                    let pos = s.t.explorer.pos;
+                    s.load_file(i, false, w, cx);
+                    s.t.focus = focus;
+                    s.t.explorer.pos = pos;
+                }
+            });
+        }));
     }
     fn tree_arrow(&mut self, open: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.t.focus == Focus::Files {
@@ -116,14 +136,12 @@ impl Gitik {
             ) && ex.pos + 1 < ex.files.len()
             {
                 ex.pos += 1;
-                if let explorer::FileRow::File(i, _) = ex.files[ex.pos] {
-                    self.t.file = i;
-                    self.t.viewing = false;
-                }
+                ex.clear_files();
             }
             self.t
                 .files_scroll
                 .scroll_to_item(ex.pos, ScrollStrategy::Nearest);
+            self.preview_row(false, w, cx);
         } else {
             self.nav_arrow(open, w, cx);
         }
@@ -140,15 +158,48 @@ impl Gitik {
         if let Some(&pos) = indices.get(if forward { n } else { n.saturating_sub(1) }) {
             self.t.cursor = pos;
             self.t.reader.clear();
-            self.t.code.scroll_to_item(pos, ScrollStrategy::Top);
+            self.t
+                .code
+                .scroll_to_item(self.t.reader.wrap.visual(pos), ScrollStrategy::Top);
             self.t.anchor = None;
         }
     }
-    pub fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    // A second Enter can arrive before the selected commit's tree. Carry
+    // only that activation across the read, never a write or a stale index.
+    pub fn activate_when_ready(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.t.activate_pending)
+            && self.t.focus == Focus::Files
+            && !self.t.viewing
+            && self.menu.is_none()
+            && self.focus.is_focused(w)
+            && let Some(explorer::FileRow::File(i, _)) =
+                self.t.explorer.files.get(self.t.explorer.pos)
+        {
+            self.open_file(*i, w, cx);
+        }
+    }
+    pub fn capture_press(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        // X11 can deliver repeated downs without is_held, including across
+        // a dialog opened by the first press. Classify these for our own
+        // commands only. Text editors still receive the original event.
+        if e.is_held || self.keys_down.insert(e.keystroke.key.clone()) {
+            self.key(e, w, cx);
+        } else {
+            let mut repeat = e.clone();
+            repeat.is_held = true;
+            self.key(&repeat, w, cx);
+        }
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_hints(cx);
         let k = e.keystroke.key.as_str();
+        if k != "enter" {
+            self.t.activate_pending = false;
+        }
         if self.expanded_refs.take().is_some() {
             cx.notify();
-            if k == "escape" {
+            if k == "escape" && !self.t.viewing {
                 cx.stop_propagation();
                 w.prevent_default();
                 return;
@@ -157,7 +208,10 @@ impl Gitik {
         let m = e.keystroke.modifiers;
         let ctrl = m.control || (cfg!(target_os = "macos") && m.platform);
         let shift = m.shift;
-        if e.prefer_character_input || m.control && m.alt {
+        if e.prefer_character_input
+            || m.control && m.alt
+            || (m.platform && !cfg!(target_os = "macos"))
+        {
             return;
         }
         let nav = matches!(
@@ -182,9 +236,17 @@ impl Gitik {
         if self.menu.is_none() && (self.special_key(e, w, cx) || self.column_key(e, w, cx)) {
             return;
         }
-        if self.bind_key(e, w, cx) {
+        if self.menu.is_none() && self.patch_search_key(e, w, cx) {
+            return;
+        }
+        if self.menu.is_none() && self.search_focus(w, cx) {
+            self.search_key(e, w, cx);
+            return;
+        }
+        if self.capture_binding(e, w, cx) || self.route_shortcut(e, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
+            cx.notify();
             return;
         }
         if matches!(self.menu, Some(Menu::Cycle)) {
@@ -204,25 +266,17 @@ impl Gitik {
                 return;
             }
             match k {
-                "up" | "down" | "1" | "2" | "3" | "4"
-                    if m.alt && matches!(self.menu, Some(Menu::Conflict)) =>
-                {
-                    self.action(
-                        match k {
-                            "up" => Action::MoveBlock(-1),
-                            "down" => Action::MoveBlock(1),
-                            "1" => Action::Block(Choice::Current),
-                            "2" => Action::Block(Choice::Incoming),
-                            "3" => Action::Block(Choice::Both),
-                            _ => Action::Block(Choice::IncomingFirst),
-                        },
-                        w,
-                        cx,
-                    )
-                }
                 "escape" => self.cancel(w, cx),
+                "pageup" | "pagedown"
+                    if !ctrl
+                        && !shift
+                        && !m.alt
+                        && matches!(self.menu, Some(Menu::Confirm | Menu::FetchGroup(_))) =>
+                {
+                    self.scroll_dialog(if k == "pagedown" { 18 } else { -18 });
+                }
                 "enter"
-                    if ctrl
+                    if (ctrl && !shift && !m.alt)
                         || matches!(
                             self.menu,
                             Some(Menu::List(_) | Menu::Form(..) | Menu::Notice(..))
@@ -230,21 +284,45 @@ impl Gitik {
                 {
                     self.submit(w, cx)
                 }
-                "up" | "down" if matches!(self.menu, Some(Menu::Rebase | Menu::List(_))) => {
-                    let d = if k == "down" { 1 } else { -1 };
-                    if m.alt && matches!(self.menu, Some(Menu::Rebase)) {
-                        self.action(Action::Reorder(d), w, cx);
+                "left" | "right"
+                    if !m.alt && !ctrl && !shift && self.pick < self.tile_count(cx) =>
+                {
+                    let last = self.tile_count(cx) - 1;
+                    self.pick = if k == "right" {
+                        (self.pick + 1).min(last)
                     } else {
-                        let len = if matches!(self.menu, Some(Menu::Rebase)) {
-                            self.rebase.len()
-                        } else {
-                            self.filtered(cx).len()
-                        };
-                        self.pick = self
-                            .pick
-                            .saturating_add_signed(d)
-                            .min(len.saturating_sub(1));
+                        self.pick.saturating_sub(1)
+                    };
+                }
+                "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                    if matches!(self.menu, Some(Menu::Rebase | Menu::List(_))) =>
+                {
+                    if m.alt
+                        || ctrl
+                        || (matches!(k, "home" | "end")
+                            && self
+                                .fields
+                                .first()
+                                .is_some_and(|field| !field.read(cx).value().is_empty()))
+                    {
+                        return;
                     }
+                    let len = if matches!(self.menu, Some(Menu::Rebase)) {
+                        self.rebase.steps.len()
+                    } else {
+                        self.filtered(cx).len()
+                    };
+                    let page = ((f32::from(w.viewport_size().height) - 270.) / 32.).clamp(1., 14.)
+                        as usize;
+                    self.pick = match k {
+                        "home" => 0,
+                        "end" => len,
+                        "pageup" => self.pick.saturating_sub(page),
+                        "pagedown" => self.pick.saturating_add(page),
+                        "down" => self.pick.saturating_add(1),
+                        _ => self.pick.saturating_sub(1),
+                    }
+                    .min(len.saturating_sub(1));
                     self.palette_scroll.scroll_to_item(
                         self.pick.saturating_sub(self.tile_count(cx)),
                         ScrollStrategy::Nearest,
@@ -260,15 +338,6 @@ impl Gitik {
                     self.fields[(pos + if shift { len - 1 } else { 1 }) % len]
                         .update(cx, |v, cx| v.focus(w, cx));
                 }
-                _ if matches!(self.menu, Some(Menu::Rebase)) => match k {
-                    "p" => self.run("Pick", w, cx),
-                    "d" => self.run("Drop", w, cx),
-                    "f" => self.run("Fixup", w, cx),
-                    "e" => self.run("Edit", w, cx),
-                    "s" => self.run("Squash", w, cx),
-                    "r" => self.run("Reword", w, cx),
-                    _ => return,
-                },
                 _ => return,
             }
             cx.stop_propagation();
@@ -276,269 +345,226 @@ impl Gitik {
             cx.notify();
             return;
         }
-        if self.draft.read(cx).focus_handle(cx).is_focused(w) {
-            if k == "escape" {
-                self.focus.focus(w, cx);
-            } else if ctrl && k == "enter" && !e.is_held {
-                self.run("Commit", w, cx);
-            } else {
-                return;
+        if self.draft.read(cx).focus_handle(cx).is_focused(w) && matches!(k, "escape" | "tab") {
+            self.focus.focus(w, cx);
+            if k == "tab" && !shift && !self.t.viewing {
+                self.advance_focus(false);
             }
             cx.stop_propagation();
             w.prevent_default();
-            return;
+            cx.notify();
         }
-        if e.is_held && !nav {
-            return;
+    }
+
+    fn scroll_dialog(&self, delta: isize) {
+        let scroll = &self.dialog_scroll;
+        let row = px(self.font * 1.5);
+        let page = (scroll.bounds().size.height - row).max(row);
+        let mut at = scroll.offset();
+        let end = -scroll.max_offset().y;
+        at.y = match delta {
+            isize::MIN => px(0.),
+            isize::MAX => end,
+            -1 => at.y + row,
+            1 => at.y - row,
+            d if d < 0 => at.y + page,
+            _ => at.y - page,
         }
-        if ctrl {
-            match k {
-                "," => self.run("Settings", w, cx),
-                "z" if !shift => self.run("Undo", w, cx),
-                "y" | "z" => self.run("Redo", w, cx),
-                "k" => self.run("Commands", w, cx),
-                "b" => self.run("Find branch", w, cx),
-                "p" => self.run("Repositories", w, cx),
-                "o" => self.choose(w, cx),
-                "t" if shift => {
-                    if let Some(p) = self.last.clone() {
-                        self.open(p, w, cx)
-                    }
-                }
-                "t" => self.home(w, cx),
-                "w" => self.run("Close tab", w, cx),
-                "tab" => self.cycle_tabs(shift, w, cx),
-                "a" if self.t.viewing && self.t.focus == Focus::Diff => self.select_code(),
-                "c" if self.t.viewing && self.t.focus == Focus::Diff => {
-                    self.copy_diff(shift, w, cx)
-                }
-                "c" => self.run(
-                    if self.t.focus == Focus::Files {
-                        "Copy path"
-                    } else {
-                        "Copy SHA"
-                    },
-                    w,
-                    cx,
-                ),
-                _ => return,
+        .clamp(end, px(0.));
+        scroll.set_offset(at);
+    }
+    pub fn navigate_key(
+        &mut self,
+        action: bindings::Navigation,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use bindings::Navigation::*;
+        match action {
+            Rows { delta, .. } if matches!(self.menu, Some(Menu::Notice(..))) => {
+                self.scroll_dialog(delta)
             }
-        } else {
-            match k {
-                "f5" => self.refresh(w, cx),
-                "escape" => {
-                    if self.t.viewing {
-                        self.run("Back to graph", w, cx);
-                    } else if self.t.highlight.is_some() {
-                        self.t.highlight = None;
-                    } else if !self.message.is_empty() {
-                        self.message.clear();
-                    } else if self.t.working
-                        || !matches!(self.t.request, None | Some(Review::Commit { .. }))
-                    {
-                        self.select(self.t.row, false, w, cx)
-                    } else if self.t.target.take().is_none() {
+            Rows { delta, .. } if self.t.key.is_empty() => self.projects.move_cursor(delta),
+            Activate if self.t.key.is_empty() => self.recent_action("Open selection", w, cx),
+            Cancel => {
+                if self.t.history.busy() {
+                    self.t.stop_jump();
+                    self.message.clear();
+                } else if self.t.viewing {
+                    self.run("Back to graph", w, cx);
+                } else if self.finder.is_some() {
+                    self.finder = None;
+                } else if self.t.highlight.is_some() {
+                    self.t.highlight = None;
+                } else if self.t.working
+                    || self.t.linked.is_some()
+                    || !matches!(self.t.request, None | Some(Review::Commit { .. }))
+                {
+                    self.message.clear();
+                    self.select(self.t.row, false, w, cx)
+                } else {
+                    self.message.clear();
+                    if self.t.target.is_none() {
                         self.t.pin = None;
+                    } else {
+                        self.t.stop_jump();
                     }
                 }
-                "f6" | "tab" => self.advance_focus(shift),
-                "f10" if shift && self.t.focus == Focus::Refs => {
-                    self.nav_menu(self.t.explorer.row, w, cx)
+            }
+            Horizontal { right, pan } if self.t.focus == Focus::Diff => {
+                if pan {
+                    self.t.pan = self
+                        .t
+                        .pan
+                        .saturating_add_signed(if right { 8 } else { -8 })
+                        .min(self.t.reader.limit);
+                } else if self.split {
+                    self.t.reader.clear();
+                    self.t.anchor = None;
+                    self.t.right = right;
                 }
-                "space" if self.t.focus == Focus::Refs => {
-                    self.visibility_command("Hide branch", w, cx)
+            }
+            Horizontal { right, .. } if matches!(self.t.focus, Focus::Files | Focus::Refs) => {
+                self.tree_arrow(right, w, cx)
+            }
+            Horizontal { right: false, .. } => {
+                if let Some(id) = self
+                    .t
+                    .commits
+                    .get(self.t.row)
+                    .and_then(|c| c.parents.first())
+                    .cloned()
+                {
+                    self.jump(id, w, cx);
                 }
-                "f10" if shift => self.run(
-                    if matches!(self.t.focus, Focus::Files | Focus::Diff) {
-                        "File actions"
-                    } else {
-                        "Actions"
-                    },
-                    w,
-                    cx,
-                ),
-                "/" if shift => self.run("Shortcuts", w, cx),
-                "?" => self.run("Shortcuts", w, cx),
-                "f3" if self.t.focus == Focus::Diff && !self.search.is_empty() => {
-                    self.seek_text(shift, false)
+            }
+            Horizontal { right: true, .. } => {
+                if self.t.visits.has_previous() {
+                    self.run("Back", w, cx)
+                } else if let Some(rows) = self.t.graph.children.get(&self.t.oid()) {
+                    self.list(
+                        "Children",
+                        rows.iter()
+                            .map(|&i| {
+                                let r = &self.t.commits[i];
+                                (
+                                    format!("{}    {}", short(&r.oid), r.subject),
+                                    Action::Go(r.oid.clone()),
+                                )
+                            })
+                            .collect(),
+                        w,
+                        cx,
+                    );
                 }
-                "/" | "f3" if self.t.focus == Focus::Diff => self.run("Find in patch", w, cx),
-                "/" | "f3" if self.t.focus == Focus::Files => self.list(
-                    "Find file",
-                    self.t
-                        .files
-                        .iter()
-                        .enumerate()
-                        .map(|(i, f)| (f.path.clone(), Action::File(i)))
-                        .collect(),
-                    w,
-                    cx,
-                ),
-                "/" | "f3" => self.run(
-                    if self.t.focus == Focus::Refs {
-                        "Find branch"
-                    } else {
-                        "Find commit"
-                    },
-                    w,
-                    cx,
-                ),
-                "w" => self.working(w, cx),
-                "h" => self.run("Go to HEAD", w, cx),
-                "v" => self.run("Pin base", w, cx),
-                "=" => self.run("Quick compare", w, cx),
-                "g" => self.center(),
-                "s" => self.run("Stage", w, cx),
-                "u" => self.run("Unstage", w, cx),
-                "c" if self.t.working => {
-                    self.info_visible = true;
-                    self.draft.update(cx, |d, cx| d.focus(w, cx));
-                }
-                "space" => self.mark(false, w, cx),
-                "n" | "p" if self.t.viewing => self.open_file(
-                    self.t
-                        .file
-                        .saturating_add_signed(if k == "n" { 1 } else { -1 }),
-                    w,
-                    cx,
-                ),
-                "[" | "]" => self.hunk(k == "]"),
-                "left" | "right" if m.alt => {
-                    self.run(if k == "left" { "Back" } else { "Forward" }, w, cx)
-                }
-                "left" | "right" if self.t.focus == Focus::Diff => {
-                    if shift {
-                        self.t.pan = self
-                            .t
-                            .pan
-                            .saturating_add_signed(if k == "right" { 8 } else { -8 })
-                            .min(self.t.reader.limit);
-                    } else if self.split {
+            }
+            Rows {
+                delta,
+                extend: shift,
+            } => {
+                let next =
+                    |i: usize, n: usize| i.saturating_add_signed(delta).min(n.saturating_sub(1));
+                match self.t.focus {
+                    Focus::Graph => {
+                        if !shift
+                            && delta < 0
+                            && self.t.history.start.visible_offset() > 0
+                            && (self.t.row == 0 || delta == isize::MIN)
+                        {
+                            self.newer_history(delta == isize::MIN, w, cx);
+                            return;
+                        }
+                        let i = next(self.t.row, self.t.commits.len());
+                        self.select(i, shift, w, cx);
+                        if i + 80 > self.t.commits.len() {
+                            self.next_page(w, cx)
+                        }
+                    }
+                    Focus::Refs => {
+                        let ex = &mut self.t.explorer;
+                        ex.row = next(ex.row, ex.rows.len());
+                        ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
+                    }
+                    Focus::Files => {
+                        self.t.work_resume = None;
+                        let ex = &mut self.t.explorer;
+                        ex.extend_selection(
+                            next(ex.pos, ex.files.len()),
+                            shift && self.t.working,
+                            false,
+                        );
+                        self.t
+                            .files_scroll
+                            .scroll_to_item(ex.pos, ScrollStrategy::Nearest);
+                        self.preview_row(shift && self.t.working, w, cx);
+                    }
+                    Focus::Diff => {
                         self.t.reader.clear();
-                        self.t.right = k == "right";
-                    }
-                }
-                "left" | "right" if matches!(self.t.focus, Focus::Files | Focus::Refs) => {
-                    self.tree_arrow(k == "right", w, cx)
-                }
-                "left" | "right" if shift => {
-                    self.t.offset = self
-                        .t
-                        .offset
-                        .saturating_add_signed(if k == "right" { 1 } else { -1 })
-                        .min(self.t.graph.width().saturating_sub(self.lanes));
-                }
-                "left" => {
-                    if let Some(id) = self
-                        .t
-                        .commits
-                        .get(self.t.row)
-                        .and_then(|c| c.parents.first())
-                        .cloned()
-                    {
-                        self.jump(id, w, cx);
-                    }
-                }
-                "right" => {
-                    if !self.t.back.is_empty() {
-                        self.run("Back", w, cx)
-                    } else if let Some(rows) = self.t.graph.children.get(&self.t.oid()) {
-                        self.list(
-                            "Children",
-                            rows.iter()
-                                .map(|&i| {
-                                    let r = &self.t.commits[i];
-                                    (
-                                        format!("{}    {}", short(&r.oid), r.subject),
-                                        Action::Go(r.oid.clone()),
-                                    )
-                                })
-                                .collect(),
-                            w,
-                            cx,
+                        if shift {
+                            self.t.anchor.get_or_insert(self.t.cursor);
+                        } else {
+                            self.t.anchor = None;
+                        }
+                        self.t.cursor = next(self.t.cursor, self.t.diff.count(self.split));
+                        self.t.code.scroll_to_item(
+                            self.t.reader.wrap.visual(self.t.cursor),
+                            ScrollStrategy::Nearest,
                         );
                     }
                 }
-                "down" if m.alt => self.run("Go to parent", w, cx),
-                "down" | "j" | "up" | "k" | "pageup" | "pagedown" | "home" | "end" => {
-                    let delta = match k {
-                        "down" | "j" => 1,
-                        "up" | "k" => -1,
-                        "pageup" => -18,
-                        "pagedown" => 18,
-                        "home" => isize::MIN,
-                        _ => isize::MAX,
-                    };
-                    let next = |i: usize, n: usize| {
-                        i.saturating_add_signed(delta).min(n.saturating_sub(1))
-                    };
-                    match self.t.focus {
-                        Focus::Graph => {
-                            let i = next(self.t.row, self.t.commits.len());
-                            self.select(i, shift, w, cx);
-                            if i + 80 > self.t.commits.len() {
-                                self.next_page(w, cx)
-                            }
-                        }
-                        Focus::Refs => {
-                            let ex = &mut self.t.explorer;
-                            ex.row = next(ex.row, ex.rows.len());
-                            ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
-                        }
-                        Focus::Files => {
-                            let ex = &mut self.t.explorer;
-                            ex.pos = next(ex.pos, ex.files.len());
-                            self.t
-                                .files_scroll
-                                .scroll_to_item(ex.pos, ScrollStrategy::Nearest);
-                            if let Some(explorer::FileRow::File(i, _)) = ex.files.get(ex.pos)
-                                && self.t.file != *i
-                            {
-                                self.t.file = *i;
-                                self.t.viewing = false;
-                                self.t.patch = None;
-                                self.t.patch_file = None;
-                                self.patch_seq += 1;
-                            }
-                        }
-                        Focus::Diff => {
-                            self.t.reader.clear();
-                            if shift {
-                                self.t.anchor.get_or_insert(self.t.cursor);
-                            } else {
-                                self.t.anchor = None;
-                            }
-                            self.t.cursor = next(self.t.cursor, self.t.diff.count(self.split));
-                            self.t
-                                .code
-                                .scroll_to_item(self.t.cursor, ScrollStrategy::Nearest);
-                        }
+            }
+            Activate => match self.t.focus {
+                Focus::Graph => {
+                    self.info_visible = true;
+                    self.t.focus = Focus::Files;
+                }
+                Focus::Refs => {
+                    if let Some(a) = self.t.nav_action(self.t.explorer.row) {
+                        self.action(a, w, cx)
                     }
                 }
-                "enter" => match self.t.focus {
-                    Focus::Graph => {
-                        self.info_visible = true;
-                        self.t.focus = Focus::Files;
+                Focus::Files => match self.t.explorer.files.get(self.t.explorer.pos) {
+                    Some(explorer::FileRow::Heading { key, .. }) => {
+                        self.t.folder(key.clone(), self.tree)
                     }
-                    Focus::Refs => {
-                        if let Some(a) = self.t.nav_action(self.t.explorer.row) {
-                            self.action(a, w, cx)
-                        }
+                    Some(explorer::FileRow::File(i, _)) if self.t.viewing && self.t.file == *i => {
+                        self.t.focus = Focus::Diff;
                     }
-                    Focus::Files => match self.t.explorer.files.get(self.t.explorer.pos) {
-                        Some(explorer::FileRow::Heading { key, .. }) => {
-                            self.t.folder(key.clone(), self.tree)
-                        }
-                        Some(explorer::FileRow::File(i, _)) => self.open_file(*i, w, cx),
-                        None => {}
-                    },
-                    Focus::Diff => {}
+                    Some(explorer::FileRow::File(i, _)) => self.open_file(*i, w, cx),
+                    None => {
+                        self.t.activate_pending =
+                            self.t.review_loading || (self.t.working && self.t.status.is_none());
+                    }
                 },
-                _ => return,
-            }
+                Focus::Diff => {}
+            },
         }
-        cx.stop_propagation();
-        w.prevent_default();
-        cx.notify();
+    }
+}
+
+fn cycle_split(focus: Focus, right: bool, inspector: bool, reverse: bool) -> (Focus, bool) {
+    if focus == Focus::Files {
+        (Focus::Diff, reverse)
+    } else if inspector && right != reverse {
+        (Focus::Files, right)
+    } else {
+        (Focus::Diff, !right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Focus, cycle_split};
+    #[test]
+    fn split_focus_reaches_visible_sides_then_files_in_both_directions() {
+        for reverse in [false, true] {
+            let a = cycle_split(Focus::Files, true, true, reverse);
+            let b = cycle_split(a.0, a.1, true, reverse);
+            let c = cycle_split(b.0, b.1, true, reverse);
+            assert_eq!(a, (Focus::Diff, reverse));
+            assert_eq!(b, (Focus::Diff, !reverse));
+            assert_eq!(c.0, Focus::Files);
+            assert_eq!(cycle_split(b.0, b.1, false, reverse), a);
+        }
     }
 }

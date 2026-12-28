@@ -14,6 +14,8 @@ Use **Undo** or **Redo** and check the preview before confirming. Each worktree 
 
 Redo restores the recorded result, including the exact commit IDs. It does not rerun a commit hook, repeat a network transfer or recreate a signature.
 
+**Fetch all** and a single-remote fetch preserve the local sequence. Fetched objects and updated remote-tracking refs remain in place after Undo. Gitik rechecks the evidence for the local step when you request it. A change to a required branch, file or index can still prevent recovery.
+
 ## Safety boundaries
 
 The preview and execution both check the repository state. Gitik refuses a stale step, an unresolved conflict, a busy branch in another worktree or missing recovery objects. If an outside edit blocks recovery, preserve the edit first. For published history prefer **Revert**.

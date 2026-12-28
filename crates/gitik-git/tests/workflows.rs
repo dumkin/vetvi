@@ -1,0 +1,523 @@
+//! Opt-in wall-clock measurements. Only the generated sandbox and its local
+//! bare remote are touched. No path argument, network dependency or account.
+mod ops_support;
+use anyhow::{Result, ensure};
+use gitik_git::{
+    ops::{
+        self, ChangeKind,
+        Operation::{self, *},
+    },
+    read::{self, Review, WorktreeMode},
+};
+use ops_support::*;
+use std::{fs, path::Path, time::Instant};
+
+fn sample<T>(run: usize, label: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let trace = std::env::var_os("GITIK_WORKFLOW_TRACE").is_some();
+    if trace {
+        gitik_git::activity::clear(None);
+    }
+    let start = Instant::now();
+    let value = f()?;
+    println!(
+        "timing,{run},{label},{:.2}",
+        start.elapsed().as_secs_f64() * 1000.
+    );
+    if trace {
+        let commands = gitik_git::activity::events(None)
+            .into_iter()
+            .rev()
+            .map(|e| format!("{}:{}", e.command, e.elapsed_ms))
+            .collect::<Vec<_>>();
+        println!("trace,{run},{label},{}", commands.join(","));
+    }
+    Ok(value)
+}
+
+fn working_patch(root: &Path, mode: WorktreeMode, file: &read::StatusFile) -> Result<()> {
+    let (patch, _) = read::working_patch(root, mode, file, false, 3)?;
+    ensure!(patch.additions == 2 && patch.deletions == 0);
+    Ok(())
+}
+
+/// Compare the targeted operation with a fresh full listing on the same data.
+/// Each pair must return identical metadata and bytes, in either launch order.
+#[test]
+#[ignore = "serial single-file comparison, run separately"]
+fn single_file_timings() -> Result<()> {
+    if !isolated(Some("single_file_timings")) {
+        return Ok(());
+    }
+    let count = std::env::var("GITIK_REPETITIONS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(3);
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("tracked.rs", "let count = 1;\n", "first");
+    fs::write(root.join("tracked.rs"), "let count =  2;\n")?;
+    fs::create_dir(root.join("scratch"))?;
+    for i in 0..1000 {
+        fs::write(root.join(format!("scratch/{i}.txt")), format!("new {i}\n"))?;
+    }
+    let before = fs::read(root.join(".git/index"))?;
+    let dirty = read::status(root)?;
+    ensure!(dirty.files.len() == 1001);
+    for i in 0..count {
+        for (label, path, mode, ignore) in [
+            (
+                "new_path",
+                format!("scratch/{}.txt", i % 1000),
+                WorktreeMode::Untracked,
+                false,
+            ),
+            (
+                "ignore_spaces",
+                "tracked.rs".into(),
+                WorktreeMode::Unstaged,
+                true,
+            ),
+        ] {
+            let file = dirty.files.iter().find(|f| f.path == path).unwrap();
+            let full = || {
+                sample(i, &format!("{label}_full"), || {
+                    let listing = read::review(root, &Review::Worktree(mode))?;
+                    let change = listing.files.iter().find(|f| f.path == path).unwrap();
+                    Ok((read::patch(root, &listing, change, ignore)?, change.clone()))
+                })
+            };
+            let single = || {
+                sample(i, &format!("{label}_single"), || {
+                    read::working_patch(root, mode, file, ignore, 3)
+                })
+            };
+            let (a, b) = if i % 2 == 0 {
+                (full()?, single()?)
+            } else {
+                (single()?, full()?)
+            };
+            ensure!(a.0.bytes == b.0.bytes && !a.0.bytes.is_empty() && a.1 == b.1);
+        }
+    }
+    ensure!(before == fs::read(root.join(".git/index"))?);
+    Ok(())
+}
+
+/// The extended route includes expected failures. Verify the resulting tree
+/// and operation state before counting them as completed samples.
+#[test]
+#[ignore = "serial local integration benchmark, run separately"]
+fn integration_timings() -> Result<()> {
+    if !isolated(Some("integration_timings")) {
+        return Ok(());
+    }
+    let count = std::env::var("GITIK_REPETITIONS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(3);
+    for i in 0..count {
+        let dir = tempfile::tempdir()?;
+        let upstream = dir.path().join("origin with spaces");
+        let copy = dir.path().join("local copy");
+        let write = |path: &Path, name: &str, op: Operation| -> Result<()> {
+            let plan = sample(i, &format!("{name}_plan"), || ops::plan(path, op))?;
+            let typed = plan.confirm_name.clone().unwrap_or_default();
+            sample(i, &format!("{name}_execute"), || {
+                ops::execute_confirmed(plan, &typed)
+            })?;
+            Ok(())
+        };
+        write(
+            &upstream,
+            "init",
+            Init {
+                branch: "main".into(),
+            },
+        )?;
+        let commit = |path: &Path, file: &str, text: &str| -> Result<()> {
+            fs::write(path.join(file), text)?;
+            git(path, &["add", "--", file]);
+            git(path, &["commit", "-m", file]);
+            Ok(())
+        };
+        commit(&upstream, "shared", "base\n")?;
+        write(
+            &copy,
+            "clone_local",
+            Clone {
+                url: upstream.to_str().unwrap().into(),
+                branch: None,
+                depth: None,
+            },
+        )?;
+        let run = |name, op| write(&copy, name, op);
+        let head = || git(&copy, &["rev-parse", "HEAD"]);
+        ensure!(head() == git(&upstream, &["rev-parse", "HEAD"]));
+        commit(&upstream, "incoming", "upstream\n")?;
+        run("pull_ff", Pull("origin".into()))?;
+        ensure!(head() == git(&upstream, &["rev-parse", "HEAD"]));
+        let base = head();
+        git(&copy, &["switch", "-c", "topic"]);
+        commit(&copy, "local", "a\n")?;
+        commit(&copy, "second", "b\n")?;
+        let before = head();
+        let steps = sample(i, "rebase_steps", || ops::rebase_steps(&copy, &base))?;
+        ensure!(steps.len() == 2);
+        git(&copy, &["switch", "main"]);
+        commit(&copy, "other", "diverge\n")?;
+        let main = head();
+        git(&copy, &["switch", "topic"]);
+        run("rebase", Rebase("main".into()))?;
+        ensure!(head() != before && git(&copy, &["rev-parse", "HEAD~2"]) == main);
+        run(
+            "rename",
+            RenameBranch {
+                old: "topic".into(),
+                new: "feature".into(),
+            },
+        )?;
+        ensure!(git(&copy, &["branch", "--show-current"]) == "feature");
+        run(
+            "tag",
+            CreateTag {
+                name: "test-1".into(),
+                target: head(),
+                message: Some("Fixture".into()),
+                sign: false,
+            },
+        )?;
+        ensure!(head() == git(&copy, &["rev-parse", "test-1^{}"]));
+        fs::write(copy.join("local"), "later\n")?;
+        fs::write(copy.join("second"), "untouched\n")?;
+        run(
+            "stash_selected",
+            StashSelected {
+                message: "One file".into(),
+                paths: vec!["local".into()],
+            },
+        )?;
+        ensure!(
+            fs::read(copy.join("second"))? == b"untouched\n"
+                && fs::read(copy.join("local"))? == b"a\n"
+        );
+        let oid = git(&copy, &["rev-parse", "stash"]);
+        let versions = sample(i, "stash_files", || ops::stash_files(&copy, 0, &oid))?;
+        let file = versions
+            .into_iter()
+            .find(|file| file.version == ops::StashVersion::Worktree)
+            .unwrap();
+        run(
+            "stash_restore",
+            RestoreStashed {
+                index: 0,
+                oid: oid.clone(),
+                file,
+            },
+        )?;
+        ensure!(
+            fs::read(copy.join("local"))? == b"later\n"
+                && git(&copy, &["rev-parse", "stash"]) == oid
+        );
+        git(&copy, &["restore", "--", "local", "second"]);
+        commit(&copy, "shared", "feature choice\n")?;
+        let feature = head();
+        git(&copy, &["switch", "main"]);
+        commit(&copy, "shared", "local choice\n")?;
+        let main = head();
+        sample(i, "merge_conflict", || {
+            let plan = ops::plan(&copy, Merge("feature".into()))?;
+            ensure!(ops::execute(plan).is_err());
+            Ok(())
+        })?;
+        ensure!(ops::operation_in_progress(&copy)?.is_some());
+        let conflict = sample(i, "conflict_preview", || {
+            ops::conflict_file(&copy, Path::new("shared"))
+        })?;
+        ensure!(conflict.versions.iter().all(Option::is_some));
+        run(
+            "conflict_save",
+            SaveConflict {
+                path: "shared".into(),
+                original: conflict.original,
+                contents: b"combined\n".to_vec(),
+            },
+        )?;
+        run(
+            "resolve",
+            Resolve {
+                path: "shared".into(),
+                side: ops::Resolution::Working,
+            },
+        )?;
+        run("continue_merge", Continue)?;
+        ensure!(
+            git(&copy, &["rev-parse", "HEAD^1"]) == main
+                && git(&copy, &["rev-parse", "HEAD^2"]) == feature
+        );
+        ensure!(git(&copy, &["show", "HEAD:shared"]) == "combined");
+        ensure!(ops::operation_in_progress(&copy)?.is_none());
+        let tree = git(&copy, &["rev-parse", "HEAD^{tree}"]);
+        git(&copy, &["switch", "feature"]);
+        commit(&copy, "additional", "line\n")?;
+        let pick = head();
+        git(&copy, &["switch", "main"]);
+        run("cherry_pick", CherryPick(pick))?;
+        ensure!(git(&copy, &["show", "HEAD:additional"]) == "line");
+        run("revert", Revert(head()))?;
+        ensure!(git(&copy, &["rev-parse", "HEAD^{tree}"]) == tree);
+        ensure!(git(&copy, &["status", "--porcelain"]).is_empty());
+
+        let linked = dir.path().join("second checkout");
+        run(
+            "add_detached",
+            AddWorktree {
+                path: linked.clone(),
+                branch: String::new(),
+                start: head(),
+            },
+        )?;
+        ensure!(git(&linked, &["rev-parse", "HEAD"]) == head());
+        for (label, locked) in [("lock_worktree", true), ("unlock_worktree", false)] {
+            run(
+                label,
+                SetWorktreeLock {
+                    path: linked.clone(),
+                    locked,
+                },
+            )?;
+            ensure!(git(&copy, &["worktree", "list", "--porcelain"]).contains("locked") == locked);
+        }
+        run("remove_worktree", RemoveWorktree(linked.clone()))?;
+        ensure!(!linked.exists());
+
+        let endpoint = upstream.to_str().unwrap();
+        run(
+            "configure_remote",
+            ConfigureRemote {
+                name: "mirror".into(),
+                fetch: endpoint.into(),
+                push: None,
+                create: true,
+            },
+        )?;
+        ensure!(git(&copy, &["remote", "get-url", "mirror"]) == endpoint);
+        run("remove_remote", RemoveRemote("mirror".into()))?;
+        ensure!(git(&copy, &["remote"]) == "origin");
+        run("delete_tag", DeleteTag("test-1".into()))?;
+        ensure!(git(&copy, &["tag", "--list", "test-1"]).is_empty());
+        let old_tip = head();
+        commit(&copy, "shared", "extra\n")?;
+        let tip = head();
+        for (label, mode) in [
+            ("reset_soft", ops::ResetMode::Soft),
+            ("reset_mixed", ops::ResetMode::Mixed),
+            ("reset_hard", ops::ResetMode::Hard),
+        ] {
+            run(
+                label,
+                Reset {
+                    target: old_tip.clone(),
+                    mode,
+                },
+            )?;
+            ensure!(head() == old_tip);
+            let versions = (
+                git(&copy, &["show", ":shared"]),
+                fs::read_to_string(copy.join("shared"))?,
+            );
+            ensure!(
+                versions.0
+                    == if mode == ops::ResetMode::Soft {
+                        "extra"
+                    } else {
+                        "combined"
+                    }
+            );
+            ensure!(
+                versions.1
+                    == if mode == ops::ResetMode::Hard {
+                        "combined\n"
+                    } else {
+                        "extra\n"
+                    }
+            );
+            git(&copy, &["reset", "--hard", &tip]);
+        }
+        ensure!(head() == tip && git(&copy, &["status", "--porcelain"]).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "serial local benchmark, run alone with --ignored --nocapture"]
+fn workflow_timings() -> Result<()> {
+    if !isolated(Some("workflow_timings")) {
+        return Ok(());
+    }
+    let n = std::env::var("GITIK_REPETITIONS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(3);
+    let path = Path::new("file.txt");
+    let body = (0..4096).map(|i| format!("line {i}\n")).collect::<String>();
+    for i in 0..n {
+        let fx = Fixture::new();
+        let root = fx.root();
+        fx.commit("file.txt", &body, "Initial");
+        fx.git(&["branch", "base"]);
+        let remote = tempfile::tempdir()?;
+        git(remote.path(), &["init", "--bare", "-b", "main"]);
+        fx.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+        fx.git(&["push", "-u", "origin", "main"]);
+        fx.commit("readme.md", "first page\n", "Notes");
+        let id = fx.git(&["rev-parse", "HEAD"]);
+        let parent = fx.git(&["rev-parse", "HEAD^"]);
+        sample(i, "discover", || read::discover(root))?;
+        sample(i, "refs", || read::refs(root))?;
+        sample(i, "worktrees", || read::worktrees(root))?;
+        sample(i, "clean", || read::status(root))?;
+        sample(i, "history", || read::history(root, false, 0, 100))?;
+        sample(i, "search", || read::search(root, "Notes", 20))?;
+        sample(i, "file_history", || {
+            read::file_history(root, &id, "file.txt", 100)
+        })?;
+        sample(i, "blame", || read::blame(root, &id, "file.txt", 121))?;
+        sample(i, "full_file", || read::file_at(root, &id, "file.txt"))?;
+        let comparison = sample(i, "inspector", || {
+            read::review(
+                root,
+                &Review::Commit {
+                    oid: id.clone(),
+                    parent: 0,
+                },
+            )
+        })?;
+        let p = sample(i, "commit_patch", || {
+            read::patch(root, &comparison, &comparison.files[0], false)
+        })?;
+        ensure!(p.additions == 1);
+        sample(i, "selection", || {
+            read::review(
+                root,
+                &Review::Selection {
+                    oldest: id.clone(),
+                    newest: id.clone(),
+                },
+            )
+        })?;
+        sample(i, "trees", || {
+            read::review(
+                root,
+                &Review::Trees {
+                    from: parent.clone(),
+                    to: id.clone(),
+                },
+            )
+        })?;
+        sample(i, "branch", || {
+            read::review(
+                root,
+                &Review::Branch {
+                    base: parent,
+                    tip: id,
+                    merge_base: None,
+                },
+            )
+        })?;
+        let run = |label: &str, op: Operation| -> Result<()> {
+            let plan = sample(i, &format!("{label}_plan"), || ops::plan(root, op))?;
+            sample(i, &format!("{label}_execute"), || ops::execute(plan))?;
+            Ok(())
+        };
+        let contents = format!("{body}approved\nlater\n");
+        fs::write(root.join(path), &contents)?;
+        let dirty = sample(i, "dirty", || read::status(root))?;
+        sample(i, "unstaged_patch", || {
+            working_patch(root, WorktreeMode::Unstaged, &dirty.files[0])
+        })?;
+        let chunks = sample(i, "hunks", || {
+            ops::change_chunks(root, path, ChangeKind::Stage)
+        })?;
+        let chunk = chunks.into_iter().next().unwrap();
+        let row = chunk.text.lines().position(|s| s == "+approved").unwrap();
+        run(
+            "partial",
+            Partial {
+                chunk,
+                lines: vec![row],
+            },
+        )?;
+        ensure!(fx.git(&["show", ":file.txt"]) == format!("{body}approved"));
+        run("unstage", Unstage(vec![path.to_owned()]))?;
+        run("stage", Stage(vec![path.to_owned()]))?;
+        let staged = read::status(root)?;
+        sample(i, "staged_patch", || {
+            working_patch(root, WorktreeMode::Staged, &staged.files[0])
+        })?;
+        run("undo", Undo)?;
+        ensure!(fx.git(&["diff", "--cached", "--name-only"]).is_empty());
+        run("redo", Redo)?;
+        run(
+            "commit",
+            Commit {
+                message: "Publish notes".into(),
+                amend: false,
+                sign: false,
+            },
+        )?;
+        ensure!(fx.git(&["status", "--porcelain"]).is_empty());
+        run(
+            "create",
+            CreateBranch {
+                name: "topic".into(),
+                start: "HEAD".into(),
+                switch: false,
+            },
+        )?;
+        run("switch", Switch("topic".into()))?;
+        fs::write(root.join(path), "unfinished\n")?;
+        run(
+            "stash",
+            Stash {
+                message: "WIP".into(),
+                untracked: false,
+                keep_index: false,
+            },
+        )?;
+        ensure!(fs::read_to_string(root.join(path))? == contents);
+        run(
+            "apply",
+            ApplyStash {
+                index: 0,
+                pop: false,
+                restore_index: false,
+            },
+        )?;
+        ensure!(fs::read_to_string(root.join(path))? == "unfinished\n");
+        fx.git(&["restore", "--", "file.txt"]);
+        let tree = tempfile::tempdir()?;
+        let linked = tree.path().join("linked");
+        run(
+            "worktree",
+            AddWorktree {
+                path: linked.clone(),
+                branch: "checking".into(),
+                start: "HEAD".into(),
+            },
+        )?;
+        ensure!(fs::read_to_string(linked.join(path))? == contents);
+        run("fetch", FetchAll)?;
+        run(
+            "publish_local",
+            Push {
+                remote: "origin".into(),
+                branch: "topic".into(),
+            },
+        )?;
+        ensure!(
+            fx.git(&["rev-parse", "HEAD"])
+                == git(remote.path(), &["rev-parse", "refs/heads/topic"])
+        );
+    }
+    Ok(())
+}

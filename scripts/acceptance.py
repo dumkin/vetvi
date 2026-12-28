@@ -167,13 +167,51 @@ def restart_evidence(source, evidence, name, binary, names):
     return data, files
 
 
+def demo_path_id(path):
+    raw = path.encode("utf-8")
+    return hashlib.sha256(len(raw).to_bytes(8, "big") + raw).hexdigest()
+
+
+def review_matches(state, head):
+    """Check the branch, reader and specific files used by review-ui.ps1."""
+    fields, marks = state.get("review"), state.get("marked")
+    if not (isinstance(fields, list) and isinstance(marks, list) and len(marks) == 1
+            and all(isinstance(v, str) for v in fields + marks)):
+        return False
+    v2 = fields[:1] == ["v2"]
+    if v2:
+        if len(fields) != 10:
+            return False
+        try:
+            reader = json.loads(fields[1])
+        except ValueError:
+            return False
+        if not isinstance(reader, dict) or reader.get("split") is not True or reader.get("full") is not None:
+            return False
+        position = reader.get("patch")
+        if not (isinstance(position, dict) and position.get("right") is True
+                and type(position.get("cursor")) is int and position["cursor"] == 1):
+            return False
+        fields = fields[2:]
+    if not (len(fields) == 8 and fields[0] == "branch" and fields[1] != fields[2]
+            and fields[2] == head and fields[-3:] == ["true", "true", "1"]):
+        return False
+    if not v2 and all(re.fullmatch("[0-9a-f]{64}", k) for k in (marks[0], fields[-4])):
+        return marks[0] != fields[-4]  # Original all-in-one file fingerprint.
+    first = demo_path_id("crates/app/src/files.rs")
+    second = demo_path_id("crates/review/src/progress.rs")
+    return bool(re.fullmatch(first + " [0-9a-f]{64}", marks[0])
+                and re.fullmatch(second + ":[0-9a-f]{64}:true", fields[-4]))
+
+
+def load(file):
+    return json.loads(file.read_text(encoding="utf-8-sig"))
+
+
 def windows_report(folder, candidate, ui, install, conflict=None, review=None, session=None):
     """Record narrow, machine-verifiable variants. Never promote a baseline row."""
     import package
     package.verify(candidate)
-
-    def load(file):
-        return json.loads(file.read_text(encoding="utf-8-sig"))
 
     manifest = load(candidate / "manifest.json")
     require(manifest["platform"] == "windows-x64" and manifest["mode"] == "native",
@@ -191,7 +229,7 @@ def windows_report(folder, candidate, ui, install, conflict=None, review=None, s
     required = {"00-trust.png", "01-graph.png", "02-commit.png", "03-files.png",
                 "04-diff.png", "05-worktree.png", "06-commands.png"}
     if capture["extended"]:
-        required.update({"04a-compare.png", "05a-unstaged.png", "05b-stage-preview.png",
+        required.update({"04a-compare.png", "05a-unstaged.png", "05b-file-actions.png",
                          "05c-actions.png", "05d-rebase-form.png", "05e-rebase-plan.png"})
     images = []
     for frame in frames:
@@ -249,13 +287,9 @@ def windows_report(folder, candidate, ui, install, conflict=None, review=None, s
             "compare.png", "before-restart.png", "after-restart.png"))
         result = data["review"]
         state = result["review"]
-        fields, marks = state["review"], state["marked"]
         passed = (result["verified"] is True and data["before"] == data["after"] == load(ui / "before.json")
                   and data["review-before"] == state == data["review-after"]
-                  and len(fields) == 8 and fields[0] == "branch" and fields[1] != fields[2]
-                  and fields[2] == data["before"]["head"] and fields[-3:] == ["true", "true", "1"]
-                  and len(marks) == 1 and marks[0] != fields[-4]
-                  and all(re.fullmatch("[0-9a-f]{64}", k) for k in (marks[0], fields[-4])))
+                  and review_matches(state, data["before"]["head"]))
         variant("REV-13", "branch-review-restart", "scripts/review-ui.ps1 -Output <new-folder>",
                 "Restore one review mark, another file, right side and line cursor. Preserve demo state.",
                 f"Saved comparison, mark, cursor and Git snapshots match = {passed}.", passed, files)
@@ -292,6 +326,8 @@ def main():
     check.add_argument("folder", type=Path)
     check.add_argument("--require-complete", action="store_true")
     commands.add_parser("registry")
+    review = commands.add_parser("review")
+    review.add_argument("folder", type=Path)
     record = commands.add_parser("windows")
     record.add_argument("folder", type=Path)
     record.add_argument("--candidate", type=Path, required=True)
@@ -304,6 +340,11 @@ def main():
     try:
         if args.cmd == "registry":
             print(f"{len(registry())} requirements with matching source lines")
+        elif args.cmd == "review":
+            state = load(args.folder / "review-before.json")
+            require(state == load(args.folder / "review-after.json")
+                    and review_matches(state, load(args.folder / "before.json")["head"]),
+                    "Comparison, mark, selected file, side or position mismatch")
         elif args.cmd == "windows":
             windows_report(args.folder, args.candidate, args.ui, args.install,
                            args.conflict, args.review, args.session)

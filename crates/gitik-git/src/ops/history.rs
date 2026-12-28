@@ -51,13 +51,18 @@ pub fn rebase_steps(root: &Path, base: &str) -> Result<Vec<RebaseStep>> {
     series_from(&git, &base)
 }
 fn series_from(git: &Git, base: &str) -> Result<Vec<RebaseStep>> {
+    series_until(git, base, "HEAD")
+}
+pub(super) fn series_until(git: &Git, base: &str, tip: &str) -> Result<Vec<RebaseStep>> {
     let commits = git.text(&[
         "log",
         "--reverse",
         "--topo-order",
         "--no-decorate",
+        "--no-show-signature",
+        "--no-notes",
         "--format=%H%x00%P%x00%s",
-        &format!("{base}..HEAD"),
+        &format!("{base}..{tip}"),
         "--",
     ])?;
     let mut steps = Vec::new();
@@ -78,7 +83,7 @@ fn series_from(git: &Git, base: &str) -> Result<Vec<RebaseStep>> {
     Ok(steps)
 }
 
-fn todo(steps: &[RebaseStep]) -> Result<String> {
+pub(super) fn todo(steps: &[RebaseStep]) -> Result<String> {
     let mut has_result = false;
     let mut todo = String::new();
     for step in steps {
@@ -112,6 +117,64 @@ fn todo(steps: &[RebaseStep]) -> Result<String> {
     ensure!(has_result, "Keep at least one commit.");
     Ok(todo)
 }
+fn merge_command(oid: &str) -> Cmd {
+    Cmd::new(&[
+        "merge",
+        "--ff",
+        "--no-squash",
+        "--no-autostash",
+        "--no-overwrite-ignore",
+        "--no-edit",
+        oid,
+    ])
+}
+fn rebase_command() -> Cmd {
+    Cmd::new(&[
+        "rebase",
+        "--no-autostash",
+        "--no-update-refs",
+        "--no-rebase-merges",
+        "--no-autosquash",
+        "--no-fork-point",
+        // Git 2.43 calls this mode "ask". Newer Git accepts it as
+        // an alias for "stop": never silently discard an empty step.
+        "--empty=ask",
+        "--reapply-cherry-picks",
+    ])
+}
+
+/// Revalidate both names after switching. A checkout hook might have changed
+/// the active branch, files or target. Never run the second step in that case.
+pub(super) fn finish_switch(git: &Git, op: &Operation, cmd: &Cmd) -> Result<String> {
+    let Operation::Integrate {
+        branch,
+        tip,
+        other,
+        other_tip,
+        rebase,
+        ..
+    } = op
+    else {
+        bail!("Invalid switch plan")
+    };
+    let next = if *rebase {
+        Operation::Rebase(other.clone())
+    } else {
+        Operation::Merge(other.clone())
+    };
+    let now = Snapshot::read(git, &next)?;
+    ensure!(
+        now.branch()? == branch && now.oid()? == tip && git.commit_oid(other)? == *other_tip,
+        "Branch changed after switch. Check HEAD and the other branch before continuing."
+    );
+    let prepared = super::prepare(git, &next, &now)?;
+    ensure!(
+        prepared.commands.as_slice() == [cmd.clone()] && prepared.confirm.is_none(),
+        "Integration changed after switch. Review the new state."
+    );
+    git.write(cmd)
+}
+
 pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     use Operation::*;
     if !matches!(op, Reset { .. } | Continue | Abort | Skip) {
@@ -178,6 +241,57 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 cmd,
             )
         }
+        Integrate {
+            checkout,
+            branch,
+            tip,
+            other,
+            other_tip,
+            rebase,
+        } => {
+            ensure!(
+                s.branch()? == checkout.0 && s.oid()? == checkout.1,
+                "HEAD changed since the drop. Review the operation again."
+            );
+            git.branch_name(branch)?;
+            ensure!(
+                git.commit_oid(&format!("refs/heads/{branch}"))? == *tip
+                    && git.commit_oid(other)? == *other_tip,
+                "One of the references changed. Review the operation again."
+            );
+            ensure!(
+                tip != other_tip,
+                "Both references already point at the same commit."
+            );
+            if s.branch()? == branch {
+                return prepare(
+                    git,
+                    &if *rebase {
+                        Rebase(other.clone())
+                    } else {
+                        Merge(other.clone())
+                    },
+                    s,
+                );
+            }
+            safety::switching(git, s, tip)?;
+            safety::incoming(git, other_tip)?;
+            let mut plan = Prepared::new(
+                format!("Switch from {} to {branch} ({tip}).", s.branch()?),
+                Cmd::switch(&["--no-guess", "--", branch]),
+            );
+            if *rebase {
+                let series = series_until(git, other_tip, tip)?;
+                plan.description.push_str(&format!("\nRebase {branch} ({} commits) onto {other} ({other_tip}). Published commits may be rewritten locally.",series.len()));
+                plan.commands
+                    .push(rebase_command().arg("--onto").arg(other_tip).arg(other_tip));
+            } else {
+                plan.description
+                    .push_str(&format!("\nMerge {other} ({other_tip}) into {branch}."));
+                plan.commands.push(merge_command(other_tip));
+            }
+            plan
+        }
         Merge(name) => {
             let oid = git.commit_oid(name)?;
             safety::incoming(git, &oid)?;
@@ -197,20 +311,9 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
         Rebase(name) | InteractiveRebase { base: name, .. } => {
             let base = git.commit_oid(name)?;
             let series = series_from(git, &base)?;
-            let mut cmd = Cmd::new(&[
-                "rebase",
-                "--no-autostash",
-                "--no-update-refs",
-                "--no-rebase-merges",
-                "--no-autosquash",
-                "--no-fork-point",
-                // Git 2.43 calls this mode "ask". Newer Git accepts it as
-                // an alias for "stop": never silently discard an empty step.
-                "--empty=ask",
-                "--reapply-cherry-picks",
-            ]);
+            let mut cmd = rebase_command();
             let mut desc = format!(
-                "Rebase {} ({} commits). Published commits may be rewritten locally.",
+                "Rebase {} ({} commits) onto {name} ({base}). Published commits may be rewritten locally.",
                 s.branch()?,
                 series.len()
             );
@@ -244,7 +347,16 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                         .collect::<Vec<_>>()
                         .join(" "),
                 );
-                desc.push_str(&format!("\n{lines}"));
+                for (step, command) in steps.iter().zip(lines.lines()) {
+                    let title = match &step.action {
+                        RebaseAction::Reword(m) | RebaseAction::Squash(m) => {
+                            m.lines().next().unwrap_or("")
+                        }
+                        _ => &step.subject,
+                    };
+                    let action = command.split_whitespace().next().unwrap_or_default();
+                    desc.push_str(&format!("\n{action}  {}  {title}", &step.oid[..8]));
+                }
                 if let Some(name) = backup {
                     git.branch_name(name)?;
                     desc.push_str(&format!("\nCreate backup branch {name}."));

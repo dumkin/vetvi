@@ -10,6 +10,27 @@ fn run(root: &Path, op: Operation) -> Result<String> {
 }
 
 #[test]
+fn explicit_fetch_respects_the_application_transport_policy() -> Result<()> {
+    if !isolated_with_protocol(
+        Some("explicit_fetch_respects_the_application_transport_policy"),
+        "none",
+    ) {
+        return Ok(());
+    }
+    let source = Fixture::new();
+    source.commit("f", "from source", "initial");
+    let dest = Fixture::new();
+    dest.commit("f", "local", "original");
+    dest.git(&["remote", "add", "origin", source.root().to_str().unwrap()]);
+    let before = dest.git(&["show-ref"]);
+    assert!(run(dest.root(), Fetch("origin".into())).is_err());
+    assert!(run(dest.root(), FetchAll).is_err());
+    assert_eq!(dest.git(&["show-ref"]), before);
+    assert_eq!(dest.git(&["show", ":f"]), "local");
+    Ok(())
+}
+
+#[test]
 fn ambiguous_revisions_and_case_collisions() -> Result<()> {
     if !isolated(Some("ambiguous_revisions_and_case_collisions")) {
         return Ok(());
@@ -210,13 +231,33 @@ fn external_conflict_and_editor() -> Result<()> {
     assert_eq!(operation_in_progress(r.root())?, Some("merge"));
     let path = Path::new("file");
     let original = conflict_bytes(r.root(), path)?;
+    let sources = conflict_file(r.root(), path)?;
+    assert_eq!(sources.original, original);
+    assert_eq!(
+        sources.versions.map(|v| v.unwrap()),
+        ["base\n", "ours\n", "theirs\n"]
+    );
+    assert_eq!(sources.labels[1], "main");
+    assert_eq!(sources.labels[2], "peer");
+    assert!(
+        plan(
+            r.root(),
+            Resolve {
+                path: path.into(),
+                side: Resolution::Working
+            }
+        )
+        .is_err()
+    );
     let operation = |bytes| SaveConflict {
         path: path.to_owned(),
         original: bytes,
         contents: b"resolved\n".to_vec(),
     };
     let pending = plan(r.root(), operation(original))?;
+    pending.check_conflict(&sources.token)?;
     fs::write(r.root().join(path), "external\n")?;
+    assert!(pending.check_conflict(&sources.token).is_err());
     assert!(execute(pending).is_err());
     assert_eq!(fs::read_to_string(r.root().join(path))?, "external\n");
     run(r.root(), operation(conflict_bytes(r.root(), path)?))?;
@@ -297,6 +338,13 @@ fn rebase_stops_at_conflict() -> Result<()> {
     assert_eq!(operation_in_progress(r.root())?, Some("rebase"));
     assert_eq!(r.git(&["show", ":2:a"]), "left");
     assert_eq!(r.git(&["show", ":3:a"]), "right");
+    let sources = conflict_file(r.root(), Path::new("a"))?;
+    assert!(sources.labels[1].contains("newbase"));
+    assert!(sources.labels[2].contains("main"));
+    assert_eq!(
+        sources.versions.map(|v| v.unwrap()),
+        ["base", "left", "right"]
+    );
     run(r.root(), Skip)?;
     assert_eq!(r.git(&["rev-parse", "pinned"]), orig);
     assert_eq!(
@@ -316,6 +364,24 @@ fn concurrent_stage_and_partial_discard() -> Result<()> {
     let file = r.root().join("f");
     fs::write(&file, "a\ninsert\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nupdated\n")?;
     let hunk = change_chunks(r.root(), Path::new("f"), ChangeKind::Discard)?.remove(0);
+    let pending = plan(
+        r.root(),
+        Partial {
+            chunk: hunk.clone(),
+            lines: vec![],
+        },
+    )?;
+    let lock = r.root().join(".git/index.lock");
+    let contents = fs::read(&file)?;
+    let index = r.git(&["ls-files", "--stage"]);
+    fs::write(&lock, b"other writer")?;
+    let error = execute(pending).unwrap_err().to_string();
+    assert!(error.contains("index.lock"), "{error}");
+    assert!(plan(r.root(), Discard(vec!["f".into()])).is_err());
+    assert_eq!(fs::read(&file)?, contents);
+    assert_eq!(r.git(&["ls-files", "--stage"]), index);
+    assert_eq!(fs::read(&lock)?, b"other writer");
+    fs::remove_file(lock)?;
     run(
         r.root(),
         Partial {

@@ -1,4 +1,13 @@
 use super::*;
+mod input;
+
+pub fn dimension(value: &str, min: f32, max: f32, fallback: f32) -> f32 {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|n| (min..=max).contains(n))
+        .unwrap_or(fallback)
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Pull {
@@ -83,11 +92,16 @@ impl Preferences {
 pub struct Panel {
     pub section: usize,
     pub search: Entity<InputState>,
+    pub row: usize,
+    pub option: Option<usize>,
+    pub scroll: ScrollHandle,
 }
 pub struct Activity {
     pub tab: usize,
     pub search: Entity<InputState>,
-    pub entries: Vec<String>,
+    pub entries: Vec<SharedString>,
+    pub row: usize,
+    pub scroll: UniformListScrollHandle,
 }
 pub const SECTIONS: [(&str, &str); 6] = [
     ("settings-2", "General"),
@@ -131,14 +145,27 @@ impl Gitik {
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let input = field(placeholder, String::new(), w, cx);
-        cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&input, |s, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(panel) = s.settings.as_mut().filter(|p| p.search == input) {
+                    panel.reset();
+                }
+                if let Some(log) = s.activity.as_mut().filter(|p| p.search == input) {
+                    log.reset();
+                }
+            }
+            cx.notify()
+        })
+        .detach();
         input
     }
     pub fn open_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(Panel {
             section: 0,
             search: self.search_input("Search settings", w, cx),
+            row: 0,
+            option: None,
+            scroll: ScrollHandle::new(),
         });
         self.pull_picker = None;
         self.columns.dismiss();
@@ -148,6 +175,7 @@ impl Gitik {
     pub fn preference_page(&mut self, section: usize, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(panel) = self.settings.as_mut() {
             panel.section = section;
+            panel.reset();
             panel.search.update(cx, |v, cx| v.set_value("", w, cx));
         }
         self.focus.focus(w, cx);
@@ -166,6 +194,13 @@ impl Gitik {
         };
         const BOOL: &[&str] = &["Off", "On"];
         let p = &self.prefs;
+        row(
+            0,
+            "External tools",
+            "Choose applications for the current worktree. Historical versions open as read-only copies.",
+            &["Choose editor", "Choose terminal"],
+            None,
+        );
         row(
             0,
             "Restore tabs",
@@ -270,7 +305,7 @@ impl Gitik {
         row(
             2,
             "Column layout",
-            "Reset column visibility and sizes. For individual columns use the gear above the graph or Alt+Shift+C.",
+            "Reset column visibility and sizes. Change individual columns with the gear above the graph.",
             &["Default", "Compact"],
             None,
         );
@@ -321,6 +356,13 @@ impl Gitik {
         );
         row(
             3,
+            "Word wrap",
+            "Wrap long source lines without changing copied text or patch selection.",
+            BOOL,
+            Some(self.wrap as usize),
+        );
+        row(
+            3,
             "Ignore whitespace",
             "Hides whitespace-only changes in patches. Partial staging is unavailable in this mode.",
             BOOL,
@@ -329,8 +371,8 @@ impl Gitik {
         row(
             4,
             "Keyboard shortcuts",
-            "Review built-in bindings or assign commands to custom keys.",
-            &["View shortcuts", "Assign shortcut"],
+            "Hold Ctrl on Windows or Linux, or ⌘ on Mac, for hints. keymap.json reloads on save.",
+            &["Shortcuts", "Assign", "Open keymap", "Reload"],
             None,
         );
         row(
@@ -360,6 +402,7 @@ impl Gitik {
         let yes = i == 1;
         let value = if yes { "yes" } else { "no" };
         let cmd = match title {
+            "External tools" => Some(["Choose editor", "Choose terminal"][i]),
             "Restore tabs" => {
                 self.prefs.restore = yes;
                 self.save("reopen", value);
@@ -456,12 +499,20 @@ impl Gitik {
                 None
             }
             "File list" if self.tree != yes => Some("Toggle tree"),
+            "Word wrap" if self.wrap != yes => Some("Word wrap"),
             "Ignore whitespace" => {
                 self.prefs.ignore = yes;
                 self.save("whitespace", value);
                 (self.ignore != yes).then_some("Toggle whitespace")
             }
-            "Keyboard shortcuts" => Some(["Shortcuts", "Assign shortcut"][i]),
+            "Keyboard shortcuts" => Some(
+                [
+                    "Shortcuts",
+                    "Assign shortcut",
+                    "Open keymap",
+                    "Reload shortcuts",
+                ][i],
+            ),
             "Activity logs" => Some("Activity logs"),
             "Operation history" => Some(["History", "Clear history"][i]),
             _ => None,
@@ -490,12 +541,16 @@ impl Gitik {
         }
         self.tabs
             .sort_by_key(|p| rank.get(groups.get(p).unwrap_or(p)).copied());
+        self.projects.sort(&mut self.tabs);
+        self.reveal_tab(&self.t.path);
     }
     pub fn open_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.activity = Some(Activity {
             search: self.search_input("Filter commands", w, cx),
             tab: usize::from(!self.t.key.is_empty()),
             entries: vec![],
+            row: 0,
+            scroll: Default::default(),
         });
         self.refresh_activity(cx);
         self.focus.focus(w, cx);
@@ -509,7 +564,7 @@ impl Gitik {
                 .history(&self.t.key)
                 .unwrap_or_else(|e| format!("{e}"))
                 .lines()
-                .map(str::to_owned)
+                .map(|s| SharedString::from(s.to_owned()))
                 .collect()
         } else {
             gitik_git::activity::events((log.tab == 1).then_some(self.t.path.as_path()))
@@ -529,14 +584,23 @@ impl Gitik {
                         status,
                         e.command
                     )
+                    .into()
                 })
                 .collect()
         };
+        log.reset();
         cx.notify();
     }
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn corrupt_profile_values_cannot_break_layout_or_virtualization() {
+        for invalid in ["", "NaN", "inf", "-inf", "-1", "1e20", "0"] {
+            assert_eq!(super::dimension(invalid, 11., 19., 13.), 13.);
+        }
+        assert_eq!(super::dimension("16.5", 11., 19., 13.), 16.5);
+    }
     use super::{Op, Preferences, Profile, Pull};
     #[test]
     fn unknown_preferences_keep_offline_fast_forward_defaults() {

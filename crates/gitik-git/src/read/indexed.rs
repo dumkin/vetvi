@@ -74,7 +74,7 @@ fn entries<'a>(listing: &'a [u8], names: [&str; 2]) -> Result<[Entry<'a>; 2]> {
     }
 }
 
-/// Compare the exact display names returned by Status::collisions. No paths
+/// Compare the exact file names in Status::collisions (excluding directories). No paths
 /// reach the diff command, even if a filename resembles a revision or flag.
 pub fn compare_indexed(
     root: &Path,

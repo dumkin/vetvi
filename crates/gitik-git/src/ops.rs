@@ -1,14 +1,32 @@
 //! Confirmable Git writes. Plans are single-use and bound to one worktree.
 //! Call these blocking functions on a worker, after establishing repository trust.
 mod branches;
+mod clone;
+pub use clone::{CloneControl, ClonePhase};
 mod command;
+mod conflict;
 use branches::{branches, stash_oid};
+pub use conflict::{ConflictFile, ConflictToken, conflict_file};
 mod history;
 mod index;
+mod init;
+pub use init::{AlreadyInitialized, initial_branch};
 mod network;
+pub use network::PushCheck;
+mod publish;
+mod rebase_plan;
+pub use publish::{PushTarget, ReviewedPush, push_endpoint, push_target};
+pub use rebase_plan::{RebaseFrom, RebasePlan, rebase_plan, validate_rebase};
 mod remote_settings;
 pub use remote_settings::remote_settings;
 mod safety;
+pub(crate) use safety::regular_file;
+mod stash;
+pub use stash::{StashFile, StashVersion, stash_files};
+pub(crate) fn worktree_file(root: &Path, relative: &Path) -> Result<std::fs::File> {
+    safety::validate_path(root, relative)?;
+    safety::regular_file(&root.join(relative))
+}
 mod undo;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -69,6 +87,22 @@ pub enum Operation {
         switch: bool,
     },
     Switch(String),
+    /// A branch selected in a verified view. Never switch a moved tip silently.
+    Checkout {
+        name: String,
+        tip: String,
+        track: Option<String>,
+    },
+    /// A drag operation binds both tips and the original checkout. A change
+    /// between dropping the branch and choosing the menu item invalidates it.
+    Integrate {
+        checkout: (String, String),
+        branch: String,
+        tip: String,
+        other: String,
+        other_tip: String,
+        rebase: bool,
+    },
     RenameBranch {
         old: String,
         new: String,
@@ -100,6 +134,15 @@ pub enum Operation {
         untracked: bool,
         keep_index: bool,
     },
+    StashSelected {
+        message: String,
+        paths: Vec<PathBuf>,
+    },
+    RestoreStashed {
+        index: usize,
+        oid: String,
+        file: StashFile,
+    },
     ApplyStash {
         index: usize,
         pop: bool,
@@ -116,6 +159,7 @@ pub enum Operation {
         remote: String,
         branch: String,
     },
+    Publish(ReviewedPush),
     PushTag {
         remote: String,
         tag: String,
@@ -223,6 +267,10 @@ impl Operation {
             CreateBranch { switch: true, .. } => "Create and switch branch",
             CreateBranch { .. } => "Create branch",
             Switch(_) => "Switch branch",
+            Checkout { track: None, .. } => "Switch branch",
+            Checkout { .. } => "Create tracking branch",
+            Integrate { rebase: true, .. } => "Rebase branch",
+            Integrate { .. } => "Merge branch",
             RenameBranch { .. } => "Rename branch",
             DeleteBranch(_) => "Delete local branch",
             SetUpstream { upstream: None, .. } => "Remove upstream",
@@ -238,6 +286,8 @@ impl Operation {
             SetWorktreeLock { locked: true, .. } => "Lock worktree",
             SetWorktreeLock { .. } => "Unlock worktree",
             Stash { .. } => "Stash changes",
+            StashSelected { .. } => "Stash selected files",
+            RestoreStashed { .. } => "Restore file from stash",
             ApplyStash { pop: true, .. } => "Pop stash",
             ApplyStash { .. } => "Apply stash",
             DropStash(_) => "Drop stash",
@@ -247,7 +297,7 @@ impl Operation {
             Pull(_) => "Pull",
             PullRebase(_) => "Pull with rebase",
             PullMerge(_) => "Pull with merge",
-            Push { .. } => "Push branch",
+            Push { .. } | Publish(_) => "Push branch",
             PushTag { .. } => "Push tag",
             PushWithLease { .. } => "Push with lease",
             DeleteRemoteBranch { .. } => "Delete remote branch",
@@ -293,6 +343,7 @@ impl Operation {
 }
 
 pub struct Plan {
+    direct: bool,
     pub summary: String,
     pub confirm_name: Option<String>,
     git: Git,
@@ -300,6 +351,60 @@ pub struct Plan {
     before: Option<Snapshot>,
     prepared: Prepared,
     key: PathBuf,
+}
+
+impl Plan {
+    pub fn check_checkout(&self, branch: &str, tip: &str) -> Result<()> {
+        let s = self.before.as_ref().context("Missing repository preview")?;
+        ensure!(
+            s.branch()? == branch && s.oid()? == tip,
+            "The branch or HEAD changed while editing this plan."
+        );
+        Ok(())
+    }
+    /// Check that the editor's three sources still belong to this file.
+    /// Planning and execution also bind the full logical index.
+    pub fn check_conflict(&self, token: &ConflictToken) -> Result<()> {
+        match &self.op {
+            Operation::Resolve { path, .. } | Operation::SaveConflict { path, .. } => {
+                conflict::check(&self.git, path, token)
+            }
+            _ => bail!("Choose a conflict operation."),
+        }
+    }
+    /// A shortcut can replace a preview only for a reversible action on the
+    /// branch and index that the user just saw. Execution still revalidates it.
+    pub fn direct_for(&self, status: &crate::read::Status) -> Result<bool> {
+        let Some(s) = &self.before else {
+            return Ok(false);
+        };
+        if !matches!(
+            self.op,
+            Operation::Stage(_)
+                | Operation::Checkout { .. }
+                | Operation::Integrate { .. }
+                | Operation::Merge(_)
+                | Operation::Rebase(_)
+                | Operation::InteractiveRebase { .. }
+                | Operation::Unstage(_)
+                | Operation::Partial { .. }
+                | Operation::Commit { .. }
+        ) {
+            return Ok(false);
+        }
+        ensure!(
+            status.head == s.head && status.branch == s.branch,
+            "HEAD changed. Refresh the working tree before continuing."
+        );
+        if let Some(proof) = status.staged_proof {
+            ensure!(
+                s.staged_proof == Some(proof),
+                "The staged changes have changed. Refresh and review the index."
+            );
+        }
+        let clean = !matches!(self.op, Operation::Checkout { .. }) || status.files.is_empty();
+        Ok(self.direct && clean && status.staged_proof.is_some() && status.collisions.is_empty())
+    }
 }
 
 // Deliberately omit operation arguments, input and credentials from Debug output.
@@ -316,6 +421,8 @@ pub(super) struct Prepared {
     description: String,
     confirm: Option<String>,
     commands: Vec<Cmd>,
+    push_check: Option<Box<PushCheck>>,
+    init: Option<Box<init::Target>>,
 }
 
 impl Prepared {
@@ -324,6 +431,8 @@ impl Prepared {
             description: desc.into(),
             confirm: None,
             commands: vec![command],
+            push_check: None,
+            init: None,
         }
     }
     fn require(mut self, name: impl Into<String>) -> Self {
@@ -334,6 +443,7 @@ impl Prepared {
 
 fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     use Operation::*;
+    s.check_index_lock(op)?;
     let active = history::detect(&s.git_dir)?;
     if let Some(kind) = active {
         ensure!(
@@ -364,6 +474,8 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     }
     match op {
         Undo | Redo => undo::preview(git, op, s),
+        StashSelected { message, paths } => stash::selected(message, paths, s),
+        RestoreStashed { index, oid, file } => stash::restore(git, s, *index, oid, file),
         Init { .. } | Clone { .. } => bail!("Not a repository operation"),
         Stage(_)
         | Unstage(_)
@@ -373,7 +485,8 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         | Resolve { .. }
         | SaveConflict { .. }
         | SetIdentity { .. } => index::prepare(git, op, s),
-        Merge(_)
+        Integrate { .. }
+        | Merge(_)
         | Rebase(_)
         | InteractiveRebase { .. }
         | CherryPick(_)
@@ -392,6 +505,7 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         | PullRebase(_)
         | PullMerge(_)
         | Push { .. }
+        | Publish(_)
         | PushTag { .. }
         | PushWithLease { .. }
         | DeleteRemoteBranch { .. }
@@ -421,19 +535,42 @@ pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
         let p = prepare(&git, &op, &s)?;
         (git, Some(s), p, key)
     };
-    let summary = if let Some(s) = &before {
+    let warning = before.as_ref().and_then(|s| undo::warning(&git, &op, s));
+    let direct = warning.is_none()
+        && prepared.confirm.is_none()
+        && before.as_ref().is_some_and(|s| match &op {
+            Operation::Stage(paths) | Operation::Unstage(paths) => {
+                let dirty: std::collections::HashSet<_> = s.dirty.iter().collect();
+                let staged: std::collections::HashSet<_> = s.staged.iter().collect();
+                !paths
+                    .iter()
+                    .any(|p| dirty.contains(p) && staged.contains(p))
+            }
+            Operation::Partial { chunk, .. } => chunk.kind != ChangeKind::Discard,
+            Operation::Checkout { track: None, .. } => s.clean().is_ok() && s.untracked.is_empty(),
+            Operation::Commit {
+                amend: false,
+                sign: false,
+                ..
+            } => s.branch.is_some(),
+            _ => false,
+        });
+    let summary = if matches!(op, Operation::Fetch(_) | Operation::FetchAll) {
+        format!("{}\n{}", prepared.description, git.root.display())
+    } else if let Some(s) = &before {
         format!(
             "{}\n{}\n{}  {}{}",
             prepared.description,
             git.root.display(),
             s.branch.as_deref().unwrap_or("Detached HEAD"),
             s.head.as_deref().unwrap_or("No commits yet"),
-            undo::warning(&git, &op, s).unwrap_or_default()
+            warning.unwrap_or_default()
         )
     } else {
         format!("{}\n{}", prepared.description, key.display())
     };
     Ok(Plan {
+        direct,
         summary,
         confirm_name: prepared.confirm.clone(),
         git,
@@ -466,6 +603,20 @@ pub fn execute(plan: Plan) -> Result<String> {
 
 /// Typed confirmation is checked against the original private plan, never a UI field.
 pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
+    execute_inner(plan, typed_name, &CloneControl::default())
+}
+
+/// Only the transfer into a new or empty folder is interruptible. A
+/// cancellation request never terminates an existing worktree operation.
+pub fn execute_clone(plan: Plan, control: &CloneControl) -> Result<String> {
+    ensure!(
+        matches!(plan.op, Operation::Clone { .. }),
+        "Expected a clone preview"
+    );
+    execute_inner(plan, "", control)
+}
+
+fn execute_inner(plan: Plan, typed_name: &str, control: &CloneControl) -> Result<String> {
     if let Some(name) = &plan.prepared.confirm {
         ensure!(
             typed_name == name,
@@ -497,8 +648,19 @@ pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
         current == plan.prepared,
         "The operation changed since preview. Refresh and review again."
     );
+    if let Some(snapshot) = &plan.before {
+        snapshot.check_index_lock(&plan.op)?;
+    }
     if matches!(plan.op, Operation::Undo | Operation::Redo) {
         return undo::restore(&plan);
+    }
+    if matches!(plan.op, Operation::Clone { .. }) {
+        return clone::run(&plan, control);
+    }
+    if matches!(plan.op, Operation::Fetch(_) | Operation::FetchAll) {
+        // Restricted to remote-tracking refs. Local Undo validates its own
+        // evidence again, so neither a worktree scan nor a barrier is needed.
+        return network::run_fetches(git, &current.commands);
     }
     let capture = plan
         .before
@@ -510,6 +672,7 @@ pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
             if matches!(
                 plan.op,
                 Operation::Push { .. }
+                    | Operation::Publish(_)
                     | Operation::PushWithLease { .. }
                     | Operation::PushTag { .. }
                     | Operation::DeleteRemoteBranch { .. }
@@ -564,6 +727,7 @@ pub fn execute_confirmed(plan: Plan, typed_name: &str) -> Result<String> {
             && matches!(
                 plan.op,
                 Operation::Rebase(_)
+                    | Operation::Integrate { rebase: true, .. }
                     | Operation::InteractiveRebase { .. }
                     | Operation::Continue
                     | Operation::Skip
@@ -583,6 +747,7 @@ fn run_steps(plan: &Plan) -> Result<String> {
     let mut notes = Vec::new();
     for (i, cmd) in plan.prepared.commands.iter().enumerate() {
         let result = match &plan.op {
+            Operation::Init { .. } => init::run(plan, cmd),
             Operation::SaveConflict {
                 path,
                 original,
@@ -591,6 +756,13 @@ fn run_steps(plan: &Plan) -> Result<String> {
             Operation::InteractiveRebase { steps, .. } if cmd.program() == "rebase" => {
                 history::interactive(git, cmd, steps)
             }
+            Operation::Integrate { .. } if i == 1 => history::finish_switch(git, &plan.op, cmd),
+            Operation::StashSelected { paths, .. } => stash::push(
+                git,
+                plan.before.as_ref().context("Missing stash preview")?,
+                paths,
+                cmd,
+            ),
             Operation::Pull(remote)
             | Operation::PullRebase(remote)
             | Operation::PullMerge(remote)
@@ -608,15 +780,40 @@ fn run_steps(plan: &Plan) -> Result<String> {
             }
             _ => git.write(cmd),
         };
-        let note = result.with_context(|| {
-            format!(
-                "{} failed after {i} completed step(s). Check the current state before retrying.",
-                cmd.program()
-            )
-        });
+        let note = if i == 0 {
+            result
+        } else {
+            result.with_context(|| {
+                if i == 1
+                    && matches!(
+                        plan.op,
+                        Operation::Pull(_) | Operation::PullRebase(_) | Operation::PullMerge(_)
+                    )
+                {
+                    return "Fetch completed. Integration stopped".to_owned();
+                }
+                let count = if i == 1 {
+                    "One step completed".to_owned()
+                } else {
+                    format!("{i} steps completed")
+                };
+                format!("{count} before the failure. Check the current state before retrying.")
+            })
+        };
         match note {
             Ok(v) if !v.is_empty() => notes.push(v),
             Ok(_) => {}
+            Err(e)
+                if cmd.program() == "push"
+                    && let Some(check) = &plan.prepared.push_check =>
+            {
+                return Err(e.context((**check).clone()));
+            }
+            Err(e) if plan.prepared.push_check.is_some() && i > 0 => {
+                bail!(
+                    "Push succeeded. Could not update local tracking. Check the upstream settings.\n{e:#}"
+                )
+            }
             Err(e) => bail!("{e:#}"),
         }
     }

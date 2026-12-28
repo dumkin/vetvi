@@ -9,6 +9,23 @@ public static class GitikDemoPixels {
     public static bool Ready(IntPtr bitmap, int stride, int w, int h, int bpp, string check) {
         if (bpp != 3 && bpp != 4) throw new ArgumentException("Unsupported client bitmap");
         int bands = 0;
+        if (check == "badges") {
+            // Require both contextual keys at the top and the footer dock.
+            int toolbar = 0, dock = 0;
+            for (int y = 0; y < h; y += 3) {
+                if (y > h/4 && y < h*9/10) continue;
+                for (int x = 0; x < w; x += 3) {
+                    int i = y*stride + x*bpp;
+                    int b = Marshal.ReadByte(bitmap,i), g = Marshal.ReadByte(bitmap,i+1),
+                        r = Marshal.ReadByte(bitmap,i+2);
+                    if (r >= 251 && g >= 215 && g <= 223 && b >= 84 && b <= 92) {
+                        if (y < h/2) toolbar++;
+                        else dock++;
+                    }
+                }
+            }
+            return toolbar > 100 && dock > 18;
+        }
         if (check == "graph") {
             // A continuous turquoise lane distinguishes history from the loading view.
             for (int y = h/4; y < h*3/4; y += 7) {

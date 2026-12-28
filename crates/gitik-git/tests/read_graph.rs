@@ -78,6 +78,41 @@ fn git(root: &Path, args: &[&str], input: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+#[test]
+fn retiring_walk_buffers_complete_rows_and_replays_the_same_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "--initial-branch=main"], "");
+    let mut input = String::new();
+    for n in 1..=650 {
+        let msg = if n == 645 {
+            "長".repeat(180_000)
+        } else {
+            format!("change {n}")
+        };
+        writeln!(input, "commit refs/heads/main\ncommitter Example <graph@example.invalid> {} +0000\ndata {}\n{msg}\n", 1700000000 + n, msg.len()).unwrap();
+    }
+    git(root, &["fast-import", "--quiet"], &input);
+    for topo in [false, true] {
+        let mut walk = History::open(root, topo).unwrap();
+        let mut rows = walk.page(3).unwrap();
+        let reserve = walk.reserve().unwrap();
+        assert_eq!(reserve.len(), 3);
+        assert_eq!(reserve[2].subject.len(), 540_000);
+        rows.extend(reserve);
+        drop(walk);
+        let mut replay = History::open(root, topo).unwrap();
+        assert_eq!(replay.page(rows.len()).unwrap(), rows);
+        let second = replay.reserve().unwrap();
+        assert_eq!(second.len(), 512);
+        rows.extend(second);
+        rows.extend(replay.reserve().unwrap());
+        assert!(replay.finished());
+        assert_eq!(rows.len(), 650);
+        assert_eq!(rows, drain(History::open(root, topo).unwrap(), &[17, 25]));
+    }
+}
+
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -160,6 +195,59 @@ fn edges(rows: &[Commit]) -> String {
         result.push('\n');
     }
     result
+}
+
+#[test]
+fn distant_window_matches_the_full_walk_and_hides_stash_parents() {
+    let dir = fixture();
+    let root = dir.path();
+    let resolve = |n: usize| read::resolve(root, &format!("refs/fixture/n{n}")).unwrap();
+    // 10 has three parents. Present it as a stash to exercise the case
+    // where hidden parents occur before and after the window boundary.
+    let tips = vec![
+        resolve(10),
+        resolve(14),
+        resolve(11),
+        resolve(15),
+        resolve(16),
+    ];
+    let invisible = resolve(17);
+    for topo in [false, true] {
+        for stashes in [vec![], vec![tips[0].clone()]] {
+            let spec = read::HistorySpec {
+                root: root.to_owned(),
+                topo,
+                tips: tips.clone(),
+                stashes,
+            };
+            let all = drain(
+                History::with_stashes(root, topo, &spec.tips, &spec.stashes).unwrap(),
+                &[2, 3],
+            );
+            for (pos, before) in [(0, 5), (3, 0), (5, 1), (all.len() - 1, 3)] {
+                let progress = read::SearchProgress::default();
+                let mut result = spec
+                    .around(&all[pos].oid, before, 2, &progress)
+                    .unwrap()
+                    .unwrap();
+                let start = pos.saturating_sub(before);
+                assert!(progress.scanned() > pos);
+                assert_eq!(result.start.visible_offset(), start);
+                assert_eq!(
+                    result.start.preceding(),
+                    start.checked_sub(1).map(|i| all[i].oid.as_str())
+                );
+                assert_eq!(result.rows, all[start..(pos + 3).min(all.len())]);
+                result.rows.extend(drain(result.walk, &[3, 4]));
+                assert_eq!(result.rows, all[start..]);
+                assert_eq!(drain(spec.open(&result.start).unwrap(), &[3]), all[start..]);
+            }
+            let progress = read::SearchProgress::default();
+            assert!(spec.around(&invisible, 1, 2, &progress).unwrap().is_none());
+            progress.cancel();
+            assert!(spec.around(&tips[0], 5, 1, &progress).is_err());
+        }
+    }
 }
 
 #[test]

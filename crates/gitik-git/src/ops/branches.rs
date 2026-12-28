@@ -16,7 +16,7 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
             let oid = git.commit_oid(start)?;
             let cmd = if *switch {
                 safety::incoming(git, &oid)?;
-                Cmd::new(&["switch", "--no-track", "-c", name, &oid])
+                Cmd::switch(&["--no-track", "-c", name, &oid])
             } else {
                 Cmd::new(&["branch", "--no-track", name, &oid])
             };
@@ -30,10 +30,47 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 cmd,
             )
         }
-        Switch(name) => {
+        Switch(name) | Checkout { name, .. } => {
             git.branch_name(name)?;
-            let oid = git.commit_oid(&format!("refs/heads/{name}"))?;
-            safety::incoming(git, &oid)?;
+            let local = format!("refs/heads/{name}");
+            let target = match op {
+                Checkout {
+                    track: Some(remote),
+                    ..
+                } => {
+                    ensure!(
+                        remote.starts_with("refs/remotes/") && !remote.ends_with("/HEAD"),
+                        "Choose a remote branch."
+                    );
+                    ensure!(
+                        git.optional(&["show-ref", "--verify", "--quiet", &local])?
+                            .is_none(),
+                        "Local branch {name} already exists. Choose a different name."
+                    );
+                    remote
+                }
+                _ => &local,
+            };
+            let oid = git.commit_oid(target)?;
+            if let Checkout { tip, .. } = op {
+                ensure!(tip == &oid, "Branch moved. Refresh before switching.");
+            }
+            safety::switching(git, s, &oid)?;
+            if let Checkout {
+                track: Some(remote),
+                ..
+            } = op
+            {
+                return Ok(Prepared::new(
+                    format!(
+                        "Create {name} at {oid}, track {remote} and switch.\n{} staged, {} unstaged and {} untracked files.",
+                        s.staged.len(),
+                        s.dirty.len(),
+                        s.untracked.len()
+                    ),
+                    Cmd::switch(&["--track=direct", "-c", name, remote]),
+                ));
+            }
             Prepared::new(
                 format!(
                     "Switch to {name} ({oid}). Carry compatible changes: {} staged, {} unstaged, {} untracked.",
@@ -41,7 +78,7 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                     s.dirty.len(),
                     s.untracked.len()
                 ),
-                Cmd::new(&["switch", "--no-guess", "--", name]),
+                Cmd::switch(&["--no-guess", "--", name]),
             )
         }
         RenameBranch { old, new } => {
@@ -59,16 +96,43 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 "Switch away from this branch first."
             );
             let oid = git.commit_oid(&format!("refs/heads/{name}"))?;
-            let up = git.text(&[
+            let meta = git.text(&[
                 "for-each-ref",
-                "--format=%(upstream)",
+                "--format=%(upstream)%00%(worktreepath)",
                 &format!("refs/heads/{name}"),
             ])?;
+            let (up, path) = meta.split_once('\0').context("Branch no longer exists.")?;
+            ensure!(
+                path.is_empty(),
+                "{name} is checked out in {path}. Switch away there first."
+            );
+            let mut note = String::new();
+            let base = if up.is_empty() {
+                "HEAD"
+            } else if git
+                .optional(&["show-ref", "--verify", "--quiet", up])?
+                .is_none()
+            {
+                note = format!("\nConfigured upstream {up} is missing.");
+                "HEAD"
+            } else {
+                up
+            };
+            ensure!(
+                git.optional(&["merge-base", "--is-ancestor", &oid, base])?
+                    .is_some(),
+                "{name} is not fully merged into {base}. Keep it or merge it first.{note}"
+            );
+            if base != "HEAD"
+                && let Some(head) = &s.head
+                && git
+                    .optional(&["merge-base", "--is-ancestor", &oid, head])?
+                    .is_none()
+            {
+                note = "\nThis branch is merged upstream but not into the current HEAD.".into();
+            }
             Prepared::new(
-                format!(
-                    "Delete local {name} at {oid}. Git checks whether it is merged into {}.",
-                    if up.is_empty() { "HEAD" } else { &up }
-                ),
+                format!("Delete local {name} at {oid}. Git checks the merge into {base}.{note}"),
                 Cmd::new(&["branch", "-d", "--", name]),
             )
         }
@@ -171,8 +235,12 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 lock.try_exists()? != *locked,
                 "Worktree lock state changed. Refresh first."
             );
-            let head = fs::read_to_string(dir.join("HEAD"))?;
-            let snapshot = format!("{} · {}", head.trim(), other.commit_oid("HEAD")?);
+            let head = other.optional(&["symbolic-ref", "--quiet", "HEAD"])?;
+            let snapshot = format!(
+                "{} · {}",
+                head.as_deref().unwrap_or("detached HEAD"),
+                other.commit_oid("HEAD")?
+            );
             let verb = if *locked { "lock" } else { "unlock" };
             let note = if *locked {
                 "Prevent pruning, moving or removing this worktree.".to_owned()
@@ -204,24 +272,31 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 "Unlock this worktree before removing it."
             );
             let oid = other.commit_oid("HEAD")?;
-            let head = fs::read_to_string(dir.join("HEAD"))?;
-            let retained_by = if let Some(name) = head.trim().strip_prefix("ref: refs/heads/") {
-                format!("local branch {name}")
-            } else {
-                let anchor = other.text(&[
-                    "for-each-ref",
-                    "--count=1",
-                    "--format=%(refname)",
-                    &format!("--contains={oid}"),
-                    "refs/heads",
-                    "refs/tags",
-                ])?;
-                ensure!(
-                    !anchor.is_empty(),
-                    "Create a branch or tag at this detached HEAD before removing the worktree."
-                );
-                format!("detached HEAD reachable from {anchor}")
-            };
+            // With reftable the compatibility file can say "refs/heads/.invalid"
+            // even for a detached, unreachable tip. Always ask Git itself.
+            let head = other.optional(&["symbolic-ref", "--quiet", "HEAD"])?;
+            let retained_by =
+                if let Some(name) = head.as_deref().and_then(|n| n.strip_prefix("refs/heads/")) {
+                    ensure!(
+                        git.commit_oid(&format!("refs/heads/{name}"))? == oid,
+                        "Worktree branch changed. Refresh and try again."
+                    );
+                    format!("local branch {name}")
+                } else {
+                    let anchor = other.text(&[
+                        "for-each-ref",
+                        "--count=1",
+                        "--format=%(refname)",
+                        &format!("--contains={oid}"),
+                        "refs/heads",
+                        "refs/tags",
+                    ])?;
+                    ensure!(
+                        !anchor.is_empty(),
+                        "Create a branch or tag at this detached HEAD before removing the worktree."
+                    );
+                    format!("detached HEAD reachable from {anchor}")
+                };
             ensure!(
                 other
                     .read(&[

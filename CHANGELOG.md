@@ -6,6 +6,14 @@ This is the first local pre-release. The owner has deferred the license choice u
 
 ### Added
 
+- Hold Ctrl or ⌘ for shortcut badges, search by action or key and customize the [profile keymap](docs/shortcuts.md). Inspect defaults and validate files from the CLI.
+- Group recent repositories, pin tabs, switch by recency, preview changes in linked worktrees and fetch in the background.
+- Find commits by path, author, date and revision. Jump to distant commits with a bounded history window.
+- Expand patch context, wrap long lines, search the full file, return from blame and update a saved review after a branch moves.
+- Stage a selection, folder, hunk or whole file. Keep separate commit and amend drafts per branch. Stash selected paths or restore one file from a stash.
+- Check the actual push destination and inspect a remote after an ambiguous response. Inspect fetch results per remote.
+- Resolve individual conflict lines with a base view, edit a rebase plan and prepare a squash or fixup from the graph.
+- Initialize a folder with existing files, review nested repositories and edit the initial branch before creating anything.
 - Browse a native commit graph with separate branch and tag labels, date and topology ordering, horizontal lane navigation and keyboard shortcuts.
 - Compare commits, branches and working changes. Review outgoing commits against a locally known destination before pushing.
 - Inspect syntax-highlighted unified or split patches. Select and copy code, scroll long lines and close the file with one press of Esc.
@@ -19,6 +27,10 @@ This is the first local pre-release. The owner has deferred the license choice u
 
 ### Fixed during development
 
+- Fetching remote refs could invalidate unrelated local undo history. A missed working-tree update could leave the current view stale after closing a menu.
+- Repeated key events could toggle the same action more than once. A short name shared by a tag and a branch could select the wrong revision.
+- Checkout protects ignored files. Worktree removal checks detached commits even when Git stores refs in reftable.
+
 - Closing a long, partially read history could leave Git for Windows waiting on a full output pipe.
 - A new parent lane could receive the same color as the adjacent merge node when that node's lane ended.
 
@@ -26,7 +38,7 @@ This is the first local pre-release. The owner has deferred the license choice u
 
 - Windows x64, macOS arm64 and Linux x64 and arm64 are release targets. Cross-platform acceptance and installer verification are incomplete.
 - Initial reads of very large histories can take several seconds, especially without a commit-graph. A saved preview can be stale.
-- Outgoing review uses local tracking information. Fetch explicitly to refresh it. Large patches can show a partial preview.
+- Outgoing review can begin with local tracking information. Check the remote before publishing. Large patches can show a partial preview.
 
 ### Compatibility and recovery
 

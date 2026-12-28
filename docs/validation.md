@@ -1,5 +1,7 @@
 # Gitik 0.1.0 validation
 
+This record covers the specific binaries identified below. Subsequent source changes require fresh evidence. See [testing](testing.md) for the current commands, including keyboard, recovery and performance checks.
+
 **Release decision under QA-01 — hold public distribution.** The local Windows and Linux builds can be evaluated with disposable repositories. The complete cross-platform matrix is open. The product version for this implementation is 0.1.0. The scope and release gates in [IMPLEMENT](../IMPLEMENT.md) and [QA](quality.ru.md) still apply.
 
 ## What the results identify

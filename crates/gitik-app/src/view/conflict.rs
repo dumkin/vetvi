@@ -1,0 +1,305 @@
+use super::*;
+
+impl Gitik {
+    fn conflict_source(&self, side: usize, height: f32, c: Paint, cx: &Context<Self>) -> Div {
+        let color = [c.gold, c.link, c.green][side];
+        let title = ["Base", "Ours", "Theirs"][side];
+        let mut pane = col()
+            .flex_1()
+            .h(px(height))
+            .bg(rgb(c.bg))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(c.edge))
+            .rounded(px(5.));
+        let Some(editor) = &self.resolution else {
+            return pane;
+        };
+        let local = editor.local(side);
+        let subtitle = editor.labels[side].clone();
+        pane = pane.child(
+            line()
+                .gap_2()
+                .px_2()
+                .h(px(32.))
+                .bg(rgb(tint(c.bg, color, 12)))
+                .child(
+                    txt(title)
+                        .text_color(rgb(color))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(txt(subtitle).flex_1().text_color(rgb(c.txt)))
+                .when(!local, |v| v.child(txt("File").text_color(rgb(c.muted)))),
+        );
+        let Some(source) = editor.source(side) else {
+            let reason = if editor.present[side] {
+                "No text preview for this version"
+            } else if side == 0 {
+                "No base version"
+            } else if !editor.present[0] {
+                "No file on this side"
+            } else {
+                "Deleted on this side"
+            };
+            return pane.child(txt(reason).p_3().text_color(rgb(c.muted)));
+        };
+        if source.len() == 0 {
+            return pane.child(txt("Empty").p_3().text_color(rgb(c.muted)));
+        }
+        let id = ["base-lines", "ours-lines", "theirs-lines"][side];
+        pane.child(
+            uniform_list(
+                id,
+                source.len(),
+                cx.processor(move |s, rows: std::ops::Range<usize>, _, cx| {
+                    rows.filter_map(|i| {
+                        let editor = s.resolution.as_ref()?;
+                        let text = editor.source(side)?.line(i)?.trim_end_matches(['\r', '\n']);
+                        let chosen = editor.picked.iter().position(|v| *v == (side, i));
+                        let number = if local {
+                            chosen
+                                .map(|n| (n + 1).to_string())
+                                .unwrap_or_else(|| "+".into())
+                        } else {
+                            (i + 1).to_string()
+                        };
+                        Some(
+                            line()
+                                .id((id, i))
+                                .gap_1()
+                                .h(px(23.))
+                                .min_w_full()
+                                .px_1()
+                                .when(local, |v| {
+                                    v.cursor_pointer()
+                                        .hover(move |v| v.bg(rgb(c.hover)))
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            s.action(Action::PickSource(side, i), w, cx)
+                                        }))
+                                })
+                                .when(chosen.is_some(), |v| v.bg(rgb(tint(c.bg, color, 24))))
+                                .font_family(mono_font())
+                                .text_size(px(12.))
+                                .child(
+                                    div()
+                                        .w(px(if local { 27. } else { 48. }))
+                                        .text_right()
+                                        .pr_2()
+                                        .text_color(rgb(if chosen.is_some() {
+                                            color
+                                        } else {
+                                            c.muted
+                                        }))
+                                        .child(number),
+                                )
+                                .child(div().whitespace_nowrap().child(text.replace('\t', "    "))),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                }),
+            )
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .with_width_from_item(Some(source.longest))
+            .track_scroll(&editor.scroll[side])
+            .size_full(),
+        )
+    }
+
+    pub(super) fn conflict_view(&self, c: Paint, w: &Window, cx: &Context<Self>) -> Div {
+        let Some(editor) = &self.resolution else {
+            return col().child("Reopen the conflicted file.");
+        };
+        let width = f32::from(w.viewport_size().width);
+        let height = f32::from(w.viewport_size().height);
+        let wide = width >= 1000.;
+        let notice = if !editor.warning.is_empty() {
+            Some(&editor.warning)
+        } else {
+            editor.error.as_ref()
+        };
+        let h = (height - 362. - if notice.is_some() { 32. } else { 0. }).clamp(128., 1230.);
+        let side_h = if wide { h } else { h * 0.42 };
+        let edit_h = if wide { h } else { h - side_h - 8. };
+        let left = if editor.base { 0 } else { 1 };
+        let result = col()
+            .flex_1()
+            .h(px(edit_h))
+            .child(
+                line()
+                    .gap_2()
+                    .h(px(32.))
+                    .px_2()
+                    .child(txt("Result").font_weight(FontWeight::SEMIBOLD))
+                    .child(fill())
+                    .child(
+                        txt(if editor.dirty {
+                            "Unsaved"
+                        } else {
+                            "Working file"
+                        })
+                        .text_color(rgb(if editor.dirty {
+                            c.gold
+                        } else {
+                            c.muted
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .child(Textarea::new(&self.edit).h(px((edit_h - 33.).max(54.)))),
+            );
+        let left_pane = self.conflict_source(left, side_h, c, cx);
+        let right_pane = self.conflict_source(2, side_h, c, cx);
+        let panes = if wide {
+            line()
+                .gap_2()
+                .items_stretch()
+                .child(left_pane)
+                .child(result)
+                .child(right_pane)
+        } else {
+            col()
+                .gap_2()
+                .child(
+                    line()
+                        .items_stretch()
+                        .gap_2()
+                        .child(left_pane)
+                        .child(right_pane),
+                )
+                .child(result)
+        };
+        let mut view = col()
+            .gap_2()
+            .child(
+                line()
+                    .gap_2()
+                    .child(icon("file"))
+                    .child(txt(editor.path.display().to_string()).flex_1())
+                    .when(editor.count > 0, |v| {
+                        v.child(
+                            button("previous-block", Action::MoveBlock(-1), c, cx)
+                                .aria_label("Previous conflict")
+                                .child(icon("chevron-up")),
+                        )
+                        .child(
+                            txt(format!(
+                                "Block {} / {}    ·    Line {}",
+                                editor.index + 1,
+                                editor.count,
+                                editor.line
+                            ))
+                            .text_color(rgb(c.gold)),
+                        )
+                        .child(
+                            button("next-block", Action::MoveBlock(1), c, cx)
+                                .aria_label("Next conflict")
+                                .child(icon("chevron-down")),
+                        )
+                    })
+                    .when(!editor.present[1] || !editor.present[2], |v| {
+                        let status = match editor.present {
+                            [true, false, false] => "Both deleted",
+                            [true, false, true] => "Deleted by us",
+                            [true, true, false] => "Deleted by them",
+                            [false, false, true] => "Added by them",
+                            _ => "Added by us",
+                        };
+                        v.child(txt(status).text_color(rgb(c.gold)))
+                    })
+                    .when(
+                        editor.present[1]
+                            && editor.present[2]
+                            && editor.count == 0
+                            && editor.error.is_none(),
+                        |v| v.child(txt("No markers left").text_color(rgb(c.green))),
+                    )
+                    .child(btn(
+                        if editor.base {
+                            "Show ours"
+                        } else {
+                            "Show base"
+                        },
+                        "Toggle base",
+                        c,
+                        cx,
+                    )),
+            )
+            .child(panes);
+        if let Some(msg) = notice {
+            view = view.child(txt(msg.clone()).text_color(rgb(c.gold)));
+        }
+        if editor.count > 0 {
+            view = view.child(
+                line()
+                    .gap_1()
+                    .child(txt("Accept").text_color(rgb(c.muted)))
+                    .child(btn("Ours", "Accept current", c, cx).text_color(rgb(c.link)))
+                    .child(btn("Theirs", "Accept incoming", c, cx).text_color(rgb(c.green)))
+                    .child(btn("Both", "Accept both", c, cx))
+                    .child(btn("Reverse", "Accept incoming first", c, cx))
+                    .when(editor.local(0), |v| {
+                        v.child(btn("Base", "Accept base", c, cx).text_color(rgb(c.gold)))
+                    })
+                    .child(fill())
+                    .when(!editor.picked.is_empty(), |v| {
+                        v.child(txt(editor.picked.len().to_string()).text_color(rgb(c.accent)))
+                            .child(call("Use lines", "Accept selected lines", c, cx))
+                    })
+                    .when(editor.picked.is_empty() && wide, |v| {
+                        v.child(
+                            txt("Click source lines in the order you want")
+                                .text_color(rgb(c.muted)),
+                        )
+                    }),
+            );
+        }
+        view.child(
+            line()
+                .gap_2()
+                .border_t_1()
+                .border_color(rgb(c.edge))
+                .pt_2()
+                .child(
+                    txt(if editor.can_stage() {
+                        "Review before staging"
+                    } else {
+                        "Saving leaves the index unchanged"
+                    })
+                    .flex_1()
+                    .text_color(rgb(c.muted)),
+                )
+                .child(btn("Cancel", "Cancel", c, cx))
+                .when(
+                    !editor.dirty && (!editor.present[1] || !editor.present[2]),
+                    |v| {
+                        v.child(
+                            btn("Resolve as deleted", "Resolve as deleted", c, cx)
+                                .text_color(rgb(c.red)),
+                        )
+                    },
+                )
+                .when(editor.can_stage(), |v| {
+                    let label = if editor.present[1] && editor.present[2] {
+                        "Stage resolved file"
+                    } else {
+                        "Keep and stage file"
+                    };
+                    v.child(call(label, "Use working file", c, cx))
+                })
+                .when(!editor.can_stage(), |v| {
+                    v.child(call(
+                        if editor.count > 0 {
+                            "Save progress"
+                        } else {
+                            "Save result"
+                        },
+                        "Save resolution",
+                        c,
+                        cx,
+                    ))
+                }),
+        )
+    }
+}

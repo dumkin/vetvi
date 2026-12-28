@@ -22,6 +22,74 @@ fn commit(message: &str, amend: bool) -> Operation {
 }
 
 #[test]
+fn direct_actions_require_the_displayed_index_and_preserve_risk_previews() -> Result<()> {
+    if !isolated(Some(
+        "direct_actions_require_the_displayed_index_and_preserve_risk_previews",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("data", "one", "initial");
+    let file = r.root().join("data");
+    fs::write(&file, "two")?;
+    let stage = || Stage(vec!["data".into()]);
+    let status = || gitik_git::read::status(r.root());
+    let p = plan(r.root(), stage())?;
+    assert!(p.direct_for(&status()?)?);
+    execute(p)?;
+    let seen = status()?;
+    assert!(plan(r.root(), commit("direct", false))?.direct_for(&seen)?);
+    assert!(!plan(r.root(), commit("amend", true))?.direct_for(&seen)?);
+    fs::write(&file, "three")?;
+    let both = status()?;
+    assert!(!plan(r.root(), stage())?.direct_for(&both)?);
+    assert!(!plan(r.root(), Unstage(vec!["data".into()]))?.direct_for(&both)?);
+    assert!(!plan(r.root(), Discard(vec!["data".into()]))?.direct_for(&both)?);
+    r.git(&["add", "data"]);
+    assert!(
+        plan(r.root(), commit("stale", false))?
+            .direct_for(&seen)
+            .is_err()
+    );
+    r.git(&["switch", "-c", "changed"]);
+    assert!(
+        plan(r.root(), commit("wrong branch", false))?
+            .direct_for(&seen)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn fetch_preserves_undo_and_redo_but_not_a_stale_index() -> Result<()> {
+    if !isolated(Some("fetch_preserves_undo_and_redo_but_not_a_stale_index")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("file", "base", "base");
+    let remote = Fixture::new();
+    remote.commit("file", "remote", "remote");
+    r.git(&["remote", "add", "origin", remote.root().to_str().unwrap()]);
+    run(&r, FetchAll)?;
+    fs::write(r.root().join("file"), "new")?;
+    run(&r, Stage(vec!["file".into()]))?;
+    run(&r, FetchAll)?;
+    run(&r, Undo)?;
+    assert_eq!(r.git(&["show", ":file"]), "base");
+    remote.commit("file", "remote2", "remote2");
+    run(&r, Fetch("origin".into()))?;
+    run(&r, Redo)?;
+    assert_eq!(r.git(&["show", ":file"]), "new");
+    assert_eq!(r.git(&["show", "origin/main:file"]), "remote2");
+    fs::write(r.root().join("file"), "external")?;
+    r.git(&["add", "file"]);
+    run(&r, FetchAll)?;
+    assert!(plan(r.root(), Undo).is_err());
+    assert_eq!(r.git(&["show", ":file"]), "external");
+    Ok(())
+}
+
+#[test]
 fn durable_commit_amend_and_index() -> Result<()> {
     if !isolated(Some("durable_commit_amend_and_index")) {
         return Ok(());

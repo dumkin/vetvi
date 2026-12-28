@@ -5,7 +5,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
     process::Command,
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -140,7 +140,25 @@ impl Span {
 }
 impl Drop for Span {
     fn drop(&mut self) {
-        self.event.elapsed_ms = self.start.elapsed().as_millis();
+        let elapsed = self.start.elapsed();
+        self.event.elapsed_ms = elapsed.as_millis();
+        // Correlate slow frames with individual Git reads without retaining
+        // command lines, output or file names (even in a diagnostic build).
+        static TRACE: LazyLock<bool> =
+            LazyLock::new(|| std::env::var_os("GITIK_FRAME_TRACE").is_some_and(|v| v == "1"));
+        if *TRACE {
+            use std::io::Write;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros();
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "git,{stamp},{},{}",
+                elapsed.as_micros(),
+                self.event.command
+            );
+        }
         let mut queue = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
         if queue.len() == LIMIT {
             queue.pop_front();

@@ -42,6 +42,7 @@ pub(super) struct Evidence {
     tracking: BTreeMap<String, Vec<Tracking>>,
     state: Digest32,
     other: Digest32,
+    other_local: Digest32,
 }
 
 fn oid(value: &str) -> bool {
@@ -58,6 +59,7 @@ pub(super) fn evidence(
 ) -> Result<Evidence> {
     let mut state = Sha256::new();
     let mut other = Sha256::new();
+    let mut other_local = Sha256::new();
     let mut local = BTreeMap::new();
     let mut occupied = BTreeSet::new();
     let mut fields = refs.split(|b| *b == 0);
@@ -81,6 +83,14 @@ pub(super) fn evidence(
             local.insert(name, object.to_owned());
             &mut state
         } else {
+            // Bind stashes, notes and other namespaces to a local step. A
+            // remote-tracking update alone does not invalidate that step.
+            if !name.starts_with(b"refs/remotes/") {
+                for field in [name, id, folder] {
+                    other_local.update(field);
+                    other_local.update([0]);
+                }
+            }
             &mut other
         };
         for field in [name, id, folder] {
@@ -160,6 +170,7 @@ pub(super) fn evidence(
         tracking,
         state: state.finalize().into(),
         other: other.finalize().into(),
+        other_local: other_local.finalize().into(),
     })
 }
 
@@ -214,7 +225,9 @@ fn mode(op: &Operation) -> Option<Mode> {
             ..
         } => Mode::Pointer,
         RenameBranch { .. } => Mode::Rename,
-        Switch(_) | CreateBranch { switch: true, .. } => Mode::Switch,
+        Switch(_) | Checkout { track: None, .. } | CreateBranch { switch: true, .. } => {
+            Mode::Switch
+        }
         Merge(_)
         | Rebase(_)
         | InteractiveRebase { .. }
@@ -312,6 +325,13 @@ struct Step {
     additions: Vec<(String, Digest32)>,
 }
 
+impl Evidence {
+    fn matches_other(&self, step: &Step) -> bool {
+        // Older journal entries included the remote refs in this digest.
+        self.other_local == step.other || self.other == step.other
+    }
+}
+
 fn regular_bytes(git: &Git, path: &Path) -> Result<Vec<u8>> {
     safety::validate_path(&git.root, path)?;
     let mut content = Vec::new();
@@ -394,7 +414,12 @@ fn changes(op: &Operation, before: &Snapshot, after: &Snapshot) -> Result<Vec<De
         CreateTag { name, .. } | DeleteTag(name) => {
             allowed.insert(format!("refs/tags/{name}"));
         }
-        Switch(_) | Stage(_) | Unstage(_) | Partial { .. } | Discard(_) => {}
+        Switch(_)
+        | Checkout { track: None, .. }
+        | Stage(_)
+        | Unstage(_)
+        | Partial { .. }
+        | Discard(_) => {}
         _ => {
             allowed.insert(branch(before.branch()?));
             ensure!(before.branch == after.branch, "Unexpected branch change.");
@@ -641,7 +666,7 @@ pub(super) fn finish(
         before: start.before,
         after,
         refs: changes(op, old, now)?,
-        other: b.other,
+        other: b.other_local,
         file: start.file,
         tracking,
         additions,
@@ -769,15 +794,12 @@ pub(super) fn preview(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
     let data = proof(s)?;
     ensure!(
         data.state == from.state
-            && data.other == step.other
+            && data.matches_other(&step)
             && s.branch == from.branch
             && s.head == from.head,
         "The repository changed outside this history. {verb} stopped without changing files or references."
     );
-    ensure!(
-        !s.git_dir.join("index.lock").try_exists()?,
-        "The index is locked. Try again later."
-    );
+    s.require_free_index()?;
     ensure_objects(git, &step)?;
     check_worktrees(git, &step)?;
     let mut description = format!("{verb} {}", step.label);
@@ -850,7 +872,7 @@ pub(super) fn preview(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 plan.commands.push(ref_command());
             }
             plan.commands
-                .push(Cmd::new(&["switch", "--no-guess", "--", branch]));
+                .push(Cmd::switch(&["--no-guess", "--", branch]));
             if removed.is_some() {
                 plan.commands.push(ref_command());
             }
@@ -974,9 +996,13 @@ pub(super) fn restore(plan: &Plan) -> Result<String> {
         restore_file(git, &step, redo)?;
     } else {
         for (index, cmd) in plan.prepared.commands.iter().skip(1).enumerate() {
-            git.write(cmd).with_context(|| format!(
-                "Recovery stopped after {index} completed step(s). Refresh before retrying. Recovery ID {}.", step.token
-            ))?;
+            git.write(cmd).with_context(|| {
+                format!(
+                    "Recovery stopped at step {}. Refresh before retrying. Recovery ID {}.",
+                    index + 1,
+                    step.token
+                )
+            })?;
         }
     }
     let now = Snapshot::read(git, &plan.op)
@@ -985,7 +1011,7 @@ pub(super) fn restore(plan: &Plan) -> Result<String> {
     let actual = proof(&now)?;
     ensure!(
         actual.state == expected.state
-            && actual.other == step.other
+            && actual.matches_other(&step)
             && now.head == expected.head
             && now.branch == expected.branch,
         "Recovery ran but the resulting state differs. Refresh and inspect the worktree. Recovery ID {}.",

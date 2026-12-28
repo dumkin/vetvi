@@ -3,20 +3,37 @@ mod avatars;
 mod bindings;
 mod columns;
 mod commands;
+mod drafts;
 mod explorer;
+mod external;
+mod health;
+mod inspector;
 mod instance;
 mod keys;
 mod navigation;
 mod preferences;
 mod profile;
+mod progress;
+mod projects;
+mod publish;
+mod reader;
+mod resolution;
 mod resume;
+mod revision;
+mod rewrite;
 mod session;
 mod source;
+mod stash;
+mod sync;
 mod syntax;
 mod view;
+mod visits;
 mod warm;
 mod watch;
+mod wip;
 mod workspace;
+mod wrap;
+mod writes;
 use anyhow::{Context as ErrorContext, Result};
 use commands::Action;
 use commands::Menu;
@@ -31,7 +48,6 @@ use gpui_kit::component::{
     Theme, ThemeMode,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
-use keys::SHORTCUTS;
 use profile::Profile;
 use std::{
     collections::{HashMap, HashSet},
@@ -48,7 +64,7 @@ enum Focus {
     Files,
     Diff,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct FileItem {
     path: String,
     status: char,
@@ -58,25 +74,34 @@ struct FileItem {
 }
 #[derive(Default)]
 struct Tab {
+    last_query: String,
     nav: navigation::Nav,
     undo_status: Option<ops::UndoStatus>,
     selection: Option<usize>,
     path: PathBuf,
     key: String,
     repo: Option<read::Repo>,
+    health: health::Health,
     refs: Vec<Reference>,
     labels: HashMap<String, Vec<usize>>,
     selected_ref: Option<usize>,
     status: Option<read::Status>,
     worktrees: Vec<read::Worktree>,
+    work: HashMap<PathBuf, wip::Work>,
+    linked: Option<wip::Preview>,
     stashes: Vec<read::Stash>,
     remotes: Vec<String>,
-    modules: Vec<read::Submodule>,
+    push_default: Option<ops::PushTarget>,
+    push_review: Option<ops::ReviewedPush>,
+    uncertain_push: Option<(ops::PushCheck, String)>,
+    modules: Vec<session::Module>,
     ongoing: Option<String>,
     commits: Vec<Commit>,
     graph: Graph,
+    history: session::HistoryView,
     retire: Option<Task<()>>,
     stream: Option<read::History>,
+    reserve: Option<(Vec<Commit>, bool)>,
     more: bool,
     loading: bool,
     target: Option<String>,
@@ -89,18 +114,24 @@ struct Tab {
     pin: Option<String>,
     solo: Option<String>,
     hidden: HashSet<String>,
-    back: Vec<String>,
-    forward: Vec<String>,
+    visits: visits::Visits,
     picked: Vec<String>,
     focus: Focus,
     collision: bool,
     stale: bool,
+    recheck_file: bool,
     working: bool,
     detail: Option<read::Details>,
+    recent_commits: inspector::RecentCommits,
+    recent_patches: inspector::RecentPatches,
+    activate_pending: bool,
     resume: Option<resume::Bookmark>,
-    restore_cursor: Option<usize>,
+    work_resume: Option<resume::Working>,
+    restore_cursor: Option<(usize, Option<bool>)>,
+    after_index: Option<(String, Option<Mode>, usize)>,
     request: Option<Review>,
     comparison: Option<Arc<Comparison>>,
+    updates: revision::Updates,
     review_loading: bool,
     files: Vec<FileItem>,
     file: usize,
@@ -110,17 +141,65 @@ struct Tab {
     diff: Arc<Diff>,
     syntax: syntax::Syntax,
     reader: view::patch::Reader,
+    patch_query: String,
+    file_preview: Option<Task<()>>,
+    last_step: Option<std::time::Instant>,
     cursor: usize,
     anchor: Option<usize>,
     right: bool,
     pan: usize,
-    marks: HashSet<String>,
+    progress: progress::Progress,
     collapsed: HashSet<String>,
     list: UniformListScrollHandle,
     code: UniformListScrollHandle,
     files_scroll: UniformListScrollHandle,
 }
 impl Tab {
+    fn clear_patch(&mut self) {
+        self.file_preview = None;
+        self.recheck_file = false;
+        self.patch = None;
+        self.patch_file = None;
+        self.diff = Arc::default();
+        self.reader = Default::default();
+        self.syntax = Default::default();
+        self.anchor = None;
+    }
+
+    fn patch_selection(&self, split: bool) -> Option<source::Selection> {
+        self.reader
+            .selection
+            .filter(|s| s.anchor != s.head)
+            .or_else(|| {
+                self.anchor.map(|anchor| {
+                    source::Selection::rows(&self.diff, split, anchor, self.cursor, self.right)
+                })
+            })
+    }
+    fn can_edit_hunk(&self, ignore_whitespace: bool) -> bool {
+        self.working
+            && self.viewing
+            && !self.collision
+            && !self.stale
+            && !ignore_whitespace
+            && self.reader.full.is_none()
+            && !self.reader.summary.whole_file()
+            && self.item().is_some_and(|f| f.status == 'M' && !f.conflict)
+            && self
+                .patch
+                .as_ref()
+                .is_some_and(|p| !p.truncated && !p.binary && !p.invalid_utf8)
+            && !self.diff.lines.is_empty()
+    }
+    fn patch_action(&self, split: bool, unstage: bool) -> &'static str {
+        match (self.patch_selection(split).is_some(), unstage) {
+            (true, true) => "Unstage lines",
+            (true, false) => "Stage lines",
+            (false, true) => "Unstage hunk",
+            (false, false) => "Stage hunk",
+        }
+    }
+
     /// An absent reply and a successful query with no results are distinct.
     fn pending_files(&self, verifying: bool) -> Option<&'static str> {
         if self.working {
@@ -135,7 +214,7 @@ impl Tab {
         Some(if verifying && self.loading {
             "Verifying history…"
         } else if verifying || self.request.is_some() {
-            "File list unavailable · F5 to retry"
+            "File list unavailable · Refresh to retry"
         } else {
             "Select a commit to see its files"
         })
@@ -146,25 +225,27 @@ impl Tab {
             .map(|v| v.oid.clone())
             .unwrap_or_default()
     }
-    fn branch(&self) -> String {
+    fn branch_name(&self) -> Option<&str> {
         self.repo
             .as_ref()
-            .and_then(|r| r.branch.clone())
-            .or_else(|| self.status.as_ref().and_then(|s| s.branch.clone()))
-            .unwrap_or_else(|| {
-                if self.path.as_os_str().is_empty() {
-                    String::new()
-                } else if self.repo.is_none() && self.status.is_none() {
-                    if self.loading {
-                        "Checking HEAD…"
-                    } else {
-                        "HEAD unavailable"
-                    }
-                    .into()
+            .and_then(|r| r.branch.as_deref())
+            .or_else(|| self.status.as_ref().and_then(|s| s.branch.as_deref()))
+    }
+    fn branch(&self) -> String {
+        self.branch_name().map(str::to_owned).unwrap_or_else(|| {
+            if self.path.as_os_str().is_empty() {
+                String::new()
+            } else if self.repo.is_none() && self.status.is_none() {
+                if self.loading {
+                    "Checking HEAD…"
                 } else {
-                    "Detached HEAD".into()
+                    "HEAD unavailable"
                 }
-            })
+                .into()
+            } else {
+                "Detached HEAD".into()
+            }
+        })
     }
     fn head(&self) -> Option<String> {
         self.repo.as_ref()?.head.clone()
@@ -175,10 +256,20 @@ impl Tab {
     fn item(&self) -> Option<&FileItem> {
         self.files.get(self.file)
     }
+    fn status_file(&self) -> Option<&read::StatusFile> {
+        let item = self.item()?;
+        if let Some(linked) = &self.linked {
+            linked.status.files.get(item.index)
+        } else if self.working {
+            self.status.as_ref()?.files.get(item.index)
+        } else {
+            None
+        }
+    }
     fn file_path(&self) -> Option<PathBuf> {
         let f = self.item()?;
-        if self.working {
-            self.status.as_ref()?.files.get(f.index)?.path_buf().ok()
+        if self.working || self.linked.is_some() {
+            self.status_file()?.path_buf().ok()
         } else {
             self.comparison
                 .as_ref()?
@@ -211,7 +302,13 @@ impl Tab {
             Some(Review::Push {
                 destination,
                 source,
-            }) => format!("Before push   {} → {}", brief(source), destination),
+            }) => format!(
+                "{} → {}",
+                brief(source.strip_prefix("refs/heads/").unwrap_or(source)),
+                destination
+                    .strip_prefix("refs/remotes/")
+                    .unwrap_or(destination)
+            ),
             Some(Review::Worktree(_)) => "Tracked changes".into(),
             _ => format!("Commit   {}", short(&self.oid())),
         }
@@ -250,6 +347,7 @@ fn field(hint: &str, value: String, w: &mut Window, cx: &mut Context<Gitik>) -> 
     })
 }
 struct Gitik {
+    finder: Option<view::Finder>,
     db: Profile,
     columns: columns::Columns,
     avatars: avatars::Avatars,
@@ -259,23 +357,38 @@ struct Gitik {
     pull_picker: Option<usize>,
     edit_branch: Option<workspace::BranchEdit>,
     t: Tab,
-    parked: HashMap<PathBuf, Tab>,
+    parked: session::RecentTabs,
     tabs: Vec<PathBuf>,
+    projects: projects::Projects,
+    snapshots: std::collections::VecDeque<tempfile::TempDir>,
+    transfers: sync::Transfers,
+    unsaved_marks: profile::Unsaved,
+    unsaved_drafts: profile::Unsaved,
+    draft_unavailable: bool,
+    tab_scroll: ScrollHandle,
     last: Option<PathBuf>,
     cycle: Vec<PathBuf>,
+    menu_focus: Option<FocusHandle>,
     focus: FocusHandle,
-    custom: std::collections::BTreeMap<String, &'static str>,
+    shortcuts: bindings::Shortcuts,
+    keys_down: HashSet<String>,
+    hints: bindings::Hints,
     binding_error: String,
     save_draft: Option<Task<()>>,
+    draft_key: Option<String>,
     copy_notice: Option<Task<()>>,
+    undo_notice: Option<(String, Task<()>)>,
     draft: Entity<TextareaState>,
     edit: Entity<TextareaState>,
     fields: Vec<Entity<InputState>>,
     menu: Option<Menu>,
     context: Option<(Point<Pixels>, usize)>,
+    keyboard_anchor: std::cell::Cell<Option<Point<Pixels>>>,
+    file_target: Option<commands::FileTarget>,
     pick: usize,
     options: Vec<(String, Action)>,
     palette_scroll: UniformListScrollHandle,
+    dialog_scroll: ScrollHandle,
     seq: u64,
     review_seq: u64,
     status_seq: u64,
@@ -283,12 +396,13 @@ struct Gitik {
     ui_seq: u64,
     message: String,
     busy: bool,
-    cloning: Option<PathBuf>,
-    writing: bool,
+    cloning: Option<sync::CloneJob>,
+    writes: writes::Writes,
     plan: Option<Plan>,
     pending: Option<Op>,
     destination: PathBuf,
     split_auto: bool,
+    wrap: bool,
     split: bool,
     ignore: bool,
     tree: bool,
@@ -300,17 +414,17 @@ struct Gitik {
     expanded_refs: Option<view::ExpandedRefs>,
     side: f32,
     inspector: f32,
+    diff_inspector: f32,
     lanes: usize,
     sign: bool,
     amend: bool,
     nav_visible: bool,
     info_visible: bool,
-    rebase: Vec<ops::RebaseStep>,
-    rebase_base: String,
-    block: usize,
-    original: Vec<u8>,
-    search: String,
+    rebase: ops::RebasePlan,
+    resolution: Option<resolution::Session>,
     watcher: Option<watch::Watch>,
+    pending_changes: watch::Changes,
+    locating: bool,
     warm: Option<warm::Warm>,
     preview: bool,
 }
@@ -327,7 +441,7 @@ impl Gitik {
         view::init_code_font(w);
         let focus = cx.focus_handle();
         focus.focus(w, cx);
-        let edit = cx.new(|cx| TextareaState::new(w, cx));
+        let edit = cx.new(|cx| TextareaState::new(w, cx).cursor_surrounding_lines(Some(4)));
         let draft =
             cx.new(|cx| TextareaState::new(w, cx).placeholder("Commit summary and description"));
         let dark = match db.get("theme").as_str() {
@@ -348,12 +462,14 @@ impl Gitik {
             cx,
         );
         let prefs = preferences::Preferences::load(&db);
-        let tabs = if prefs.restore {
+        let inspector = preferences::dimension(&db.get("inspector"), -8192., 8192., 0.);
+        let mut tabs = if prefs.restore {
             db.paths(true)
         } else {
             Vec::new()
         };
         let start = initial.or_else(|| tabs.first().cloned());
+        let projects = projects::Projects::load(&db, &mut tabs);
         let mut app = Self {
             columns: columns::Columns::load(&db.get("history_columns")),
             avatars: avatars::Avatars::new(db.get("gravatar") == "yes"),
@@ -364,35 +480,57 @@ impl Gitik {
             ignore: prefs.ignore,
             sign: prefs.sign,
             prefs,
-            custom: bindings::parse(&db.get("keymap")),
+            shortcuts: bindings::Shortcuts::new(&db),
+            keys_down: HashSet::new(),
+            hints: Default::default(),
             binding_error: String::new(),
             split_auto: db.get("split").is_empty(),
+            wrap: db.get("wrap") == "yes",
             split: db.get("split") != "no",
             tree: db.get("tree") != "no",
-            font: db.get("font").parse().unwrap_or(13.),
-            density: db.get("density").parse().unwrap_or(27.),
+            font: preferences::dimension(&db.get("font"), 11., 19., 13.),
+            density: preferences::dimension(&db.get("density"), 23., 33., 27.),
             panel_origin: None,
             dragging_ref: None,
             expanded_refs: None,
-            side: db.get("side").parse().unwrap_or_default(),
-            inspector: db.get("inspector").parse().unwrap_or_default(),
+            side: preferences::dimension(&db.get("side"), -8192., 8192., 0.),
+            inspector,
+            diff_inspector: preferences::dimension(
+                &db.get("diff_inspector"),
+                -8192.,
+                8192.,
+                inspector,
+            ),
             db,
             t: Tab::default(),
-            parked: HashMap::new(),
+            parked: Default::default(),
             tabs,
+            projects,
+            snapshots: Default::default(),
+            transfers: Default::default(),
+            unsaved_marks: Default::default(),
+            unsaved_drafts: Default::default(),
+            draft_unavailable: false,
+            tab_scroll: Default::default(),
             last: None,
             cycle: Vec::new(),
+            menu_focus: None,
             focus,
             save_draft: None,
+            draft_key: None,
             copy_notice: None,
+            undo_notice: None,
             draft: draft.clone(),
             edit,
             fields: Vec::new(),
             menu: None,
             context: None,
+            keyboard_anchor: Default::default(),
+            file_target: None,
             pick: 0,
             options: vec![],
             palette_scroll: Default::default(),
+            dialog_scroll: ScrollHandle::new(),
             seq: 0,
             review_seq: 0,
             status_seq: 0,
@@ -401,7 +539,7 @@ impl Gitik {
             message: warning,
             busy: false,
             cloning: None,
-            writing: false,
+            writes: Default::default(),
             plan: None,
             pending: None,
             destination: PathBuf::new(),
@@ -410,29 +548,36 @@ impl Gitik {
             amend: false,
             nav_visible: true,
             info_visible: true,
-            rebase: vec![],
-            rebase_base: String::new(),
-            block: 0,
-            original: vec![],
-            search: String::new(),
+            rebase: ops::RebasePlan::default(),
+            resolution: None,
+            finder: None,
             watcher: None,
+            pending_changes: Default::default(),
+            locating: false,
             warm,
             preview: false,
         };
-        cx.subscribe(&app.edit, |_, _, e: &InputEvent, cx| {
+        cx.subscribe(&app.edit, |s, edit, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
+                if let Some(editor) = s.resolution.as_mut() {
+                    editor.rebuild(&edit.read(cx).value());
+                }
                 cx.notify();
             }
         })
         .detach();
         cx.subscribe(&draft, |s, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) && !s.t.key.is_empty() {
+            if matches!(e, InputEvent::Change) && s.draft_key.is_some() {
                 s.save_draft = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(240))
                         .await;
                     let _ = this.update(cx, |s, cx| {
-                        s.save(format!("draft/{}", s.t.key), s.draft.read(cx).value());
+                        let pending = s.unsaved_drafts.pending();
+                        s.persist_draft(cx);
+                        if pending != s.unsaved_drafts.pending() {
+                            cx.notify();
+                        }
                     });
                 }));
                 cx.notify();
@@ -440,30 +585,20 @@ impl Gitik {
         })
         .detach();
         let weak = cx.weak_entity();
-        w.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |s, cx| {
-                if s.writing || s.cloning.is_some() {
-                    s.message =
-                        "A Git operation is still running. Wait for it to finish before closing."
-                            .into();
-                    cx.notify();
-                    false
-                } else {
-                    if !s.t.key.is_empty() {
-                        s.save(format!("draft/{}", s.t.key), s.draft.read(cx).value());
-                    }
-                    s.save_position();
-                    true
-                }
-            })
-            .unwrap_or(true)
+        w.on_window_should_close(cx, move |w, cx| {
+            weak.update(cx, |s, cx| s.can_close(false, w, cx))
+                .unwrap_or(true)
         });
         if let Some(owner) = owner {
             cx.spawn_in(w, async move |this, cx| {
                 while let Ok(request) = owner.requests.recv().await {
                     loop {
                         match this.update_in(cx, |s, w, cx| {
-                            if s.menu.is_some() || s.edit_branch.is_some() || s.busy || s.writing {
+                            if s.menu.is_some()
+                                || s.edit_branch.is_some()
+                                || s.busy
+                                || s.writes.keep_open()
+                            {
                                 return false;
                             }
                             w.activate_window();
@@ -488,20 +623,65 @@ impl Gitik {
             .detach();
         }
         cx.observe_window_activation(w, |s, w, cx| {
+            if !w.is_window_active() {
+                s.keys_down.clear();
+                s.hints.held = false;
+                s.cancel_hints(cx);
+            }
             if w.is_window_active()
                 && s.watcher.as_ref().is_some_and(watch::Watch::limited)
                 && s.menu.is_none()
-                && !s.writing
+                && !s.writing()
                 && !s.t.viewing
             {
                 s.refresh(w, cx);
             }
         })
         .detach();
+        app.watch_shortcuts(cx);
         if let Some(path) = start {
             app.open(path, w, cx);
         }
         app
+    }
+    fn can_close(&mut self, discard: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.writes.any() || self.cloning.is_some() || self.transfers.count() > 0 {
+            self.message =
+                "A Git operation is still running. Wait for it to finish before closing.".into();
+            cx.notify();
+            return false;
+        }
+        self.persist_draft(cx);
+        self.save_position();
+        self.unsaved_marks.retry(&self.db);
+        self.unsaved_drafts.retry(&self.db);
+        if discard {
+            return true;
+        }
+        if matches!(self.menu, Some(Menu::Quit(..))) {
+            return false;
+        }
+        let mut at_risk = Vec::new();
+        if self.unsaved_drafts.pending() || self.db.temporary_drafts() {
+            at_risk.push("commit drafts");
+        }
+        if self.unsaved_marks.pending() {
+            at_risk.push("review marks");
+        }
+        if self.resolution.as_ref().is_some_and(|editor| editor.dirty) {
+            at_risk.push("conflict edits");
+        }
+        if matches!(self.menu, Some(Menu::RebaseMessage(_))) {
+            at_risk.push("rebase message");
+        }
+        if at_risk.is_empty() {
+            return true;
+        }
+        let previous = self.menu.take().map(Box::new);
+        self.menu = Some(Menu::Quit(at_risk.join(", "), previous, w.focused(cx)));
+        self.focus.focus(w, cx);
+        cx.notify();
+        false
     }
     fn save(&mut self, key: impl AsRef<str>, value: impl AsRef<str>) {
         if let Err(e) = self.db.set(key.as_ref(), value.as_ref()) {
@@ -509,7 +689,12 @@ impl Gitik {
         }
     }
     fn save_position(&mut self) {
-        self.save_review();
+        if let Some(book) = self.save_bookmark()
+            && book.viewed
+        {
+            self.t.resume = Some(book);
+        }
+        self.save_working_position();
         if !self.t.key.is_empty() && !self.t.oid().is_empty() {
             self.save(format!("row/{}", self.t.key), self.t.oid());
         }
@@ -541,7 +726,26 @@ fn prepare_profile(path: Option<&Path>) -> Result<(Profile, Option<warm::Warm>)>
     Ok((db, warm))
 }
 
+/// Opt-in timings share the frame trace's numeric, path-free format. Static
+/// stage names are the only labels. Never pass arguments or repository data.
+fn trace_load(stage: &'static str) {
+    use std::{io::Write, sync::LazyLock, time::Instant};
+    static START: LazyLock<Option<Instant>> = LazyLock::new(|| {
+        std::env::var_os("GITIK_FRAME_TRACE")
+            .is_some_and(|v| v == "1")
+            .then(Instant::now)
+    });
+    if let Some(start) = *START {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "load,{stage},{}",
+            start.elapsed().as_micros()
+        );
+    }
+}
+
 fn main() {
+    trace_load("start");
     ops::editor_entry();
     let mut initial = None;
     let mut profile =
@@ -551,8 +755,26 @@ fn main() {
         match arg.to_str() {
             Some("--help" | "-h") => {
                 println!(
-                    "gitik [--profile DIRECTORY] [REPOSITORY]\nOpen a local repository or restore the last session."
+                    "gitik [--profile DIRECTORY] [REPOSITORY]\nOpen a local repository or restore the last session.\n\n--default-keymap     Print the built-in shortcuts as JSON\n--check-keymap FILE  Validate shortcuts against the built-in defaults\n--syntax-notices     Print acknowledgements for bundled syntaxes"
                 );
+                return;
+            }
+            Some("--default-keymap") => {
+                println!("{}", bindings::default_keymap());
+                return;
+            }
+            Some("--check-keymap") => {
+                let Some(file) = args.next() else {
+                    eprintln!("Usage: gitik --check-keymap FILE");
+                    std::process::exit(2);
+                };
+                match bindings::check_keymap(std::path::Path::new(&file)) {
+                    Ok(count) => println!("Valid keymap ({count} overrides)"),
+                    Err(e) => {
+                        eprintln!("Invalid keymap: {e:#}");
+                        std::process::exit(1);
+                    }
+                }
                 return;
             }
             Some("--syntax-notices") => {
@@ -569,16 +791,9 @@ fn main() {
     }
     let mut startup = String::new();
     let mut has_git = false;
-    if let Some(paths) = std::env::var_os("PATH") {
-        let exe = if cfg!(windows) { "git.exe" } else { "git" };
-        if let Some(p) = std::env::split_paths(&paths)
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join(exe))
-            .find(|p| p.is_file())
-        {
-            gitik_git::set_git_path(p);
-            has_git = true;
-        }
+    if let Some(p) = gitik_git::git_on_path() {
+        gitik_git::set_git_path(p);
+        has_git = true;
     }
     if !has_git {
         startup = "Git was not found. Install Git on PATH and restart Gitik.".to_owned();
@@ -602,14 +817,41 @@ fn main() {
     };
     // Loading SQLite and initializing the platform renderer are independent.
     // Only the profile owner may open these files. No repository access runs here.
+    #[cfg(windows)]
+    if has_git
+        && (initial.is_some()
+            || profile
+                .as_ref()
+                .is_some_and(|p| p.join("profile.sqlite3").is_file()))
+    {
+        // The first built-in needs Git for Windows to identify its toolchain.
+        // Overlap that one-time query with renderer startup, never with UI input.
+        let _ = std::thread::Builder::new()
+            .name("gitik-git-path".into())
+            .spawn(|| {
+                gitik_git::prepare_local_git();
+                trace_load("git_path");
+            });
+    }
     let path = profile.clone();
     let preparation = std::thread::Builder::new()
         .name("gitik-profile".into())
         .spawn(move || prepare_profile(path.as_deref()));
+    trace_load("platform");
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            trace_load("renderer");
+            // GPUI Kit's Root normally handles Tab before key-down capture
+            // and focuses the first text input. Our file/graph panels have
+            // logical stops of their own (including both diff sides).
+            cx.bind_keys([
+                KeyBinding::new("tab", NoAction {}, Some("Gitik")),
+                KeyBinding::new("shift-tab", NoAction {}, Some("Gitik")),
+                KeyBinding::new("tab", NoAction {}, Some("CommitEditor > Input")),
+                KeyBinding::new("shift-tab", NoAction {}, Some("CommitEditor > Input")),
+            ]);
             let prepared = match preparation {
                 Ok(task) => task
                     .join()
@@ -642,6 +884,7 @@ fn main() {
                 ),
                 cx,
             );
+            trace_load("window");
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -653,7 +896,10 @@ fn main() {
                     ..Default::default()
                 },
                 cx,
-                move |w, cx| cx.new(|cx| Gitik::new(db, initial, warning, owner, warm, w, cx)),
+                move |w, cx| {
+                    trace_load("view");
+                    cx.new(|cx| Gitik::new(db, initial, warning, owner, warm, w, cx))
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

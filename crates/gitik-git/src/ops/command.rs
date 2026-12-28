@@ -10,14 +10,24 @@ pub(super) struct Cmd {
     pub input: Vec<u8>,
     pub env: Vec<(String, OsString)>,
     pub online: bool,
+    pub fetch_site: Option<Box<(String, String)>>,
 }
 impl Cmd {
+    /// The preview checks untracked and ignored paths. Keep Git's own
+    /// protection too, in case a build writes a new file during checkout.
+    pub fn switch(args: &[&str]) -> Self {
+        let mut cmd = Self::new(&["switch", "--no-overwrite-ignore"]);
+        cmd.args.extend(args.iter().map(OsString::from));
+        cmd
+    }
+
     pub fn new(args: &[&str]) -> Self {
         Self {
             args: args.iter().map(Into::into).collect(),
             input: Vec::new(),
             env: Vec::new(),
             online: false,
+            fetch_site: None,
         }
     }
     pub fn arg(mut self, value: impl AsRef<OsStr>) -> Self {
@@ -42,6 +52,26 @@ impl Cmd {
     pub fn input(mut self, bytes: &[u8]) -> Self {
         self.input = bytes.into();
         self
+    }
+    pub fn pathspecs<'a>(mut self, paths: impl IntoIterator<Item = &'a PathBuf>) -> Result<Self> {
+        self = self
+            .arg("--pathspec-from-file=-")
+            .arg("--pathspec-file-nul");
+        for path in paths {
+            #[cfg(windows)]
+            self.input.extend_from_slice(
+                path.to_str()
+                    .context("Unsupported Git path")?
+                    .replace('\\', "/")
+                    .as_bytes(),
+            );
+            #[cfg(not(windows))]
+            self.input
+                .extend_from_slice(path.as_os_str().as_encoded_bytes());
+            self.input.push(0);
+        }
+        ensure!(!self.input.is_empty(), "Select at least one path.");
+        Ok(self)
     }
     pub fn env(mut self, key: &str, value: impl AsRef<OsStr>) -> Self {
         self.env.push((key.to_owned(), value.as_ref().to_owned()));
@@ -86,7 +116,45 @@ impl Git {
         Ok((parent, target))
     }
     fn run(&self, cmd: &Cmd, reading: bool) -> Result<Output> {
-        let mut process = Command::new(crate::git_path());
+        self.run_controlled(cmd, reading, None)
+    }
+    pub(super) fn transfer(&self, cmd: &Cmd, control: &CloneControl) -> Result<()> {
+        ensure!(cmd.program() == "clone", "Expected a clone transfer");
+        let out = self.run_controlled(cmd, false, Some(control))?;
+        check(cmd, &out)
+    }
+    fn run_controlled(
+        &self,
+        cmd: &Cmd,
+        reading: bool,
+        control: Option<&CloneControl>,
+    ) -> Result<Output> {
+        // Keep the original launcher for writes, hooks, filters, transports
+        // and helpers. Only these self-contained metadata queries can skip it.
+        let local = reading
+            && !cmd.online
+            && matches!(
+                cmd.args.first().and_then(|s| s.to_str()),
+                Some(
+                    "rev-parse"
+                        | "symbolic-ref"
+                        | "config"
+                        | "ls-files"
+                        | "ls-tree"
+                        | "check-ref-format"
+                        | "for-each-ref"
+                        | "cat-file"
+                        | "merge-base"
+                        | "check-attr"
+                        | "rev-list"
+                        | "show-ref"
+                )
+            );
+        let mut process = Command::new(if local {
+            crate::local_git()
+        } else {
+            crate::git_path()
+        });
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -100,6 +168,9 @@ impl Git {
                     "GIT_CONFIG_GLOBAL"
                         | "GIT_CONFIG_SYSTEM"
                         | "GIT_CONFIG_NOSYSTEM"
+                        | "GIT_ATTR_NOSYSTEM"
+                        | "GIT_ALLOW_PROTOCOL"
+                        | "GIT_PROTOCOL_FROM_USER"
                         | "GIT_EXEC_PATH"
                         | "GIT_ASKPASS"
                         | "GIT_SSH"
@@ -114,7 +185,6 @@ impl Git {
             .current_dir(&self.root)
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("GIT_EDITOR", ":")
             .env("GIT_SEQUENCE_EDITOR", "false")
             .env("GIT_MERGE_AUTOEDIT", "no")
@@ -134,18 +204,41 @@ impl Git {
                 "-c",
                 "rebase.updateRefs=false",
             ]);
+        // LFS takes only a checked remote name. Its own index scan needs
+        // pathspec magic. Forcing literal mode can turn a missing object
+        // into a successful, empty "git lfs pull".
+        if cmd.program() != "lfs" {
+            process.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         if reading {
             process.env("GIT_OPTIONAL_LOCKS", "0");
+            if cmd.program() == "rev-parse" {
+                // Keep the verb visible to the local builtin selector. A
+                // repository cannot turn off the ambiguity check for writes.
+                process.args(["-c", "core.warnAmbiguousRefs=true"]);
+            }
+            if cmd.program() == "diff" {
+                process.args([
+                    "-c",
+                    "diff.autoRefreshIndex=false",
+                    "-c",
+                    "core.quotePath=true",
+                ]);
+            }
         }
         if !cmd.online {
+            // Older Git versions ignore GIT_NO_LAZY_FETCH. Fail closed if a
+            // local operation encounters a missing promisor object. Explicit
+            // transfers still inherit the caller's transport restrictions.
             process
+                .env("GIT_ALLOW_PROTOCOL", "")
                 .env("GIT_NO_LAZY_FETCH", "1")
                 .env("GIT_LFS_SKIP_SMUDGE", "1");
         }
         for (key, value) in &cmd.env {
             process.env(key, value);
         }
-        let mut child = process
+        process
             .args(&cmd.args)
             .stdin(if cmd.input.is_empty() {
                 Stdio::null()
@@ -153,9 +246,14 @@ impl Git {
                 Stdio::piped()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Could not launch Git")?;
+            .stderr(Stdio::piped());
+        if let Some(control) = control {
+            let mut trace = crate::activity::Span::begin(&process);
+            let result = clone::transfer(process, control)?;
+            trace.finish(result.status.code());
+            return Ok(result);
+        }
+        let mut child = process.spawn().context("Could not launch Git")?;
         let mut trace = crate::activity::Span::begin(&process);
         let writer = child.stdin.take();
         let stdout = child.stdout.take().context("Missing Git output")?;
@@ -242,14 +340,21 @@ impl Git {
         check(cmd, &out)?;
         Ok(format!("{} completed", cmd.program()))
     }
+    pub fn fetch_output(&self, cmd: &Cmd) -> Result<Vec<u8>> {
+        ensure!(
+            cmd.program() == "fetch" && cmd.fetch_site.is_some(),
+            "Expected a fetch plan."
+        );
+        let out = self.run(cmd, false)?;
+        check(cmd, &out)?;
+        Ok(out.stdout)
+    }
     pub fn commit_oid(&self, name: &str) -> Result<String> {
         ensure!(
             !name.is_empty() && !name.starts_with('-') && !name.contains(['\n', '\r', '\0']),
             "Choose a valid commit or reference."
         );
         let cmd = Cmd::new(&[
-            "-c",
-            "core.warnAmbiguousRefs=true",
             "rev-parse",
             "--verify",
             "--end-of-options",
@@ -314,7 +419,7 @@ pub(super) fn native_path(bytes: &[u8]) -> Result<PathBuf> {
 pub(super) fn empty_or_missing(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => ensure!(
-            meta.is_dir() && !meta.is_symlink() && fs::read_dir(path)?.next().is_none(),
+            meta.is_dir() && !safety::is_link(&meta) && fs::read_dir(path)?.next().is_none(),
             "Destination must be a new or empty directory."
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -348,6 +453,14 @@ fn check(cmd: &Cmd, out: &Output) -> Result<()> {
         ),
         ("not fully merged", "This branch is not fully merged."),
         (
+            "not possible to fast-forward",
+            "Fast-forward is not possible. Compare the branches and choose merge or rebase.",
+        ),
+        (
+            "refusing to merge unrelated histories",
+            "The histories have no common ancestor. Check the remote and the selected branch.",
+        ),
+        (
             "stale info",
             "The destination changed. Fetch and review it again.",
         ),
@@ -373,6 +486,12 @@ fn check(cmd: &Cmd, out: &Output) -> Result<()> {
         ),
         ("certificate", "TLS certificate verification failed."),
         (
+            "remote missing object",
+            "The remote is missing an LFS object. Check the LFS server or ask the author to upload it.",
+        ),
+        ("'lfs' is not a git command", "Install Git LFS and retry."),
+        ("'lfs' appears to be a git command", "Check the Git LFS installation and retry."),
+        (
             "failed to sign",
             "Git could not sign this object. Check your signing configuration.",
         ),
@@ -394,8 +513,10 @@ fn check(cmd: &Cmd, out: &Output) -> Result<()> {
     .find_map(|(key, value)| error.contains(key).then_some(value))
     .unwrap_or(if cmd.online {
         "Check authentication, connectivity and remote state before retrying."
+    } else if cmd.program() == "commit" {
+        "Check the staged files, commit hooks and signing settings."
     } else {
         "Check the selected objects, local state, permissions and hooks."
     });
-    bail!("Git {} failed ({}). {reason}", cmd.program(), out.status)
+    bail!("{reason}\nGit {} failed ({}).", cmd.program(), out.status)
 }

@@ -39,7 +39,7 @@ impl Drop for Query {
 /// Prepare a noninteractive local read. Callers append the subcommand and
 /// individual arguments. Do not reuse this environment for write operations.
 pub fn command(root: &Path) -> Result<Command> {
-    let program = crate::git_path();
+    let program = crate::local_git();
     let mut c = Command::new(program);
     #[cfg(windows)]
     {
@@ -133,6 +133,7 @@ pub(super) struct Pipe {
     input: Option<JoinHandle<std::io::Result<()>>>,
     diagnostic: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
     reaped: bool,
+    ambiguous: bool,
     trace: crate::activity::Span,
 }
 
@@ -165,11 +166,45 @@ impl Pipe {
             diagnostic,
             output: Some(output),
             reaped: false,
+            ambiguous: false,
             trace,
         })
     }
     pub fn output(&mut self) -> Result<&mut BufReader<ChildStdout>> {
         self.output.as_mut().context("Git output stream was closed")
+    }
+
+    /// A path-limited history can spend minutes without emitting a single row.
+    /// Watch cancellation independently from the blocking pipe reader.
+    pub fn read_cancellable<T: Send>(
+        &mut self,
+        cancelled: impl Fn() -> bool,
+        read: impl FnOnce(&mut BufReader<ChildStdout>) -> Result<T> + Send,
+    ) -> Result<T> {
+        let mut output = self.output.take().context("Git output stream was closed")?;
+        thread::scope(|scope| {
+            let (send, recv) = mpsc::sync_channel(1);
+            scope.spawn(move || {
+                let result = read(&mut output);
+                let _ = send.send((output, result));
+            });
+            loop {
+                if cancelled() {
+                    self.stop();
+                    bail!("Search cancelled");
+                }
+                match recv.recv_timeout(std::time::Duration::from_millis(60)) {
+                    Ok((output, result)) => {
+                        // Keep unread buffered bytes when a cancellable read
+                        // only waits for the first page of a long history.
+                        self.output = Some(output);
+                        return result;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Git reader stopped"),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        })
     }
     fn stop(&mut self) {
         // The Git for Windows launcher can exit before the actual producer.
@@ -213,6 +248,11 @@ impl Pipe {
             .join()
             .map_err(|_| anyhow::anyhow!("Failed to read Git diagnostics"))??;
         let code = status.code().context("Git terminated unexpectedly")?;
+        // rev-parse can succeed and print the tag's commit even if the
+        // same short name also designates a branch. Keep only the flag.
+        self.ambiguous = err
+            .split(|&b| b == b'\n')
+            .any(|line| line.ends_with(b" is ambiguous.") || line.ends_with(b" is ambiguous"));
         if !allowed.contains(&code) {
             let text = String::from_utf8_lossy(&err);
             let safe = text
@@ -256,6 +296,7 @@ pub(super) struct Output {
     pub bytes: Vec<u8>,
     pub code: i32,
     pub truncated: bool,
+    pub ambiguous: bool,
 }
 
 pub(super) fn capture(
@@ -282,6 +323,7 @@ pub(super) fn capture(
         bytes,
         truncated,
         code,
+        ambiguous: pipe.ambiguous,
     })
 }
 
@@ -296,4 +338,46 @@ pub(super) fn git(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
 ) -> Result<Vec<u8>> {
     checked(command(root)?.args(args))
+}
+
+#[test]
+fn pipes_drain_both_outputs_while_input_is_blocked() -> Result<()> {
+    // Run this same test as the child, with no shell or external fixture.
+    // It deliberately fills stderr and stdout before reading any stdin.
+    const CHILD: &str = "GITIK_TEST_PIPE_CHILD";
+    const SIZE: usize = 2 * 1024 * 1024;
+    if std::env::var_os(CHILD).is_some() {
+        std::io::stderr().write_all(&vec![b'!'; SIZE])?;
+        std::io::stdout().write_all(&vec![b'#'; SIZE])?;
+        std::io::stdout().flush()?;
+        let mut data = Vec::new();
+        std::io::stdin().read_to_end(&mut data)?;
+        ensure!(data.len() == SIZE && data.iter().all(|b| *b == b'@'));
+        return Ok(());
+    }
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args([
+        "--exact",
+        "read::process::pipes_drain_both_outputs_while_input_is_blocked",
+        "--nocapture",
+    ])
+    .env(CHILD, "1")
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut pipe = Pipe::start(&mut cmd, Some(vec![b'@'; SIZE]))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let count = pipe.read_cancellable(
+        || std::time::Instant::now() >= deadline,
+        |reader| {
+            let mut data = Vec::new();
+            reader.read_to_end(&mut data)?;
+            Ok(data.iter().filter(|b| **b == b'#').count())
+        },
+    )?;
+    pipe.finish(&[0])?;
+    assert_eq!(count, SIZE);
+    let result = capture(&mut cmd, Some(vec![b'@'; SIZE]), 4096, &[0])?;
+    assert!(result.truncated && result.code == -1);
+    assert_eq!(result.bytes.len(), 4096);
+    Ok(())
 }

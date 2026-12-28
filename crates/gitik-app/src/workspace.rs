@@ -7,16 +7,98 @@ pub struct BranchEdit {
 }
 
 impl Tab {
+    pub const BARE_HINT: &str = "Bare repository · Read only. Open a worktree to make changes.";
+
+    pub fn bare(&self) -> bool {
+        self.repo.as_ref().is_some_and(|repo| repo.bare)
+    }
+
     pub fn selected_rows(&self) -> std::ops::Range<usize> {
         let anchor = self.selection.unwrap_or(self.row);
         let n = self.commits.len();
         anchor.min(self.row).min(n)..anchor.max(self.row).saturating_add(1).min(n)
     }
     pub fn range_selected(&self, row: usize) -> bool {
-        !self.working && self.selected_rows().contains(&row)
+        if self.working || self.linked.is_some() {
+            return false;
+        }
+        if matches!(
+            self.request,
+            Some(Review::Branch { .. } | Review::Trees { .. })
+        ) {
+            return self.endpoint(row).is_some();
+        }
+        self.selected_rows().contains(&row)
+    }
+    pub fn endpoint(&self, row: usize) -> Option<&'static str> {
+        let oid = &self.commits.get(row)?.oid;
+        let (a, b) = match self.request.as_ref()? {
+            Review::Trees { from, to } => (from, to),
+            Review::Branch { base, tip, .. } => (base, tip),
+            _ => return None,
+        };
+        let cmp = self.comparison.as_ref();
+        let a = cmp
+            .and_then(|c| c.base_tip.as_ref().or(c.from.as_ref()))
+            .unwrap_or(a);
+        let b = cmp.and_then(|c| c.to.as_ref()).unwrap_or(b);
+        if oid == a && oid == b {
+            Some("A=B")
+        } else if oid == a {
+            Some("A")
+        } else if oid == b {
+            Some("B")
+        } else {
+            None
+        }
     }
 }
 impl Gitik {
+    pub fn pair(&mut self, row: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.preview
+            || self.t.working
+            || self.t.linked.is_some()
+            || row == self.t.row
+            || self.t.oid().is_empty()
+        {
+            self.select(row, false, w, cx);
+            return;
+        }
+        let Some(to) = self.t.commits.get(row).map(|c| c.oid.clone()) else {
+            return;
+        };
+        let from = self.t.oid();
+        self.remember_visit();
+        self.t.target = None;
+        self.t.row = row;
+        self.t.focus = Focus::Graph;
+        self.t.selected_ref = None;
+        self.info_visible = true;
+        self.review(Review::Trees { from, to }, w, cx);
+    }
+    pub fn comparison_mode(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let req = match self.t.request.clone() {
+            Some(Review::Trees { from, to }) => Review::Branch {
+                base: from,
+                tip: to,
+                merge_base: None,
+            },
+            Some(Review::Branch { base, tip, .. }) => Review::Trees {
+                from: base,
+                to: tip,
+            },
+            Some(Review::Selection { oldest, newest }) => Review::Trees {
+                from: oldest,
+                to: newest,
+            },
+            _ => {
+                self.message = "Choose two commits or a branch comparison first.".into();
+                return;
+            }
+        };
+        self.t.focus = Focus::Graph;
+        self.review(req, w, cx);
+    }
     pub fn select(&mut self, row: usize, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !extend
             || self.t.working
@@ -38,7 +120,7 @@ impl Gitik {
         self.t.focus = Focus::Graph;
         self.t.selected_ref = None;
         self.info_visible = true;
-        self.t.list.scroll_to_item(row, ScrollStrategy::Nearest);
+        self.t.scroll_commit(row, ScrollStrategy::Nearest);
         self.review(
             Review::Selection {
                 oldest: self.t.commits[range.end - 1].oid.clone(),
@@ -49,12 +131,23 @@ impl Gitik {
         )
     }
     pub fn start_branch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.preview || self.writing || self.t.commits.is_empty() {
+        if self.busy || self.preview || self.writing() || self.t.commits.is_empty() {
             self.message = "Choose a verified commit to branch from.".into();
             return;
         }
-        let row = self.t.row;
-        self.select_centered(row, false, w, cx);
+        let row = if self.t.focus == Focus::Refs
+            && let Some(oid) = self.t.command_oid()
+        {
+            let Some(&row) = self.t.graph.positions.get(oid) else {
+                // A hidden or distant tip cannot anchor an inline input here.
+                self.run("Create branch at revision", w, cx);
+                return;
+            };
+            row
+        } else {
+            self.t.row
+        };
+        self.select_centered(row, self.t.focus == Focus::Refs, w, cx);
         let input = field("Branch name", String::new(), w, cx);
         input.update(cx, |input, cx| input.focus(w, cx));
         self.edit_branch = Some(BranchEdit {
@@ -103,7 +196,6 @@ impl Gitik {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = e.keystroke.key.as_str();
-        let ctrl = e.keystroke.modifiers.control || e.keystroke.modifiers.platform;
         if let Some(edit) = self.edit_branch.as_mut() {
             if edit.input.read(cx).is_composing() {
                 return true;
@@ -122,39 +214,9 @@ impl Gitik {
                 "escape" => self.pull_picker = None,
                 _ => return true,
             }
-        } else if let Some(log) = &self.activity {
-            if key == "escape" {
-                self.activity = None;
-                self.focus.focus(w, cx)
-            } else if ctrl && key == "f" {
-                log.search.update(cx, |v, cx| v.focus(w, cx))
-            } else if key == "f5" {
-                self.refresh_activity(cx)
-            } else {
-                return true;
-            }
-        } else if let Some(panel) = self.settings.as_ref() {
-            if key == "escape" {
-                self.settings = None;
-                self.focus.focus(w, cx)
-            } else if ctrl && key == "f" {
-                panel.search.update(cx, |v, cx| v.focus(w, cx))
-            } else if key == "tab" {
-                let current = panel.section;
-                self.preference_page(
-                    (current
-                        + if e.keystroke.modifiers.shift {
-                            preferences::SECTIONS.len() - 1
-                        } else {
-                            1
-                        })
-                        % preferences::SECTIONS.len(),
-                    w,
-                    cx,
-                )
-            } else {
-                return true;
-            }
+        } else if self.activity.is_some() || self.settings.is_some() {
+            self.panel_key(e, w, cx);
+            return true;
         } else {
             return false;
         }
@@ -167,7 +229,7 @@ impl Gitik {
 
 #[cfg(test)]
 mod tests {
-    use super::{Commit, Tab};
+    use super::{Commit, Review, Tab};
     #[test]
     fn inclusive_selection_both_directions_and_stale_rows() {
         let mut tab = Tab {
@@ -189,6 +251,14 @@ mod tests {
         tab.row = 5;
         assert!(tab.range_selected(5));
         assert_eq!(tab.selected_rows(), 4..6);
+        tab.request = Some(Review::Trees {
+            from: "4".into(),
+            to: "1".into(),
+        });
+        assert_eq!(tab.endpoint(4), Some("A"));
+        assert_eq!(tab.endpoint(1), Some("B"));
+        assert!(!tab.range_selected(2));
+        assert!(!tab.range_selected(5));
         tab.commits.truncate(3);
         assert!(tab.selected_rows().is_empty());
     }

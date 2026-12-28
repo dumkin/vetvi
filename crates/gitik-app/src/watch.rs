@@ -33,16 +33,24 @@ const MAX_DIRECTORIES: usize = 1024;
 const MAX_ENTRIES: usize = 32 * 1024;
 const MAX_NEW_DIRS: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub refs: bool,
     pub worktree: bool,
+    pub index: bool,
 }
 impl Changes {
+    pub fn merge(&mut self, update: Self) {
+        self.refs |= update.refs;
+        self.worktree |= update.worktree;
+        self.index |= update.index;
+    }
+
     fn from_bits(bits: u8) -> Self {
         Self {
             refs: bits & REFS != 0,
-            worktree: bits & (INDEX | FILES) != 0,
+            worktree: bits & FILES != 0,
+            index: bits & INDEX != 0,
         }
     }
 }
@@ -255,7 +263,11 @@ fn path_scope(repo: &Repo, path: &Path) -> u8 {
         let Some(first) = first.to_str() else {
             return ALL;
         };
-        if relative.extension().is_some_and(|ext| ext == "lock") || first.starts_with("tmp_") {
+        if relative.extension().is_some_and(|ext| ext == "lock")
+            || first.starts_with("tmp_")
+            || first.starts_with("gitik-undo-v1.sqlite3")
+            || relative.starts_with("refs/gitik/undo")
+        {
             return 0;
         }
         return match first {
@@ -405,6 +417,7 @@ mod tests {
             rx.try_recv().unwrap(),
             Changes {
                 refs: true,
+                index: true,
                 worktree: true
             }
         );

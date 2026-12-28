@@ -16,6 +16,25 @@ fn main() -> anyhow::Result<()> {
     repo.commit("e", "five", "fourth");
     let mut steps = rebase_steps(repo.root(), &base)?;
     assert_eq!(steps.len(), 4);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["update-ref", "refs/remotes/mirror/main", &steps[1].oid]);
+    let select = |rows: &[usize]| {
+        rebase_plan(
+            repo.root(),
+            "main".into(),
+            head.clone(),
+            RebaseFrom::Selection(rows.iter().map(|i| steps[*i].oid.clone()).collect()),
+        )
+    };
+    assert!(select(&[2, 0]).is_err());
+    assert!(select(&[0, 1]).is_err());
+    let draft = select(&[2, 1, 0])?;
+    assert_eq!(draft.steps, steps);
+    assert_eq!(draft.selected.len(), 3);
+    assert_eq!(draft.published.len(), 2);
+    assert_eq!(draft.messages[&steps[0].oid], "first");
+    repo.git(&["branch", &draft.backup]);
+    assert_ne!(draft.backup, select(&[2, 1, 0])?.backup);
     steps.swap(0, 1);
     steps[0].action = RebaseAction::Reword("renamed here".into());
     steps[1].action = RebaseAction::Fixup;
@@ -30,6 +49,8 @@ fn main() -> anyhow::Result<()> {
             backup: Some("backup".into()),
         },
     )?;
+    assert!(preview.check_checkout("stale", &head).is_err());
+    preview.check_checkout("main", &head)?;
     execute(preview)?;
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "combined");
     assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2");

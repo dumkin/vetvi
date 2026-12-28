@@ -96,5 +96,7 @@ pub(super) fn prepare(
         description,
         commands,
         confirm: None,
+        push_check: None,
+        init: None,
     })
 }

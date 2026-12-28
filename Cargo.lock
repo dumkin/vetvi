@@ -1945,8 +1945,11 @@ dependencies = [
  "image",
  "libc",
  "notify 8.2.2",
+ "regex",
  "reqwest",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "two-face",
@@ -1964,6 +1967,7 @@ name = "gitik-git"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "gitik-core",
  "libc",
  "rusqlite",
  "serde",
@@ -1971,6 +1975,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "unicode-normalization",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

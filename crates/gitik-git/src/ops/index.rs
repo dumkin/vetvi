@@ -53,6 +53,53 @@ pub struct ChangeChunk {
     patch: Arc<String>,
 }
 
+impl ChangeChunk {
+    /// Bind the action to the complete patch already shown by the reader.
+    /// This is an expectation only. Both plan and execution independently
+    /// load Git's patch and compare every byte before constructing the input.
+    pub fn from_preview(
+        preview: &crate::read::Patch,
+        path: PathBuf,
+        kind: ChangeKind,
+        number: usize,
+    ) -> Result<Self> {
+        ensure!(
+            !preview.truncated
+                && !preview.binary
+                && !preview.invalid_utf8
+                && preview.text.as_bytes() == preview.bytes,
+            "Partial changes need a complete UTF-8 patch."
+        );
+        let mut offsets = hunk_offsets(&preview.text)?;
+        let start = offsets
+            .nth(number)
+            .context("Hunk changed. Reload the file.")?;
+        let end = offsets.next().unwrap_or(preview.text.len());
+        Ok(Self {
+            text: preview.text[start..end].to_owned(),
+            number,
+            kind,
+            path,
+            patch: Arc::new(preview.text.clone()),
+        })
+    }
+}
+
+fn hunk_offsets(patch: &str) -> Result<impl Iterator<Item = usize> + '_> {
+    let mut hunks = patch.match_indices("\n@@ ").map(|(i, _)| i + 1).peekable();
+    let header = &patch[..*hunks.peek().context("No text changes to select.")?];
+    ensure!(
+        header
+            .lines()
+            .any(|s| s.starts_with("index ") && (s.ends_with(" 100644") || s.ends_with(" 100755")))
+            && !header.contains("/dev/null")
+            && !header.contains("\nold mode")
+            && !patch.contains("\ndiff --git "),
+        "Only a regular modified file supports partial changes."
+    );
+    Ok(hunks)
+}
+
 pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<ChangeChunk>> {
     let git = Git::new(root)?;
     safety::validate_path(&git.root, path)?;
@@ -89,20 +136,7 @@ pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<C
         "This patch is too large for line selection."
     );
     let patch = Arc::new(String::from_utf8(bytes).context("Select a UTF-8 text file")?);
-    let mut offsets = patch
-        .match_indices("\n@@ ")
-        .map(|(i, _)| i + 1)
-        .collect::<Vec<_>>();
-    let header = &patch[..*offsets.first().context("No text changes to select.")?];
-    ensure!(
-        header
-            .lines()
-            .any(|s| s.starts_with("index ") && (s.ends_with(" 100644") || s.ends_with(" 100755")))
-            && !header.contains("/dev/null")
-            && !header.contains("\nold mode")
-            && patch.matches("\ndiff --git ").count() == 0,
-        "Only a regular modified file supports partial changes."
-    );
+    let mut offsets = hunk_offsets(&patch)?.collect::<Vec<_>>();
     offsets.push(patch.len());
     Ok(offsets
         .windows(2)
@@ -200,7 +234,6 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             let dirty: HashSet<_> = s.dirty.iter().collect();
             let staged: HashSet<_> = s.staged.iter().collect();
             let untracked: HashSet<_> = s.untracked.iter().collect();
-            let mut input = Vec::new();
             for path in paths {
                 let tracked = dirty.contains(path) || staged.contains(path);
                 ensure!(
@@ -224,20 +257,11 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                         "Select individual files."
                     );
                 }
-                #[cfg(windows)]
-                let native = path
-                    .to_str()
-                    .context("Unsupported Git path")?
-                    .replace('\\', "/");
-                #[cfg(windows)]
-                input.extend_from_slice(native.as_bytes());
-                #[cfg(not(windows))]
-                input.extend_from_slice(path.as_os_str().as_encoded_bytes());
-                input.push(0);
             }
+            cmd = cmd.pathspecs(paths)?;
             if matches!(op, Stage(_)) {
                 let attrs = git.read_cmd(
-                    &Cmd::new(&["check-attr", "--stdin", "-z", "filter"]).input(&input),
+                    &Cmd::new(&["check-attr", "--stdin", "-z", "filter"]).input(&cmd.input),
                 )?;
                 if attrs
                     .split(|&b| b == 0)
@@ -257,13 +281,10 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                         .context("Git LFS is required to stage these files.")?;
                 }
             }
-            cmd = cmd
-                .arg("--pathspec-from-file=-")
-                .arg("--pathspec-file-nul")
-                .input(&input);
             let mut msg = format!(
-                "{action} {} file(s)\n{}",
+                "{action} {} {}\n{}",
                 paths.len(),
+                if paths.len() == 1 { "file" } else { "files" },
                 paths
                     .iter()
                     .map(|p| p.display().to_string())
@@ -318,7 +339,15 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
         Resolve { path, side } => {
             let stages =
                 git.read_cmd(&Cmd::new(&["ls-files", "--unmerged", "-z", "--"]).arg(path))?;
-            ensure!(!stages.is_empty(), "This path is no longer conflicted.");
+            let [_, ours, theirs] = conflict::present(&stages)?;
+            ensure!(
+                *side != Resolution::Ours || ours,
+                "Ours has no file. Review the other side or resolve as deleted."
+            );
+            ensure!(
+                *side != Resolution::Theirs || theirs,
+                "Theirs has no file. Review the other side or resolve as deleted."
+            );
             let cmd = match side {
                 Resolution::Ours | Resolution::Theirs => Cmd::new(&[
                     "restore",
@@ -330,15 +359,12 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                     "--worktree",
                     "--",
                 ]),
-                Resolution::Working => Cmd::new(&["add", "--"]),
+                Resolution::Working => {
+                    conflict::check_resolved(git, path)?;
+                    Cmd::new(&["add", "--"])
+                }
                 Resolution::Delete => {
-                    let deleted = stages
-                        .split(|&b| b == 0)
-                        .filter(|r| !r.is_empty())
-                        .filter(|r| r.windows(3).any(|t| t == b" 2\t" || t == b" 3\t"))
-                        .count()
-                        < 2;
-                    ensure!(deleted, "Neither side deleted this file.");
+                    ensure!(!ours || !theirs, "Neither side deleted this file.");
                     Cmd::new(&["rm", "--"])
                 }
             };
@@ -356,7 +382,11 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             };
             Prepared::new(summary, cmd.arg(path))
         }
-        SaveConflict { path, original, .. } => {
+        SaveConflict {
+            path,
+            original,
+            contents,
+        } => {
             ensure!(
                 s.unmerged && fs::symlink_metadata(git.root.join(path))?.is_file(),
                 "Choose a conflicting regular file."
@@ -366,9 +396,10 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 conflict_bytes(&git.root, path)? == *original,
                 "The file changed outside the editor or is binary."
             );
+            let state = conflict::remaining(git, path, contents)?;
             Prepared::new(
                 format!(
-                    "Save edited conflict result for {} without staging.",
+                    "Save edited conflict result for {} without staging.\n{state}",
                     path.display()
                 ),
                 Cmd::new(&["save"]),

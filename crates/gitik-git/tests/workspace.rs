@@ -79,7 +79,17 @@ fn selected_pull_policy_controls_divergence() {
         f.commit("local", "mine", "local");
         remote.commit("other", "theirs", "upstream");
         let before = f.git(&["rev-parse", "HEAD"]);
-        assert!(execute(plan(f.root(), Operation::Pull("origin".into())).unwrap()).is_err());
+        let err = execute(plan(f.root(), Operation::Pull("origin".into())).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Fetch completed") && err.contains("Fast-forward"),
+            "{err}"
+        );
+        assert_eq!(
+            f.git(&["rev-parse", "origin/main"]),
+            remote.git(&["rev-parse", "HEAD"])
+        );
         assert_eq!(f.git(&["rev-parse", "HEAD"]), before);
         let op = if merge {
             Operation::PullMerge("origin".into())

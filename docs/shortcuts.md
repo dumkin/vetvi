@@ -1,0 +1,85 @@
+# Keyboard workflows
+
+Hold **Ctrl** on Windows or Linux, or **⌘** on macOS, for 450 ms. Badges appear next to available controls. Release the modifier to hide them. To use a badge marked **W**, release the modifier and press W. For **Ctrl+B**, keep Ctrl down and press B. The badges use the first active binding. A small window may only have room for some of them.
+
+Press **?** or **F1** to search shortcuts by command, key, scope or ID. Commands for the current pane appear first. Select an entry to change its shortcut. **Ctrl+K** opens the command palette to run an action instead. **Shift+F10** opens actions for the selection.
+
+In this guide, use ⌘ for Ctrl and Option for Alt on macOS. The recent-tab switcher always uses Control. Shortcuts depend on focus. For instance, **S** solos a branch in the left pane, stages changes in the working tree and chooses Squash in a rebase plan. Text fields take priority while typing.
+
+## Get around
+
+Drafts belong to their own worktree, branch and operation. Gitik keeps a failed draft write in memory across tab switches. Use **Ctrl+K** and search for **Retry saving drafts** or use the warning bar. A temporary profile is session-only. Copy any messages you need before exiting.
+
+| Task | Default keys |
+| --- | --- |
+| Return to a recent tab | Hold Ctrl and press Tab, or Shift+Tab to go back. Release Ctrl to switch, Esc to cancel |
+| Find a repository, open a folder, start a new tab | Ctrl+P, Ctrl+O, Ctrl+T |
+| Pin a tab, close it, reopen a closed tab | Ctrl+Shift+K, Ctrl+W, Ctrl+Shift+T |
+| Cycle panes | F6 or Tab, add Shift to reverse |
+| Focus branches, graph, files or patch | Alt+1, Alt+2, Alt+3, Alt+4 |
+| Toggle the sidebar, inspector or file tree | Ctrl+1, Ctrl+2, Ctrl+3 |
+| Narrow or widen the sidebar | Ctrl+[ or Ctrl+], add Shift for the inspector |
+| Scale the UI, reset scale, reset layout | Ctrl+plus or Ctrl+minus, Ctrl+0, Ctrl+Shift+0 |
+| Go back or forward | Alt+Left, Alt+Right |
+| Open an editor, terminal or containing folder | Alt+E on a file, Alt+T, Alt+R |
+| Open Settings or Activity Logs | Ctrl+comma, Ctrl+Shift+L |
+| Select a section, search, return to results | Tab or Shift+Tab, Ctrl+F, Enter or Down |
+| Refresh the focused repository or log | F5 |
+
+On the repositories screen, type **/** to search. **P** pins the recent repository. **Ctrl+G** chooses a group. **Alt+F** fetches one repository and **Ctrl+Shift+F** opens group fetch. In a repository, **Ctrl+Shift+F** fetches its remotes directly. Use **Last fetch** in the palette for the result.
+
+## Browse and review
+
+- **Ctrl+B** finds a branch. **Enter** locates the selection. **Ctrl+Enter** in the branches pane requests checkout. **Space** changes visibility, **S** solos, **Shift+S** stops soloing and **Shift+A** shows all.
+- Use **Alt+1** and the arrows to highlight a branch. **F2** selects the new name for editing, **Ctrl+C** copies the tip ID and **Ctrl+Shift+B** starts a branch at that tip. These commands follow the highlighted row even before you press Enter. The command palette ranks exact titles first, so typing **Delete branch** selects the local action.
+- **J/K** or the arrows move by row. **Left** follows a first parent, **Alt+Down** chooses a parent and **Right** goes back or follows a child. **H** locates HEAD. **G** centers the lane.
+- **/** searches the focused pane. In the graph, try `path:src ref:main since:2025-01-01 author:"Alex Kim"`. Use real names from your history. **Alt+PageUp** loads newer rows around a distant result and **Ctrl+Home** returns to the top.
+- **Shift+arrows** extends a range. **Shift+Space** adds a selected commit. To compare exact trees, press **V** on the base, move to the target and press **=**. **Shift+V** swaps sides and **Alt+M** changes comparison mode.
+- **Enter** goes from a commit to files, then from a file to its patch. **N/P** changes files. **]** and **[** move by hunk. **D** switches split and unified views. **F** toggles file view. **Alt+C** expands context, **Alt+Shift+C** reduces it, **Alt+Z** toggles wrap and **Alt+L** chooses a language.
+- In a patch, **/** searches visible patch content and **Alt+Shift+F** searches the full file. Use **F3** and **Shift+F3** to repeat. **Alt+B** follows a line to its commit and **Alt+F** opens file history.
+- In split view choose a side with **Left/Right**. Select with Shift and the movement keys. **Ctrl+C** copies code. **Ctrl+Shift+C** copies patch lines with markers. **Ctrl+A** selects code in the active pane.
+- **Space** marks a file reviewed. **Alt+V** filters review progress. **Ctrl+Shift+E** resumes a review and **Shift+F5** updates it after refs move. **Esc** closes the patch. An active modal or search field takes precedence.
+
+## Make changes
+
+1. Press **W** for working changes. Select files or a folder. **S** stages and **U** unstages. In a modified text patch, these keys act on selected changed lines or the current hunk. These actions update the index directly. Check the selection and destination first.
+2. **X** or **Shift+X** acts on the entire open file. **Alt+H** or **Alt+U** acts on its hunk. Partial actions require a complete patch with whitespace visible. **Shift+S** and **Shift+U** act on all files. Use **Ctrl+Z** to review a supported undo and **Ctrl+Shift+Z** to review a redo.
+3. **C** focuses the message. **Ctrl+Shift+A** toggles amend and **Ctrl+Shift+J** toggles signing. Check the staged files and branch before pressing **Ctrl+Enter**. A normal unsigned commit on a branch can run immediately. If a preview appears, read the plan before confirming. **Esc** dismisses a preview. A command that has already started can still finish.
+4. **Ctrl+Shift+P** opens Before push. Confirm the branch and destination, especially when pull and push use different remotes. **Alt+Shift+P** changes the target. **Ctrl+Shift+Enter** checks the remote. If a push loses its reply, use **Check push result** before considering a retry.
+
+| Other work | Default keys |
+| --- | --- |
+| Switch, create a branch, create a tag | Ctrl+Shift+S, Ctrl+Shift+B, Alt+Shift+T |
+| Pull, choose the pull policy | Ctrl+Shift+D, Alt+Shift+D |
+| List, preview or add a worktree | Ctrl+Shift+W, Alt+W, Alt+Shift+W |
+| Stash, stash selected files, browse stashes, restore a file | Alt+S, Ctrl+S, Alt+Shift+S, Ctrl+Shift+U |
+| Merge, rebase, open interactive rebase | Ctrl+Shift+M, Ctrl+Shift+R, Ctrl+Shift+I |
+| Open the plan at a selection, squash, fix up | Shift+I, Shift+Q, Shift+X in the graph |
+| Reorder a step, pick, reword, edit, squash, fix up, drop | Alt+Up/Down, P/R/E/S/F/D |
+| Resolve the selected conflict, move by conflict | R in working files, Alt+Up/Down |
+| Choose ours, theirs, both, reverse order or base | Alt+1/2/3/4/5 in the resolver |
+| Toggle base or line view, save the result, use the working file, continue | Alt+B, Alt+L, Ctrl+S, Alt+6, Alt+Enter in the repository |
+
+Saving a conflict result and staging it are separate operations. Inspect the result before selecting **Use working file**. Check the meaning of each side during rebase.
+
+## Customize a profile
+
+Open **Settings → Keyboard → Assign** or pick a row in Shortcuts. Press a new combination to assign it. **Backspace** restores defaults. **Shift+Backspace** disables the binding. **Esc** cancels. Use **Open keymap** for multiple alternatives or a portable configuration. It opens `keymap.json` in your profile, creating a starter file when needed. For a profile started with `--profile DIR` the file is `DIR/keymap.json`.
+
+```json
+{
+  "version": 1,
+  "hints": { "enabled": true, "delay_ms": 250 },
+  "keys": {
+    "workspace": { "working_tree": ["w", "alt+9"] },
+    "remote": { "fetch_all": "mod+9" },
+    "changes": { "stage_all": null }
+  }
+}
+```
+
+- Put only the commands you want to change in this UTF-8 JSON file. Each ID has a group and a name. For `workspace.working_tree` nest `working_tree` under `workspace`. A string or array of up to eight shortcuts replaces the defaults. `null` or `[]` removes a binding. Removing an entry restores the assignment made in the UI, then the built-in default if there is no assignment.
+- Use `mod` for Ctrl or ⌘, `ctrl` for physical Control, `alt` for Alt or Option, and `shift` for Shift. Combine modifiers with a key such as `enter`, `space`, `pageup`, `f8`, `plus` or `/`. Ctrl+Alt stays available for AltGr. Core navigation and text editing have reserved keys. The same shortcut can have different meanings in disjoint scopes.
+- The hint delay accepts 100 through 3000 ms. Set `enabled` to `false` to disable badges. Shortcut help remains available.
+- Saving reloads the file. **Reload shortcuts** requests another read. An invalid update leaves the last valid map active. On startup Gitik falls back to the profile assignments and defaults. Check the error, including duplicate groups, unknown IDs and overlapping bindings. The file must be a regular file up to 128 KiB.
+- Run `gitik --default-keymap` for the built-in JSON with all IDs. Use `gitik --check-keymap FILE` to check a file against those defaults without opening a window or modifying a profile. The live reload also checks your in-app assignments. The CLI exits with status 1 on a rejected file.

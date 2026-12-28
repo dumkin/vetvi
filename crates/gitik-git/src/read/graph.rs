@@ -1,5 +1,6 @@
 use super::process::{Pipe, checked, git};
 use super::{Reference, clean_path, command, display, oid, refs, resolve, resolve_optional};
+mod window;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -7,6 +8,7 @@ use std::{
     io::{BufRead, Read},
     path::Path,
 };
+pub use window::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
@@ -20,7 +22,7 @@ pub struct Commit {
 }
 
 const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ci%x00%s%x00%ae";
-const LOG_OPTIONS: [&str; 7] = [
+pub(super) const LOG_OPTIONS: [&str; 7] = [
     "--no-patch",
     "--no-decorate",
     "--no-notes",
@@ -29,7 +31,70 @@ const LOG_OPTIONS: [&str; 7] = [
     "--encoding=UTF-8",
     "-z",
 ];
-const FIELD_LIMIT: usize = 1024 * 1024;
+pub(super) const FIELD_LIMIT: usize = 1024 * 1024;
+
+/// Read one NUL-terminated record. A clean EOF is only possible before
+/// the first field. Keep the scratch space across records and decode text
+/// only after a whole field has arrived, even for single-byte pipe reads.
+pub(super) fn log_record<'a, const N: usize>(
+    reader: &mut impl BufRead,
+    scratch: &'a mut Vec<u8>,
+) -> Result<Option<[&'a [u8]; N]>> {
+    scratch.clear();
+    let mut ends = [0; N];
+    for (i, end) in ends.iter_mut().enumerate() {
+        let n = reader
+            .by_ref()
+            .take(FIELD_LIMIT as u64 + 1)
+            .read_until(0, scratch)?;
+        if n == 0 && i == 0 {
+            return Ok(None);
+        }
+        ensure!(
+            n != 0 && scratch.last() == Some(&0),
+            "Truncated or oversized Git log field"
+        );
+        *end = scratch.len();
+    }
+    let mut start = 0;
+    Ok(Some(ends.map(|end| {
+        let field = &scratch[start..end - 1];
+        start = end;
+        field
+    })))
+}
+
+#[test]
+fn log_fields_survive_byte_boundaries_but_reject_all_partial_records() -> Result<()> {
+    use std::io::{BufReader, Cursor};
+    let oid = "a".repeat(64);
+    let record = format!("{oid}\0\0Ли\0yesterday\0見直す 🦀\0author@example.invalid\0");
+    let bytes = record.as_bytes();
+    let mut scratch = vec![];
+    let mut reader = BufReader::with_capacity(1, Cursor::new(bytes));
+    let c = parse_commit(log_record(&mut reader, &mut scratch)?.unwrap())?;
+    assert_eq!((&*c.author, &*c.subject), ("Ли", "見直す 🦀"));
+    assert!(log_record::<6>(&mut reader, &mut scratch)?.is_none());
+    for i in 1..bytes.len() {
+        assert!(
+            log_record::<6>(&mut &bytes[..i], &mut scratch).is_err(),
+            "{i}"
+        );
+    }
+    let mut search = bytes.to_vec();
+    search.extend_from_slice("正文\nтекст\0".as_bytes());
+    for split in 0..=search.len() {
+        let (a, b) = search.split_at(split);
+        let fields = log_record::<7>(&mut a.chain(b), &mut scratch)?.unwrap();
+        assert_eq!(fields[6], "正文\nтекст".as_bytes());
+        assert_eq!(fields[4], c.subject.as_bytes());
+    }
+    let mut too_long = vec![b'x'; FIELD_LIMIT + 1];
+    too_long.push(0);
+    assert!(log_record::<1>(&mut &too_long[..], &mut scratch).is_err());
+    assert_eq!(scratch.len(), FIELD_LIMIT + 1);
+    Ok(())
+}
 
 #[test]
 fn gravatar_keys_use_trimmed_lowercase_email() {
@@ -62,7 +127,7 @@ fn avatar_key(bytes: &[u8]) -> Option<[u8; 32]> {
     Some(Sha256::digest(email.to_lowercase().as_bytes()).into())
 }
 
-fn parse_commit(fields: [&[u8]; 6]) -> Result<Commit> {
+pub(super) fn parse_commit(fields: [&[u8]; 6]) -> Result<Commit> {
     let [hash, parents, author, date, subject, email] = fields;
     let id = std::str::from_utf8(hash)?;
     ensure!(oid(id), "Invalid commit object ID");
@@ -148,6 +213,10 @@ impl History {
         topo: bool,
         tips: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self> {
+        Self::start(root, topo, Self::input(tips)?, 0)
+    }
+
+    fn input<'a>(tips: impl IntoIterator<Item = &'a str>) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         let mut seen = HashSet::new();
         for tip in tips {
@@ -160,6 +229,10 @@ impl History {
                 data.push(b'\n');
             }
         }
+        Ok(data)
+    }
+
+    fn start(root: &Path, topo: bool, data: Vec<u8>, skip: usize) -> Result<Self> {
         if data.is_empty() {
             return Ok(Self {
                 pipe: None,
@@ -169,11 +242,15 @@ impl History {
             });
         }
         let mut cmd = command(root)?;
-        cmd.arg("log")
-            .args(LOG_OPTIONS)
-            .arg(FORMAT)
-            .arg(if topo { "--topo-order" } else { "--date-order" })
-            .args(["--stdin", "--"]);
+        cmd.arg("log").args(LOG_OPTIONS).arg(FORMAT).arg(if topo {
+            "--topo-order"
+        } else {
+            "--date-order"
+        });
+        if skip > 0 {
+            cmd.arg(format!("--skip={skip}"));
+        }
+        cmd.args(["--stdin", "--"]);
         Ok(Self {
             stashes: HashSet::new(),
             auxiliary: HashSet::new(),
@@ -206,41 +283,27 @@ impl History {
         self.pipe = None
     }
     pub fn page(&mut self, limit: usize) -> Result<Vec<Commit>> {
+        self.read_page(limit, usize::MAX)
+    }
+    /// A short buffer for the next screen before an idle walk is reaped.
+    /// Stop at a whole commit, even if its message crosses the byte budget.
+    pub fn reserve(&mut self) -> Result<Vec<Commit>> {
+        self.read_page(512, 512 * 1024)
+    }
+    fn read_page(&mut self, limit: usize, budget: usize) -> Result<Vec<Commit>> {
         let Some(pipe) = &mut self.pipe else {
             return Ok(vec![]);
         };
         let mut rows = Vec::with_capacity(limit.min(1024));
         let mut data = Vec::new();
-        while rows.len() < limit {
-            data.clear();
-            let mut lengths = [0; 6];
-            for (i, end) in lengths.iter_mut().enumerate() {
-                let n = pipe
-                    .output()?
-                    .by_ref()
-                    .take(FIELD_LIMIT as u64 + 1)
-                    .read_until(0, &mut data)?;
-                if n == 0 {
-                    pipe.finish(&[0])?;
-                    self.pipe = None;
-                    ensure!(i == 0, "Truncated Git history");
-                    return Ok(rows);
-                }
-                ensure!(
-                    data.last() == Some(&0),
-                    "Truncated or oversized Git log field"
-                );
-                *end = data.len();
-            }
-            let [a, b, c, d, e, f] = lengths;
-            let mut row = parse_commit([
-                &data[..a - 1],
-                &data[a..b - 1],
-                &data[b..c - 1],
-                &data[c..d - 1],
-                &data[d..e - 1],
-                &data[e..f - 1],
-            ])?;
+        let mut used = 0usize;
+        while rows.len() < limit && used < budget {
+            let Some(fields) = log_record(pipe.output()?, &mut data)? else {
+                pipe.finish(&[0])?;
+                self.pipe = None;
+                return Ok(rows);
+            };
+            let mut row = parse_commit(fields)?;
             if self.stashes.contains(&row.oid) {
                 self.auxiliary.extend(row.parents.iter().skip(1).cloned());
                 row.parents.truncate(1);
@@ -248,6 +311,7 @@ impl History {
             if self.auxiliary.contains(&row.oid) && !self.explicit.contains(&row.oid) {
                 continue;
             }
+            used = used.saturating_add(data.len());
             rows.push(row);
         }
         Ok(rows)
@@ -276,6 +340,24 @@ pub struct Details {
     pub committer: String,
     pub committer_email: String,
     pub committed: String,
+}
+
+/// Preserve embedded line breaks and backslashes in an editable commit message.
+pub fn commit_message(root: &Path, id: &str) -> Result<String> {
+    ensure!(oid(id), "A full commit ID is required");
+    let mut cmd = command(root)?;
+    cmd.args([
+        "log",
+        "--no-show-signature",
+        "--no-patch",
+        "-1",
+        "--format=%B",
+        id,
+        "--",
+    ]);
+    Ok(String::from_utf8(checked(&mut cmd)?)?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
 }
 
 pub fn details(root: &Path, revision: &str) -> Result<Details> {
@@ -339,30 +421,25 @@ pub(super) fn read_details(
 }
 
 pub fn search(root: &Path, query: &str, limit: usize) -> Result<Vec<Commit>> {
-    let refs = refs(root)?;
-    let head = resolve_optional(root, "HEAD")?;
-    let mut walk = History::from_refs(root, false, head.as_deref(), &refs)?;
-    let query = query.to_lowercase();
-    let names: HashSet<_> = refs
-        .iter()
-        .filter(|r| r.full_name.to_lowercase().contains(&query))
-        .map(|r| &r.oid)
-        .collect();
-    let mut found = vec![];
-    while !walk.finished() && found.len() < limit {
-        let rows = walk.page(256)?;
-        found.extend(
-            rows.into_iter()
-                .filter(|c| {
-                    c.oid.starts_with(&query)
-                        || names.contains(&c.oid)
-                        || c.subject.to_lowercase().contains(&query)
-                        || c.author.to_lowercase().contains(&query)
-                })
-                .take(limit - found.len()),
-        );
+    if limit == 0 {
+        return Ok(vec![]);
     }
-    Ok(found)
+    let query = super::HistoryFilter {
+        text: query.into(),
+        ..Default::default()
+    };
+    Ok(super::search_history(root, &query, limit, &super::SearchProgress::default())?.commits)
+}
+
+// A pinned object needs no separate rev-parse process. Let the command that
+// consumes it perform the commit type check and tag peeling. Symbolic user
+// input still goes through strict single-revision validation.
+fn commit_argument(root: &Path, revision: &str) -> Result<String> {
+    if oid(revision) {
+        Ok(format!("{revision}^{{commit}}"))
+    } else {
+        resolve(root, revision)
+    }
 }
 
 pub fn file_history(root: &Path, revision: &str, path: &str, limit: usize) -> Result<Vec<Commit>> {
@@ -374,7 +451,7 @@ pub fn file_history_bytes(
     path: &[u8],
     limit: usize,
 ) -> Result<Vec<Commit>> {
-    let id = resolve(root, revision)?;
+    let id = commit_argument(root, revision)?;
     let mut cmd = command(root)?;
     cmd.arg("log")
         .args(LOG_OPTIONS)
@@ -393,8 +470,30 @@ pub fn blame(root: &Path, revision: &str, path: &str, line: usize) -> Result<Com
     blame_bytes(root, revision, path.as_bytes(), line)
 }
 pub fn blame_bytes(root: &Path, revision: &str, path: &[u8], line: usize) -> Result<Commit> {
+    let id = commit_argument(root, revision)?;
+    blame_at(root, Some(id), path, line, None)?.context("Line has no commit")
+}
+
+/// Attribute exactly the version being viewed (index or disk), even if there
+/// are insertions before this line. An all-zero OID is an uncommitted change.
+pub fn blame_contents(
+    root: &Path,
+    path: &[u8],
+    line: usize,
+    bytes: Vec<u8>,
+) -> Result<Option<Commit>> {
+    ensure!(!bytes.contains(&0), "Cannot annotate binary content");
+    blame_at(root, None, path, line, Some(bytes))
+}
+
+fn blame_at(
+    root: &Path,
+    revision: Option<String>,
+    path: &[u8],
+    line: usize,
+    bytes: Option<Vec<u8>>,
+) -> Result<Option<Commit>> {
     ensure!(line != 0, "Line numbers start at 1");
-    let id = resolve(root, revision)?;
     let mut cmd = command(root)?;
     cmd.args([
         "blame",
@@ -402,25 +501,31 @@ pub fn blame_bytes(root: &Path, revision: &str, path: &[u8], line: usize) -> Res
         "--no-textconv",
         "-L",
         &format!("{line},{line}"),
-        &id,
-        "--",
-    ])
-    .arg(clean_path(path)?);
-    let data = checked(&mut cmd)?;
+    ]);
+    if let Some(id) = revision {
+        cmd.arg(id);
+    } else {
+        cmd.args(["--contents", "-"]);
+    }
+    cmd.arg("--").arg(clean_path(path)?);
+    let data = super::process::capture(&mut cmd, bytes, 16 * 1024 * 1024, &[0])?.bytes;
     let id = std::str::from_utf8(
         data.split(|&b| b == b' ')
             .next()
             .context("Missing blame result")?,
     )?;
     ensure!(oid(id), "Invalid blame result");
-    Ok(details(root, id)?.commit)
+    if id.bytes().all(|b| b == b'0') {
+        return Ok(None);
+    }
+    Ok(Some(details(root, id)?.commit))
 }
 
 pub fn file_at(root: &Path, revision: &str, path: &str) -> Result<Vec<u8>> {
     file_at_bytes(root, revision, path.as_bytes())
 }
 pub fn file_at_bytes(root: &Path, revision: &str, path: &[u8]) -> Result<Vec<u8>> {
-    let id = resolve(root, revision)?;
+    let id = commit_argument(root, revision)?;
     let mut spec = std::ffi::OsString::from(format!("{id}:"));
     spec.push(clean_path(path)?);
     let out = super::process::capture(
