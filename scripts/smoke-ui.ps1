@@ -519,7 +519,8 @@ try {
     if ($diagnostics.Wait(1000)) {
         Set-Content -LiteralPath (Join-Path $out 'stderr.log') -Value $diagnostics.Result -Encoding utf8
     }
-    [ordered]@{ build = (Get-FileHash -LiteralPath $exe).Hash; fixture = $fixtureHead
+    [ordered]@{ schema_version = 2; build = (Get-FileHash -LiteralPath $exe).Hash; fixture = $fixtureHead
+        hints = $Hints.IsPresent; workspace = $Workspace.IsPresent
         frames = $events; process_exited = $app.HasExited; theme = $Theme; extended = $Extended.IsPresent
         exit_code = if ($app.HasExited) { $app.ExitCode } else { $null } } | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $out 'capture.json') -Encoding utf8

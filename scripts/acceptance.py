@@ -226,11 +226,31 @@ def windows_report(folder, candidate, ui, install, conflict=None, review=None, s
     digest = package.sha256(candidate / "manifest.json")
     build = f'{stem}-{digest[:16]}'
     frames = capture["frames"]
+    observed = {frame["frame"] for frame in frames}
+    schema = capture.get("schema_version", 1)
+    require(schema in (1, 2), "unsupported Windows capture version")
     required = {"00-trust.png", "01-graph.png", "02-commit.png", "03-files.png",
                 "04-diff.png", "05-worktree.png", "06-commands.png"}
-    if capture["extended"]:
-        required.update({"04a-compare.png", "05a-unstaged.png", "05b-file-actions.png",
-                         "05c-actions.png", "05d-rebase-form.png", "05e-rebase-plan.png"})
+    # Legacy captures may predate the close checkpoint and optional switch metadata.
+    if schema == 2 or "04-closed.png" in observed:
+        required.add("04-closed.png")
+    command = "scripts/smoke-ui.ps1 -Theme " + capture["theme"]
+    groups = {
+        "Extended": {"04a-compare.png", "05a-unstaged.png", "05b-file-actions.png",
+                     "05c-actions.png", "05d-rebase-form.png", "05e-rebase-plan.png"},
+        "Hints": {"hints-before.png", "hints-held.png", "hints-released.png", "shortcuts.png"},
+        "Workspace": {"01a-range.png", "01b-Create-branch.png", "01b-Pull-mode.png",
+                      "01b-Activity-logs.png", "01b-Settings.png", "01c-appearance.png", "01d-history.png"},
+    }
+    for switch, group in groups.items():
+        enabled = capture.get(switch.lower())
+        if schema == 1 and switch != "Extended":
+            enabled = bool(observed & group)
+        require(isinstance(enabled, bool), f"missing capture flag {switch}")
+        if enabled:
+            required.update(group)
+            command += " -" + switch
+    require(required <= observed, f"missing capture frames: {sorted(required - observed)}")
     images = []
     for frame in frames:
         name = frame["frame"]
@@ -259,7 +279,6 @@ def windows_report(folder, candidate, ui, install, conflict=None, review=None, s
                 and len(set(f["sha256"] for f in frames)) >= 5
                 and all(f["sampled_colors"] >= 6 for f in frames)
                 and capture["exit_code"] == 0 and capture["process_exited"])
-    command = "scripts/smoke-ui.ps1 -Theme " + capture["theme"] + (" -Extended" if capture["extended"] else "")
     variant("QA-06", "native-window-capture", command,
             "Capture each checkpoint from the demo and close the client normally.",
             f'{len(frames)} captured frames. Client exit code {capture["exit_code"]}. '

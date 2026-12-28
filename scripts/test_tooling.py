@@ -125,6 +125,42 @@ class Acceptance(Isolated):
         with self.assertRaisesRegex(ValueError, "binary mismatch"):
             acceptance.windows_report(self.root / "mixed", candidate, ui, installer_log)
 
+    def test_windows_capture_preserves_optional_groups(self):
+        candidate, ui, installer_log, _ = self.windows_candidate()
+        file = ui / "capture.json"
+        data = json.loads(file.read_text("utf-8"))
+        base = list(data["frames"])
+        for label in ("04-closed", "hints-before", "hints-held", "hints-released", "shortcuts",
+                      "01a-range", "01b-Create-branch", "01b-Pull-mode", "01b-Activity-logs",
+                      "01b-Settings", "01c-appearance", "01d-history"):
+            path = ui / f"{label}.png"
+            path.write_bytes(label.encode())
+            data["frames"].append({"frame": path.name, "sha256": package.sha256(path), "sampled_colors": 20})
+
+        def report(label):
+            package.as_json(file, data)
+            acceptance.windows_report(self.root / label, candidate, ui, installer_log)
+
+        report("legacy")
+        data.update(schema_version=2, hints=True, workspace=True)
+        report("current")
+        self.assertTrue((self.root / "current/evidence/04-closed.png").exists())
+        data["hints"] = False
+        with self.assertRaisesRegex(ValueError, "unexpected frame"):
+            report("unexpected")
+        data["hints"] = True
+        data["frames"].pop()
+        with self.assertRaisesRegex(ValueError, "missing capture frames"):
+            report("incomplete")
+        closed = next(f for f in data["frames"] if f["frame"] == "04-closed.png")
+        data["frames"] = [*base, closed]
+        data["workspace"] = False
+        with self.assertRaisesRegex(ValueError, "missing capture frames"):
+            report("missing-group")
+        data.update(hints=False, frames=base)
+        with self.assertRaisesRegex(ValueError, "04-closed"):
+            report("missing-close")
+
     def test_versioned_review_requires_the_expected_side_and_files(self):
         first = acceptance.demo_path_id("crates/app/src/files.rs")
         second = acceptance.demo_path_id("crates/review/src/progress.rs")
