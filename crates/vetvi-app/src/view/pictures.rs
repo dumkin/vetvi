@@ -44,7 +44,12 @@ pub(crate) fn available(t: &Tab, title: &str) -> Option<bool> {
         return Some(image.is_some_and(|i| i.difference.is_some()));
     }
     match title {
-        "Fit image" | "Actual pixels" | "Zoom image in" | "Zoom image out" => Some(image.is_some()),
+        "Fit image" | "Actual pixels" | "Zoom image in" | "Zoom image out" | "Image options"
+        | "Pixel grid" => Some(image.is_some()),
+        "Center slider" => Some(
+            image.is_some_and(|i| i.difference.is_some())
+                && matches!(t.reader.picture.mode, Display::Blend | Display::Wipe),
+        ),
         "Zoom to changes" => Some(image.is_some_and(|i| i.region.is_some())),
         "Find in patch"
         | "Search full file"
@@ -136,6 +141,7 @@ enum Drag {
 pub(crate) struct Viewer {
     mode: Display,
     amount: f32,
+    grid: bool,
     camera: Camera,
     drag: Option<Drag>,
     // Keep the cursor's own viewport for wheel and double-click zoom, even
@@ -149,6 +155,7 @@ impl Default for Viewer {
         Self {
             mode: Display::Pair,
             amount: 0.5,
+            grid: false,
             camera: Camera::default(),
             drag: None,
             layout: Default::default(),
@@ -170,11 +177,20 @@ impl Viewer {
             }
             "Zoom image in" => self.zoom(None, 1.25, None),
             "Zoom image out" => self.zoom(None, 0.8, None),
+            "Pixel grid" => self.toggle_grid(),
+            "Center slider" => self.amount = 0.5,
             _ => {
                 if let Some(m) = MODES.iter().find(|m| m.3 == k) {
                     self.mode = m.0;
                 }
             }
+        }
+    }
+
+    fn toggle_grid(&mut self) {
+        self.grid = !self.grid;
+        if self.grid && self.camera.zoom.is_none_or(|z| z < GRID_ZOOM) {
+            self.zoom(Some(GRID_ZOOM), 1., None);
         }
     }
 
@@ -260,6 +276,37 @@ impl Viewer {
     }
 }
 
+const GRID_ZOOM: f32 = 8.;
+
+impl Vetvi {
+    pub(crate) fn image_options(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let viewer = &self.t.reader.picture;
+        let options = [
+            "Zoom image in",
+            "Zoom image out",
+            "Zoom to changes",
+            "Pixel grid",
+            "Center slider",
+        ]
+        .into_iter()
+        .filter(|name| available(&self.t, name) == Some(true))
+        .map(|name| {
+            let mut label = self.binding_label(name);
+            if name == "Pixel grid" {
+                let title = if viewer.grid {
+                    "Hide pixel grid"
+                } else {
+                    "Show pixel grid at 800%+"
+                };
+                label = label.replacen(name, title, 1);
+            }
+            (label, Action::Run(name))
+        })
+        .collect();
+        self.context_menu("Image options", options, w, cx);
+    }
+}
+
 pub(super) fn toolbar(
     viewer: &Viewer,
     image: &Preview,
@@ -286,24 +333,40 @@ pub(super) fn toolbar(
     }
     let zoom = viewer.camera.zoom;
     bar.child(fill())
-        .when(width > 505., |v| {
-            v.child(tool("zoom-out", "", "Zoom image out", c, cx))
-                .child(
-                    mono(zoom.map_or_else(|| "Fit".into(), |z| format!("{:.0}%", z * 100.)))
-                        .text_center()
-                        .w(px(46.))
-                        .text_color(rgb(c.muted)),
-                )
-                .child(tool("zoom-in", "", "Zoom image in", c, cx))
+        .when_some(zoom.filter(|&z| width > 530. && z != 1.), |v, z| {
+            v.child(mono(format!("{:.0}%", z * 100.)).text_color(rgb(c.muted)))
         })
         .child(
-            tool("scan", "", "Fit image", c, cx).when(zoom.is_none(), |v| {
+            tool(
+                "scan",
+                if width > 465. { "Fit" } else { "" },
+                "Fit image",
+                c,
+                cx,
+            )
+            .aria_toggled(zoom.is_none().into())
+            .when(zoom.is_none(), |v| {
                 v.text_color(rgb(c.link)).bg(rgb(c.select))
             }),
         )
         .child(
-            tool("", "1:1", "Actual pixels", c, cx).when(zoom == Some(1.), |v| {
-                v.text_color(rgb(c.link)).bg(rgb(c.select))
+            tool("", "100%", "Actual pixels", c, cx)
+                .aria_toggled((zoom == Some(1.)).into())
+                .when(zoom == Some(1.), |v| {
+                    v.text_color(rgb(c.link)).bg(rgb(c.select))
+                }),
+        )
+        .child(
+            tool_help(
+                "settings-2",
+                "",
+                "Image options",
+                "Zoom, pixel grid and slider",
+                c,
+                cx,
+            )
+            .when(viewer.grid && zoom.is_some_and(|z| z >= GRID_ZOOM), |v| {
+                v.text_color(rgb(c.accent))
             }),
         )
 }
@@ -413,6 +476,23 @@ fn panel(
                 ),
             )
         })
+        .when(
+            viewer.grid && camera.zoom.is_some_and(|z| z >= GRID_ZOOM),
+            |v| {
+                let (width, height) = (image.width, image.height);
+                v.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, w, _| {
+                            let layout = camera.layout(bounds, w.scale_factor(), width, height);
+                            paint::pixel_grid(w, layout);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            },
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -623,6 +703,12 @@ pub(super) fn view(
             if let Some(warning) = &image.warning {
                 description += &format!(". {warning}");
             }
+            if let Some(z) = viewer.camera.zoom {
+                description += &format!(". Zoom {:.0} percent", z * 100.);
+                if viewer.grid && z >= GRID_ZOOM {
+                    description += ". Pixel grid";
+                }
+            }
             v.role(Role::Image)
                 .accessibility_id("diff.image")
                 .aria_label(description)
@@ -752,6 +838,20 @@ mod tests {
             assert!((layout.image.left() - layout.viewport.left()).abs() < px(0.5));
             assert!((layout.image.bottom() - layout.viewport.bottom()).abs() < px(0.5));
         }
+    }
+
+    #[test]
+    fn pixel_grid_starts_at_eight_times_and_preserves_closer_inspection() {
+        let mut viewer = Viewer::default();
+        viewer.toggle_grid();
+        assert!(viewer.grid);
+        assert_eq!(viewer.camera.zoom, Some(8.));
+        viewer.toggle_grid();
+        assert!(!viewer.grid);
+        assert_eq!(viewer.camera.zoom, Some(8.));
+        viewer.camera.zoom = Some(16.);
+        viewer.toggle_grid();
+        assert_eq!(viewer.camera.zoom, Some(16.));
     }
 
     #[test]

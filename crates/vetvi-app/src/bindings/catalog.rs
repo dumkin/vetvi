@@ -492,6 +492,9 @@ pub const CATALOG: &[Command] = &[
     command("diff.image_region", "Zoom to changes", PATCH, "shift+z"),
     command("diff.image_in", "Zoom image in", PATCH, "plus"),
     command("diff.image_out", "Zoom image out", PATCH, "-"),
+    command("diff.image_options", "Image options", PATCH, ""),
+    command("diff.image_grid", "Pixel grid", PATCH, ""),
+    command("diff.image_center", "Center slider", PATCH, ""),
     command("diff.close", "Back to graph", PATCH, "escape"),
 
     // operation

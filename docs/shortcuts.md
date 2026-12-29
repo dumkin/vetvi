@@ -73,6 +73,8 @@ Use the book button beside **Path / Tree** or press **Alt+A** to start **Continu
 | **+**, **−** | Zoom in or out without changing the application font size |
 | **0**, **Z**, **Shift+Z** | Fit the image, show actual pixels, or zoom to the changed area |
 
+**Image options** offers precise zoom steps, a pixel grid and a way to center the slider. Turning on the grid zooms in to at least 800%. Zoom out to hide the lines temporarily. The grid follows both sides and does not affect the pixel count.
+
 Scroll to zoom at the pointer, drag to pan and double-click to switch between fit and actual pixels. A single changed pixel has coordinates relative to the top left, which is (0, 0). Opening a new, deleted or unchanged image shows one version. **N** and **P** still move between files.
 
 Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It aligns both images at the top left without stretching either one. Pixels outside both images are excluded. The preview supports PNG, JPEG, WebP, GIF, BMP and ICO. Each side is limited to 16 MiB. The shared canvas must fit within 12 million pixels and 8192 pixels per edge. LFS pointers stay local. Animation, metadata and higher bit depth still need separate review.

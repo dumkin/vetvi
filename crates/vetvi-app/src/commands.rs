@@ -1824,6 +1824,10 @@ impl Vetvi {
     }
     pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(available) = view::pictures::available(&self.t, k) {
+            if available && k == "Image options" {
+                self.image_options(w, cx);
+                return;
+            }
             if available && let Some(image) = self.t.reader.summary.image.as_ref() {
                 self.t.reader.picture.command(k, image);
                 self.t.focus = Focus::Diff;

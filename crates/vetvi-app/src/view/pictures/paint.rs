@@ -74,6 +74,32 @@ pub(super) fn draw(w: &mut Window, layout: Layout, clip: Bounds<Pixels>, image: 
 
 pub(super) const MARKER: u32 = 0xff407c;
 
+/// Draw only visible boundaries. Cost scales with the number of visible
+/// rows and columns, even when the source is a very large bitmap.
+pub(super) fn pixel_grid(w: &mut Window, l: Layout) {
+    let visible = l.image.intersect(&l.viewport);
+    let step = px(l.scale);
+    let stroke = px(1. / l.density);
+    let lines = |origin: Pixels, start: Pixels, end: Pixels| {
+        let first = (f32::from(start - origin) / l.scale).ceil().max(1.) as u32;
+        let last = (f32::from(end - origin) / l.scale).ceil() as u32;
+        (first..last).map(move |n| origin + step * n as f32)
+    };
+    let shade = rgba(0x12182464);
+    for x in lines(l.image.left(), visible.left(), visible.right()) {
+        w.paint_quad(gpui::fill(
+            Bounds::new(point(x, visible.top()), size(stroke, visible.size.height)),
+            shade,
+        ));
+    }
+    for y in lines(l.image.top(), visible.top(), visible.bottom()) {
+        w.paint_quad(gpui::fill(
+            Bounds::new(point(visible.left(), y), size(visible.size.width, stroke)),
+            shade,
+        ));
+    }
+}
+
 /// A very small difference can disappear completely during minification.
 /// Mark the outside of the affected area, keeping its pixels unobstructed.
 pub(super) fn locate_change(w: &mut Window, l: Layout, r: Region) {
