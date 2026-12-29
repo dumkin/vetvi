@@ -396,6 +396,28 @@ fn rename_blame_and_binary() {
     );
     assert_eq!(blame(root, "HEAD", "new [name]", 1).unwrap().oid, old);
     let contents = b"inserted\nfirst\nsecond\nthird\n".to_vec();
+    let committed =
+        line_origins(root, b"new [name]", BlameSource::Commit("HEAD".into()), 3).unwrap();
+    assert_eq!(committed.credit(1).unwrap().oid, old);
+    let local = line_origins(
+        root,
+        b"new [name]",
+        BlameSource::Contents(contents.clone()),
+        4,
+    )
+    .unwrap();
+    assert!(local.credit(1).is_none());
+    assert_eq!(local.credit(2).unwrap().oid, old);
+    assert_eq!(local.credit(4).unwrap().oid, old);
+    assert!(
+        line_origins(
+            root,
+            b"new [name]",
+            BlameSource::Contents(contents.clone()),
+            3
+        )
+        .is_err()
+    );
     assert!(
         blame_contents(root, b"new [name]", 1, contents.clone())
             .unwrap()

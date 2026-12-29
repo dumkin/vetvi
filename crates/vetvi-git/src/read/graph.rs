@@ -1,7 +1,9 @@
 use super::process::{Pipe, checked, git};
 use super::{Reference, clean_path, command, display, oid, refs, resolve, resolve_optional};
+mod origins;
 mod window;
 use anyhow::{Context, Result, ensure};
+pub use origins::*;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
