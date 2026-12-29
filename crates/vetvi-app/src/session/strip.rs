@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum OpenMode {
     #[default]
     Normal,
+    /// An explicit WIP destination overrides a previously selected commit.
+    Changes,
     Separate,
     Join,
 }
@@ -65,7 +67,7 @@ impl TabStrip {
 
     pub fn record(&mut self, loc: &read::Location, key: &str, mode: OpenMode) {
         let separate = match mode {
-            OpenMode::Normal => self
+            OpenMode::Normal | OpenMode::Changes => self
                 .sites
                 .iter()
                 .any(|s| s.root == loc.root && s.key == key && s.separate),
@@ -253,6 +255,24 @@ mod tests {
         assert!(!db.trusted(&paths[1], "b"));
         db.set("tabs/worktrees", "invalid").unwrap();
         assert_eq!(TabStrip::load(&db, &paths, true).groups.len(), 3);
+    }
+
+    #[test]
+    fn opening_changes_does_not_merge_a_separate_worktree_tab() {
+        let a = loc("atlas", "atlas/.git");
+        let b = loc("map", "atlas/.git");
+        let paths = [a.root.clone(), b.root.clone()];
+        let mut strip = TabStrip::default();
+        strip.record(&a, "a", OpenMode::Normal);
+        strip.record(&b, "b", OpenMode::Separate);
+        strip.record(&b, "b", OpenMode::Changes);
+        strip.rebuild(&paths, true);
+        assert_eq!(strip.groups.len(), 2);
+        strip.record(&b, "b", OpenMode::Join);
+        strip.record(&a, "a", OpenMode::Changes);
+        strip.rebuild(&paths, true);
+        assert_eq!(strip.groups.len(), 1);
+        assert_eq!(strip.groups[0].current, a.root);
     }
 
     #[test]

@@ -2337,7 +2337,7 @@ impl Vetvi {
             "Worktree changes" => self.changes_picker(w, cx),
             "Open previewed worktree" => {
                 if let Some(preview) = &self.t.linked {
-                    self.open(preview.work.root.clone(), w, cx);
+                    self.open_mode(preview.work.root.clone(), session::OpenMode::Changes, w, cx);
                 } else {
                     self.tree_overview(w, cx);
                 }

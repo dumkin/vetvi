@@ -60,6 +60,28 @@ fn tree_action(tab: &Tab, tree: &read::Worktree, oid: &str) -> Action {
     }
 }
 
+fn tree_button(
+    tab: &Tab,
+    tree: &read::Worktree,
+    i: usize,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
+    let label = tab.tree_description(tree);
+    button(
+        ("tree-label", i),
+        tree_action(tab, tree, &tab.commits[i].oid),
+        c,
+        cx,
+    )
+    .h(px(21.))
+    .aria_label(format!("Worktree {label}"))
+    .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .text_color(rgb(c.link))
+    .child(icon(if tree.locked { "lock" } else { "network" }))
+}
+
 // The same chip is used in the history row and in the expanded stack.
 // Keep the anchor in window coordinates so the list can overlap graph lanes.
 pub(crate) struct ExpandedRefs {
@@ -365,26 +387,20 @@ fn labels_cell(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            return cell.child(
-                label_group(i, cx).child(
-                    button(
-                        ("tree-label", i),
-                        tree_action(&s.t, tree, &commit.oid),
-                        c,
-                        cx,
-                    )
-                    .h(px(21.))
-                    .px(px(4.))
-                    .gap(px(3.))
-                    .text_size(px(12.))
-                    .text_color(rgb(c.link))
-                    .aria_label(format!("Worktree {}", tree.path.display()))
-                    .flex_shrink(1.)
-                    .overflow_hidden()
-                    .child(icon("network"))
-                    .child(txt(name)),
-                ),
-            );
+            let more = visible_trees(&s.t, &commit.oid).count().saturating_sub(1);
+            return cell
+                .child(
+                    tree_button(&s.t, tree, i, c, cx)
+                        .px(px(4.))
+                        .gap(px(3.))
+                        .text_size(px(12.))
+                        .flex_shrink(1.)
+                        .overflow_hidden()
+                        .child(txt(name)),
+                )
+                .when(more > 0, |v| {
+                    v.child(label_group(i, cx).child(txt(format!("+{more}"))))
+                });
         }
         if let Some(stash) = stash {
             return cell.child(
@@ -431,20 +447,14 @@ fn labels_cell(
         line().id(("ref-set", i)).max_w_full().h_full()
     };
     if let Some(linked) = linked {
-        chips = chips.child(
-            button(
-                ("linked-tree", i),
-                tree_action(&s.t, linked, &commit.oid),
-                c,
-                cx,
-            )
-            .w(px(18.))
-            .px_0()
-            .h(px(21.))
-            .justify_center()
-            .aria_label(format!("Worktree {}", linked.path.display()))
-            .text_color(rgb(c.link))
-            .child(icon("network")),
+        // The hover stack is anchored to the refs. Including the worktree
+        // in that anchor puts a branch button over it before mouse-up.
+        cell = cell.child(
+            tree_button(&s.t, linked, i, c, cx)
+                .w(px(18.))
+                .flex_shrink_0()
+                .px_0()
+                .justify_center(),
         );
     }
     chips = chips.child(draggable(
@@ -868,7 +878,7 @@ fn work_row(
         .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
             if e.click_count() >= 2 {
-                s.open(path.clone(), w, cx);
+                s.open_mode(path.clone(), session::OpenMode::Changes, w, cx);
             } else {
                 s.inspect_tree(path.clone(), w, cx);
             }
@@ -897,7 +907,7 @@ fn work_row(
         .child(
             button(
                 ("open-dirty-tree", visual),
-                Action::Worktree(work.path.clone()),
+                Action::OpenWorktree(work.path.clone(), session::OpenMode::Changes),
                 c,
                 cx,
             )

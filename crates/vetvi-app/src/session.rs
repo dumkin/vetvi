@@ -231,6 +231,9 @@ impl Vetvi {
             .restore_navigation(&self.db.get(&format!("navigation/{key}")));
         self.draft.update(cx, |v, cx| v.set_value("", w, cx));
         w.set_window_title(&format!("{} — Vetvi", name(&path)));
+        if mode == OpenMode::Changes && !loc.bare {
+            self.show_changes(true, w, cx);
+        }
         self.reload(loc, w, cx)
     }
     // Coalesce invalidations while a menu or write owns the current snapshot.
@@ -1165,6 +1168,9 @@ impl Vetvi {
         self.review(Review::Commit { oid, parent }, w, cx);
     }
     pub fn working(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_changes(false, w, cx);
+    }
+    fn show_changes(&mut self, reopening: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.t.bare() {
             self.message = Tab::BARE_HINT.into();
             return;
@@ -1178,8 +1184,10 @@ impl Vetvi {
         if self.t.stale {
             self.t.status = None;
             self.t.stale = false;
-            self.read_status(w, cx);
-            self.message.clear();
+            if !reopening {
+                self.read_status(w, cx);
+                self.message.clear();
+            }
         }
         self.next_review();
         self.next_patch();
@@ -1192,7 +1200,7 @@ impl Vetvi {
             self.t.file = 0;
         }
         self.t.working = true;
-        if self.t.status.is_some() {
+        if !reopening && self.t.status.is_some() {
             self.schedule_line_stats(w, cx);
         }
         if self.t.current_work().is_some() {
