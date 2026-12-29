@@ -992,7 +992,8 @@ impl Vetvi {
         panel
     }
     fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
-        let editable = self.t.can_edit_hunk(self.ignore);
+        use gpui_kit::base::A11yDisabledExt;
+        let show_controls = self.t.show_hunk_controls(self.ignore);
         let reader = &mut self.t.reader;
         reader.columns = reader.metrics.widths[match self.prefs.tab {
             2 => 0,
@@ -1003,7 +1004,11 @@ impl Vetvi {
             width / 2. - 84.
         } else {
             width - 134.
-        } - if editable { patch::EDIT_GUTTER } else { 0. };
+        } - if show_controls {
+            patch::EDIT_GUTTER
+        } else {
+            0.
+        };
         let ts = cx.text_system();
         let advance = ts
             .em_advance(ts.resolve_font(&font(mono_font())), px(self.font))
@@ -1117,10 +1122,25 @@ impl Vetvi {
                     .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx)),
             );
         }
+        if t.working && t.stale {
+            head = head.child(
+                tool_help(
+                    "refresh-cw",
+                    if width > 440. { "Reload" } else { "" },
+                    "Refresh",
+                    "Working tree changed. Reload to review the latest version before editing.",
+                    c,
+                    cx,
+                )
+                .aria_label("Working tree changed. Reload this preview")
+                .text_color(rgb(c.gold))
+                .bg(rgb(tint(c.panel, c.gold, 10)))
+                .when(width > 820., |v| v.child("· Read only")),
+            );
+        }
         if width > 590.
             && t.working
             && !t.collision
-            && !t.stale
             && t.patch.is_some()
             && t.explorer.selected_files.is_empty()
             && t.focus == Focus::Diff
@@ -1133,14 +1153,20 @@ impl Vetvi {
             } else {
                 ("Unstage file", "minus", c.gold)
             };
-            head = head.child(
+            let control = if t.stale {
+                controls::stale_button("diff-index-file", command, c)
+            } else {
                 button_base("diff-index-file", Action::Run(command), c, cx)
                     .aria_label(command)
-                    .child(icon(glyph))
-                    .child(command)
                     .text_color(rgb(color))
                     .bg(rgb(tint(c.panel, color, 10)))
-                    .hover(move |v| v.bg(rgb(tint(c.panel, color, 20)))),
+                    .hover(move |v| v.bg(rgb(tint(c.panel, color, 20))))
+            };
+            head = head.child(
+                control
+                    .child(icon(glyph))
+                    .child(command)
+                    .a11y_disabled(t.stale),
             );
         }
         head = head.child(tool("x", "", "Back to graph", c, cx).aria_label("Close diff"));
@@ -1318,10 +1344,18 @@ impl Vetvi {
                 })
                 .when(width <= 600., |v| v.child(fill()))
                 .when(
-                    editable && t.patch_selection(self.split).is_some() && width > 600.,
+                    show_controls && t.patch_selection(self.split).is_some() && width > 600.,
                     |v| {
                         let action = t.patch_action(self.split, mode == Some(Mode::Staged));
-                        v.child(btn(action, action, c, cx))
+                        if t.stale {
+                            v.child(
+                                controls::stale_button(action, action, c)
+                                    .child(action)
+                                    .a11y_disabled(true),
+                            )
+                        } else {
+                            v.child(btn(action, action, c, cx))
+                        }
                     },
                 );
         }
@@ -1362,20 +1396,6 @@ impl Vetvi {
         let mut container = col().flex_1().overflow_hidden().child(head).child(controls);
         if let Some(find) = &t.reader.find {
             container = container.child(self.patch_find_bar(find, width, c, cx));
-        }
-        if t.working && t.stale {
-            container = container.child(
-                line()
-                    .h(px(34.))
-                    .flex_shrink_0()
-                    .gap_2()
-                    .px_2()
-                    .bg(rgb(c.panel))
-                    .text_color(rgb(c.gold))
-                    .child(icon("triangle-alert"))
-                    .child(txt("Working tree changed. This preview is read only.").flex_1())
-                    .child(tool("refresh-cw", "Reload", "Refresh", c, cx)),
-            );
         }
         if let Some(image) = image {
             return container.child(pictures::view(t, image, (from, to), width, c, cx));

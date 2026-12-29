@@ -185,9 +185,10 @@ impl Tab {
             })
     }
     fn can_edit_hunk(&self, ignore_whitespace: bool) -> bool {
-        !self.stale
-            && self.explorer.selected_files.is_empty()
-            && self.regular_patch(ignore_whitespace)
+        !self.stale && self.show_hunk_controls(ignore_whitespace)
+    }
+    fn show_hunk_controls(&self, ignore_whitespace: bool) -> bool {
+        self.explorer.selected_files.is_empty() && self.regular_patch(ignore_whitespace)
     }
     fn regular_patch(&self, ignore_whitespace: bool) -> bool {
         self.working

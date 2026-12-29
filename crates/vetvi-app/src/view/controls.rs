@@ -185,6 +185,27 @@ pub(super) fn button(
     button_base(id, a, c, cx).hover(move |s| s.bg(rgb(c.hover)))
 }
 
+/// Keep the action in place while an external change is being verified.
+/// Never attach its click handler to the disabled element.
+pub(super) fn stale_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    c: Paint,
+) -> Stateful<Div> {
+    line()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_description("Working tree changed. Reload before editing.")
+        .h(px(CONTROL_HEIGHT))
+        .rounded(px(4.))
+        .px_2()
+        .gap(px(6.))
+        .text_color(rgb(c.muted))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .tooltip(|w, cx| Tooltip::new("Working tree changed. Reload before editing.").build(w, cx))
+}
+
 /// GPUI permits one hover style per element. Variants with their own
 /// background start here instead of overriding the default hover twice.
 pub(super) fn button_base(

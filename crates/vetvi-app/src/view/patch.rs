@@ -2,6 +2,7 @@ use super::controls::CodeContrast;
 use super::*;
 use crate::commands::{PatchEdit, PatchTarget};
 use crate::source::{self, DisplayLine, Selection, Site};
+use gpui_kit::base::A11yDisabledExt;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 struct Hit {
@@ -266,7 +267,7 @@ impl Vetvi {
         &self,
         visual: usize,
         width: f32,
-        editable: bool,
+        show_controls: bool,
         c: Paint,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -417,22 +418,28 @@ impl Vetvi {
                         .px_3()
                         .text_color(rgb(if head { c.link } else { c.muted })),
                 );
-                if head && editable {
+                if head && show_controls {
                     let control = |key: &'static str, action, glyph, title: &'static str, color| {
-                        button_base((key, i), edit(action), c, cx)
+                        let button = if t.stale {
+                            controls::stale_button((key, i), title, c)
+                        } else {
+                            button_base((key, i), edit(action), c, cx)
+                                .text_color(rgb(color))
+                                .bg(rgb(tint(c.bg, color, 10)))
+                                .hover(move |v| v.bg(rgb(tint(c.bg, color, 24))))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+                        };
+                        button
                             .aria_label(title)
                             .text_size(px(12.))
                             .h(px(height - 2.))
                             .px(px(6.))
                             .gap_1()
                             .mr_1()
-                            .text_color(rgb(color))
-                            .bg(rgb(tint(c.bg, color, 10)))
-                            .hover(move |v| v.bg(rgb(tint(c.bg, color, 24))))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(icon(glyph))
                             .when(width > 448., |v| v.child(title))
-                            .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+                            .a11y_disabled(t.stale)
                     };
                     if !staged {
                         cell = cell.child(control(
@@ -467,9 +474,9 @@ impl Vetvi {
                     .h_full()
                     .border_r_1()
                     .border_color(rgb(c.edge));
-                if editable {
+                if show_controls {
                     let mut slot = line().w(px(EDIT_GUTTER)).justify_center();
-                    if matches!(l.kind, '+' | '-') {
+                    if !t.stale && matches!(l.kind, '+' | '-') {
                         let group = SharedString::from(format!("edit-line-{id}"));
                         let title = if staged {
                             "Unstage this line"
@@ -701,9 +708,9 @@ impl Vetvi {
             "patch",
             t.reader.wrap.len(t.diff.count(self.split)),
             cx.processor(move |s, range: Range<usize>, _, cx| {
-                let editable = s.t.can_edit_hunk(s.ignore);
+                let controls = s.t.show_hunk_controls(s.ignore);
                 range
-                    .map(|i| s.patch_line(i, width, editable, c, cx))
+                    .map(|i| s.patch_line(i, width, controls, c, cx))
                     .collect::<Vec<_>>()
             }),
         )

@@ -482,6 +482,18 @@ mod tests {
     }
 
     #[test]
+    fn external_edit_keeps_the_gutter_and_controls_without_enabling_their_commands() {
+        let mut tab = editable();
+        let target = PatchTarget::new(&tab.diff, false, 0, PatchEdit::Hunk);
+        assert!(tab.can_edit_hunk(false));
+        tab.stale = true;
+        assert!(tab.show_hunk_controls(false));
+        assert!(!tab.can_edit_hunk(false));
+        assert!(target.select(&mut tab, false, false).is_none());
+        assert!(!tab.show_hunk_controls(true));
+    }
+
+    #[test]
     fn partial_controls_follow_the_git_mode_of_the_patch() {
         let mut tab = editable();
         let mut file = modified_file(&tab);
