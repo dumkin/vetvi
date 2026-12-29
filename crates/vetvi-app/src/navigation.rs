@@ -130,6 +130,7 @@ pub struct Nav {
     pub retarget: bool,
     pub generation: u64,
     pub status: HashMap<PathBuf, String>,
+    pub drafts: HashMap<PathBuf, &'static str>,
     shown: HashSet<String>,
     pub editing: Option<String>,
     scan: u64,
@@ -746,6 +747,7 @@ impl Vetvi {
                             "Unavailable"
                         };
                         s.t.work.remove(&path);
+                        s.t.nav.drafts.remove(&path);
                         s.t.nav.status.insert(path, label.into());
                         s.scan_next(scan, queue, w, cx);
                         return;
@@ -764,20 +766,32 @@ impl Vetvi {
                         );
                         read::discover_trusted(&loc)?;
                         let status = read::status(&loc.root)?;
-                        Ok((loc.root, key, status))
+                        let operation = read::operation(&loc.root).ok().flatten();
+                        Ok((loc.root, key, status, operation))
                     },
                     move |s, r, w, cx| {
                         if s.t.nav.scan != scan {
                             return;
                         }
+                        s.t.nav.drafts.remove(&path);
                         let text = match r {
-                            Ok((root, key, status))
-                                if s.t.worktrees.iter().any(|t| {
-                                    t.path == path
-                                        && t.head == status.head
-                                        && t.branch == status.branch
-                                }) =>
+                            Ok((root, key, status, operation))
+                                if s.db.trusted(&root, &key)
+                                    && s.t.worktrees.iter().any(|t| {
+                                        t.path == path
+                                            && t.head == status.head
+                                            && t.branch == status.branch
+                                    }) =>
                             {
+                                if let Some(hint) = drafts::saved_hint(
+                                    &s.db,
+                                    &s.unsaved_drafts,
+                                    &key,
+                                    &status,
+                                    operation.as_deref(),
+                                ) {
+                                    s.t.nav.drafts.insert(path.clone(), hint);
+                                }
                                 s.t.work.insert(
                                     path.clone(),
                                     wip::Work::new(&path, &root, &key, &status),
@@ -814,8 +828,12 @@ impl Vetvi {
                 } else {
                     ("Open", Action::Worktree(tree.path.clone()))
                 };
+                let draft = self
+                    .tree_draft(tree, cx)
+                    .map(|d| format!("   ·   {d}"))
+                    .unwrap_or_default();
                 (
-                    format!("{verb}   ·   {}", self.t.tree_description(tree)),
+                    format!("{verb}{draft}   ·   {}", self.t.tree_description(tree)),
                     action,
                 )
             })

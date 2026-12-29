@@ -109,6 +109,7 @@ impl Vetvi {
         let mut metric = String::new();
         let mut more: Option<(&str, &str, Action)> = None;
         let mut locked = false;
+        let mut draft = None;
         let ico = match row.kind {
             Kind::Group(symbol) => {
                 label = label.to_uppercase();
@@ -199,6 +200,10 @@ impl Vetvi {
                     format!("{branch} · {label}")
                 };
                 details = self.t.tree_description(tree);
+                draft = self.tree_draft(tree, cx);
+                if let Some(hint) = draft {
+                    details.push_str(&format!("   ·   {hint}"));
+                }
                 locked = tree.locked;
                 if let Some(preview) = self.t.preview_tree(tree) {
                     more = Some(("git-compare", "Preview changes", preview));
@@ -345,6 +350,9 @@ impl Vetvi {
                     .flex_1()
                     .min_w_0(),
             )
+            .when(draft.is_some(), |v| {
+                v.child(line().text_color(rgb(c.link)).child(icon("pencil")))
+            })
             .when(locked, |v| v.child(icon("lock")));
         let hover_control = |ctrl: Stateful<Div>| {
             ctrl.opacity(0.)

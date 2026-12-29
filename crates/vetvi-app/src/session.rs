@@ -300,6 +300,7 @@ impl Vetvi {
         self.t.activate_pending = false;
         self.t.nav.loaded = 0;
         self.t.nav.status.clear();
+        self.t.nav.drafts.clear();
         self.t.history.anchor = self.t.graph_anchor();
         // Keep the last verified row at its current height while revisiting
         // a warm tab. Only fresh, identity-checked reads can authorize writes.

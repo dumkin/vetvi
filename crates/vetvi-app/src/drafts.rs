@@ -24,7 +24,42 @@ fn slot(
     format!("draft-v2/{worktree}/{kind}/{scope}")
 }
 
+/// Read only scoped keys for the verified checkout. No draft text is stored
+/// in the sidebar or copied to another worktree's editor.
+pub(super) fn saved_hint(
+    db: &Profile,
+    unsaved: &profile::Unsaved,
+    key: &str,
+    status: &read::Status,
+    operation: Option<&str>,
+) -> Option<&'static str> {
+    let saved = |amend| {
+        let id = slot(
+            key,
+            status.branch.as_deref(),
+            status.head.as_deref(),
+            operation,
+            amend,
+        );
+        unsaved.read(db, &id).is_ok_and(|s| !s.trim().is_empty())
+    };
+    if saved(false) {
+        Some("Draft")
+    } else if operation.is_none() && status.head.is_some() && saved(true) {
+        Some("Amend draft")
+    } else {
+        None
+    }
+}
+
 impl Vetvi {
+    pub fn tree_draft(&self, tree: &read::Worktree, cx: &App) -> Option<&'static str> {
+        if self.t.current_tree(tree) {
+            return (self.draft_key.is_some() && !self.draft.read(cx).value().trim().is_empty())
+                .then_some(if self.amend { "Amend draft" } else { "Draft" });
+        }
+        self.t.nav.drafts.get(&tree.path).copied()
+    }
     pub fn persist_draft(&mut self, cx: &App) {
         if let Some(key) = self.draft_key.clone() {
             let value = self.draft.read(cx).value();
@@ -122,6 +157,33 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{HashSet, Profile, slot};
+    #[test]
+    fn worktree_hint_only_reads_the_matching_branch_head_and_operation() {
+        let db = Profile::open(None).unwrap();
+        let pending = super::profile::Unsaved::default();
+        let mut status = super::read::Status::default();
+        status.head = Some("abc".into());
+        let hint = |status: &super::read::Status, op: Option<&str>| {
+            super::saved_hint(&db, &pending, "a", status, op)
+        };
+        db.set(&slot("b", None, Some("abc"), None, false), "sibling")
+            .unwrap();
+        db.set(&slot("a", None, Some("def"), None, false), "detached")
+            .unwrap();
+        assert!(hint(&status, None).is_none());
+        db.set(&slot("a", None, Some("abc"), None, true), "fix")
+            .unwrap();
+        assert_eq!(hint(&status, None), Some("Amend draft"));
+        status.branch = Some("release".into());
+        assert!(hint(&status, None).is_none());
+        db.set(
+            &slot("a", Some("release"), Some("abc"), Some("merge"), false),
+            "merge",
+        )
+        .unwrap();
+        assert!(hint(&status, None).is_none());
+        assert_eq!(hint(&status, Some("merge")), Some("Draft"));
+    }
     #[test]
     fn drafts_follow_branch_and_worktree_but_amends_follow_commit() {
         let first = slot("a", Some("feature/foo"), Some("012"), None, false);
