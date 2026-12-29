@@ -1,11 +1,40 @@
 //! Paint the image, pixel marker and wipe handle in a shared coordinate system.
 use super::*;
+use std::ops::Range;
+
+const MAX_QUADS: usize = 24_576;
+
+/// Large screenshots and difference masks often need only a few quads per
+/// scanline. Charge one per run of equal pixels, with an early exit for
+/// photographic content. Never scan the off-screen part of the texture.
+fn fits_draw_budget(data: &[u8], width: usize, xs: Range<usize>, ys: Range<usize>) -> bool {
+    let area = xs.len() * ys.len();
+    if area <= MAX_QUADS {
+        return true;
+    }
+    if area > 524_288 {
+        return false;
+    }
+    let mut left = MAX_QUADS.saturating_sub(ys.len());
+    for y in ys {
+        let row = &data[(y * width + xs.start) * 4..(y * width + xs.end) * 4];
+        for pair in row.windows(8).step_by(4) {
+            if pair[..4] != pair[4..] {
+                if left == 0 {
+                    return false;
+                }
+                left -= 1;
+            }
+        }
+    }
+    true
+}
 
 // The default GPU sampler blends neighbors. Under a loupe a single changed
 // pixel should have hard edges. Limit work to a small visible crop, merging
 // equal pixels in a row without allocating another magnified bitmap.
 fn magnify(w: &mut Window, l: Layout, clip: Bounds<Pixels>, image: &RenderImage) -> bool {
-    if l.scale * l.density < 8. {
+    if l.scale * l.density < GRID_ZOOM {
         return false;
     }
     let Some(data) = image.as_bytes(0) else {
@@ -24,7 +53,7 @@ fn magnify(w: &mut Window, l: Layout, clip: Bounds<Pixels>, image: &RenderImage)
         l.image.top(),
         dims.height.0 as usize,
     );
-    if xs.len() * ys.len() > 24_576 {
+    if !fits_draw_budget(data, width, xs.clone(), ys.clone()) {
         return false;
     }
     let at =
@@ -145,5 +174,28 @@ pub(super) fn divider(w: &mut Window, b: Bounds<Pixels>, edge: Pixels, c: Paint)
     }
     if let Ok(path) = glyph.build() {
         w.paint_path(path, rgb(c.bg));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fits_draw_budget;
+
+    #[test]
+    fn large_masks_are_crisp_and_noisy_images_stay_bounded() {
+        let mut frame = vec![0u8; 480 * 270 * 4];
+        for row in frame.as_chunks_mut::<{ 480 * 4 }>().0 {
+            row[34 * 4..40 * 4].fill(255);
+        }
+        assert!(fits_draw_budget(&frame, 480, 0..480, 0..270));
+        for (i, p) in frame.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if i % 480 >= 240 {
+                p[0] = i as u8;
+            }
+        }
+        assert!(fits_draw_budget(&frame, 480, 0..240, 14..240));
+        assert!(!fits_draw_budget(&frame, 480, 0..480, 0..270));
+        assert!(fits_draw_budget(&frame, 480, 256..352, 0..256));
+        assert!(!fits_draw_budget(&frame, 480, 256..352, 0..257));
     }
 }
