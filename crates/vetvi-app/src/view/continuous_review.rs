@@ -124,6 +124,9 @@ impl Vetvi {
         let page = section.page.as_deref();
         let base = base
             .role(Role::ListItem)
+            .when(c.reader, |v| {
+                v.accessibility_id(format!("continuous.{}.{}", section.file, offset))
+            })
             .aria_selected(selected)
             .when(selected && c.focus == Some(Focus::Diff), |v| {
                 v.aria_active_descendant()
@@ -214,6 +217,16 @@ impl Vetvi {
             );
             return base
                 .pl(px(36.))
+                .when(c.reader, |v| {
+                    v.aria_label(
+                        if note.is_empty() {
+                            "Loading changes…"
+                        } else {
+                            note
+                        }
+                        .to_owned(),
+                    )
+                })
                 .text_color(rgb(c.muted))
                 .when(selected, |v| v.bg(rgb(c.select)))
                 .hover(move |v| v.bg(rgb(c.hover)))
@@ -243,6 +256,14 @@ impl Vetvi {
         };
         let rendered = source::DisplayLine::new(raw, 0, self.prefs.tab).text;
         base.bg(rgb(background))
+            .when(c.reader, |v| {
+                v.aria_label(patch::spoken_line(
+                    Some(code),
+                    true,
+                    code.kind != '-',
+                    false,
+                ))
+            })
             .hover(move |v| v.bg(rgb(tint(background, c.link, 14))))
             .gap_2()
             .child(label(code.old))

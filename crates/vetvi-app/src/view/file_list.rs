@@ -269,7 +269,7 @@ impl Vetvi {
                             }),
                         )
                     })
-                    .child(changes::file(&self.t, item, self.tree, pos, c))
+                    .child(changes::file(self, item, pos, c))
                     .when(self.marked(i) || self.t.progress.changed(i), |v| {
                         let limited = self.t.progress.limits(i).is_some();
                         v.child(

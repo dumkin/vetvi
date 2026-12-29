@@ -258,7 +258,7 @@ impl Vetvi {
             card = card.child(
                 line()
                     .id("file-menu-heading")
-                    .role(Role::Label)
+                    .role(Role::Heading)
                     .aria_label(hint.clone())
                     .accessibility_id("inspector.file.menu")
                     .px_2()

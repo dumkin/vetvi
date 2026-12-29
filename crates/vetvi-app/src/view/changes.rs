@@ -73,15 +73,9 @@ pub(super) fn paths(old: &str, new: &str, tree: bool, c: Paint) -> Div {
         })
 }
 
-pub(super) fn file(
-    t: &Tab,
-    item: &FileItem,
-    tree: bool,
-    position: usize,
-    c: Paint,
-) -> Stateful<Div> {
+pub(super) fn file(s: &Vetvi, item: &FileItem, position: usize, c: Paint) -> Stateful<Div> {
+    let (t, tree) = (&s.t, s.tree);
     let (glyph, change, color) = Change::from_status(item.status).presentation(c);
-    let path = t.file_label(item);
     let detail = if item.collision {
         "Path collision · Review index paths"
     } else {
@@ -91,7 +85,10 @@ pub(super) fn file(
         .id(("file-name", position))
         .gap_1()
         .flex_1()
-        .tooltip(move |w, cx| Tooltip::new(format!("{path} · {detail}")).build(w, cx));
+        .when(s.menu.is_none(), |v| {
+            let path = t.file_label(item);
+            v.tooltip(move |w, cx| Tooltip::new(format!("{path} · {detail}")).build(w, cx))
+        });
     if let Some(from) = t.previous_path(item) {
         if item.status == 'C' {
             row = row.child(line().text_color(rgb(color)).child(icon(glyph)));

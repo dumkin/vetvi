@@ -739,7 +739,7 @@ impl Vetvi {
     }
 }
 
-fn spoken_line(
+pub(super) fn spoken_line(
     line: Option<&vetvi_core::diff::Line>,
     split: bool,
     right: bool,
