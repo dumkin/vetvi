@@ -161,7 +161,9 @@ struct Caret {
     selection: Option<source::Selection>,
     pan: usize,
     scroll: Point<Pixels>,
-    #[serde(default)]
+    // Earlier builds stored a viewport-relative fraction in "top".
+    // Retain their exact pixel offset instead of using it as a line.
+    #[serde(default, rename = "viewport")]
     top: Option<Viewport>,
     #[serde(default)]
     source: Option<(bool, usize)>,
@@ -180,10 +182,13 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    fn capture(t: &Tab) -> Option<Self> {
+    fn capture(t: &Tab, split: bool) -> Option<Self> {
         let code = t.code.0.borrow();
-        let height = f32::from(code.last_item_size?.item.height);
-        if height <= 0. {
+        let rows = t.reader.wrap.len(t.diff.count(split));
+        // UniformList stores the viewport in item and the whole virtual
+        // list in contents. Divide by the *visual* count, including wraps.
+        let height = f32::from(code.last_item_size?.contents.height) / rows.max(1) as f32;
+        if rows == 0 || !height.is_finite() || height <= 0. {
             return None;
         }
         let at = (-f32::from(code.base_handle.offset().y) / height).max(0.);
@@ -301,7 +306,7 @@ impl Vetvi {
                     selection: t.reader.selection,
                     pan: t.pan,
                     scroll: t.code.0.borrow().base_handle.offset(),
-                    top: Viewport::capture(t),
+                    top: Viewport::capture(t, self.split),
                     source: if t.reader.full.is_some() {
                         Some(t.source_position(self.split))
                     } else {
@@ -766,6 +771,36 @@ mod tests {
         assert!(code.deferred_scroll_to_item.is_none());
         assert_eq!(code.base_handle.offset().y, px(-51. * 24.));
         assert_eq!((tab.cursor, tab.anchor), (81, Some(81)));
+    }
+
+    #[test]
+    fn capture_derives_one_row_from_the_content_even_when_the_viewport_is_tall() {
+        let mut tab = Tab {
+            diff: Diff::parse(&format!(
+                "@@ -1,95 +1,95 @@\n{}",
+                " rule_082 = False\n".repeat(95)
+            ))
+            .into(),
+            ..Tab::default()
+        };
+        let measure = |rows: usize, offset: f32| {
+            let mut code = tab.code.0.borrow_mut();
+            let size = code.last_item_size.get_or_insert_default();
+            size.item.height = px(962.);
+            size.contents.height = px(22. * rows as f32);
+            code.base_handle.set_offset(point(px(0.), px(-offset)));
+        };
+        measure(96, 51.5 * 22.);
+        let saved = Viewport::capture(&tab, false).unwrap();
+        assert_eq!((saved.row, saved.fragment), (51, 0));
+        assert_eq!(saved.offset(&tab.reader.wrap, 20., 96).y, px(-1030.));
+        tab.reader.wrap.update(&tab.diff, false, 10, 4);
+        let visual = tab.reader.wrap.visual(81) + 1;
+        measure(tab.reader.wrap.len(96), visual as f32 * 22.);
+        let saved = Viewport::capture(&tab, false).unwrap();
+        assert_eq!((saved.row, saved.fragment), (81, 1));
+        tab.reader.wrap.update(&tab.diff, false, 0, 4);
+        assert_eq!(saved.offset(&tab.reader.wrap, 22., 96).y, px(-81. * 22.));
     }
 
     #[test]
