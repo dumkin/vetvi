@@ -320,6 +320,22 @@ fn parent_index_recovery_leaves_nested_edits_alone_but_checks_the_gitlink() -> R
     assert_eq!(fs::read_to_string(token)?, "another edit\n");
     assert_eq!(r.git(&["show", ":tracked"]), "new");
     assert_eq!(r.git(&["rev-parse", ":module"]), linked);
+    // Reviewed operations also use the same scope on both sides of the
+    // write, even when the previous history entry had a different scope.
+    ops::execute(ops::plan(
+        root,
+        CreateTag {
+            name: "reviewed".into(),
+            target: "HEAD".into(),
+            message: None,
+            sign: false,
+        },
+    )?)?;
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert!(r.git(&["tag", "-l"]).is_empty());
+    ops::execute(ops::plan(root, Unstage(vec!["tracked".into()]))?)?;
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert_eq!(r.git(&["show", ":tracked"]), "new");
     r.git(&[
         "-C",
         "module",

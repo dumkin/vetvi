@@ -258,7 +258,7 @@ impl Snapshot {
     }
 
     pub fn read(git: &Git, op: &Operation) -> Result<Self> {
-        Self::capture(git, op, None).map(|(snapshot, _)| snapshot)
+        Self::capture(git, op, None, None).map(|(snapshot, _)| snapshot)
     }
 
     /// Pinning Undo objects can invoke a reference hook after verification.
@@ -286,8 +286,10 @@ impl Snapshot {
     pub(super) fn capture(
         git: &Git,
         op: &Operation,
-        after: Option<(&Snapshot, &mut undo::Start)>,
+        before: Option<&Snapshot>,
+        journal: Option<&mut undo::Start>,
     ) -> Result<(Self, Option<DisplayStatus>)> {
+        let after = before.zip(journal);
         let display = after.is_some();
         const REFS: &[&str] = &[
             "for-each-ref",
@@ -390,7 +392,13 @@ impl Snapshot {
             s.parent_only = links && s.builtin_index && op.index_only();
             local = s.builtin_index && !has_filters(config) && (!links || s.parent_only);
         }
-        if matches!(op, Operation::Undo | Operation::Redo) {
+        if let Some(before) = before
+            && !display
+        {
+            // A reviewed operation captures its postcondition with the neutral
+            // Undo operation, before adding the new step to the journal.
+            s.parent_only = before.parent_only;
+        } else if matches!(op, Operation::Undo | Operation::Redo) {
             s.parent_only = undo::parent_only(&s.git_dir, matches!(op, Operation::Redo))?;
         }
         let status = &[

@@ -804,7 +804,8 @@ fn apply_checked(
             let (now, status) = Snapshot::capture(
                 git,
                 observed,
-                display.then_some((before, &mut start)),
+                Some(before),
+                display.then_some(&mut start),
             )
             .with_context(|| {
                 format!(
