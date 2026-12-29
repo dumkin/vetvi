@@ -1,6 +1,5 @@
 //! Rows shared by the working tree and read-only comparisons.
 use super::*;
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 fn line_stats(stat: read::LineStat, c: Paint) -> Div {
     let numbers = line().gap_1().justify_end();
@@ -56,20 +55,8 @@ impl Vetvi {
                     .filter_map(|pos| s.file_row(first + pos, width, c, cx))
                     .collect::<Vec<_>>()
             }),
-        )
-        .track_scroll(scroll)
-        .size_full();
-        div().relative().flex_1().min_h_0().child(entries).child(
-            Scrollbar::vertical(scroll)
-                .mode(ScrollbarMode::Always)
-                .styles(|style| {
-                    style
-                        .track(|t| t.bg(transparent_black()).width(px(8.)))
-                        .thumb(|t| t.bg(rgb(tint(c.panel, c.muted, 32))).width(px(4.)))
-                        .thumb_hover(|t| t.bg(rgb(c.muted)).width(px(6.)))
-                        .thumb_active(|t| t.bg(rgb(c.link)).width(px(6.)))
-                }),
-        )
+        );
+        controls::list_viewport(("file-scroll", usize::from(staged)), entries, scroll, c)
     }
 
     fn file_row(

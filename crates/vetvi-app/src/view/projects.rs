@@ -441,9 +441,7 @@ impl Vetvi {
             "recent",
             n,
             cx.processor(move |s, range, _, cx| s.project_rows(c, wide, roomy, range, cx)),
-        )
-        .track_scroll(&self.projects.scroll)
-        .size_full();
+        );
         let filter = self
             .projects
             .filter
@@ -532,7 +530,12 @@ impl Vetvi {
                             .child("Open a local repository or clone one to get started."),
                     )
                 })
-                .child(div().flex_1().min_h_0().child(rows)),
+                .child(controls::list_viewport(
+                    "projects-scroll",
+                    rows,
+                    &self.projects.scroll,
+                    c,
+                )),
         )
     }
 }

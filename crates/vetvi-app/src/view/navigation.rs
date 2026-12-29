@@ -429,9 +429,7 @@ impl Vetvi {
                     })
                     .collect::<Vec<_>>()
             }),
-        )
-        .track_scroll(&self.t.explorer.scroll)
-        .size_full();
+        );
         let n = self
             .t
             .status
@@ -520,7 +518,12 @@ impl Vetvi {
                 tool("git-graph", "Commit graph", "Commit graph", c, cx)
                     .when(!self.t.working, |v| v.bg(rgb(c.select))),
             )
-            .child(div().flex_1().min_h_0().child(area))
+            .child(controls::list_viewport(
+                "nav-scroll",
+                area,
+                &self.t.explorer.scroll,
+                c,
+            ))
             .child(tool("list-clock", "Reflog", "Reflog", c, cx))
     }
 }

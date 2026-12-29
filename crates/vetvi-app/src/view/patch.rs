@@ -791,10 +791,11 @@ impl Vetvi {
                     .map(|i| s.patch_line(i, width, controls, c, cx))
                     .collect::<Vec<_>>()
             }),
-        )
-        .track_scroll(&t.code)
-        .size_full();
-        let mut pane = col().flex_1().child(rows);
+        );
+        let mut pane =
+            col()
+                .flex_1()
+                .child(controls::list_viewport("code-scroll", rows, &t.code, c));
         if t.reader.limit > 0 {
             let track = width.max(1.);
             let thumb = (track * (1. - t.reader.limit as f32 / t.reader.columns as f32))

@@ -130,6 +130,41 @@ pub(super) fn line() -> Div {
 pub(super) fn col() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
+
+/// Track the virtual list itself. A second scroll container would compete
+/// with keyboard reveals and move fixed controls along with the rows.
+pub(super) fn list_viewport(
+    id: impl Into<ElementId>,
+    rows: gpui::UniformList,
+    scroll: &UniformListScrollHandle,
+    c: Paint,
+) -> Div {
+    use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+    div()
+        .relative()
+        .min_w_0()
+        .min_h_0()
+        .flex_1()
+        .child(rows.track_scroll(scroll).size_full())
+        .child(
+            Scrollbar::vertical(scroll)
+                .id(id)
+                .mode(ScrollbarMode::Always)
+                .styles(|style| {
+                    style
+                        .track(|t| t.bg(transparent_black()).width(px(10.)))
+                        .thumb(|t| {
+                            t.bg(rgb(tint(c.panel, c.muted, 48)))
+                                .width(px(6.))
+                                .radius(px(4.))
+                                .min_length(px(30.))
+                        })
+                        .thumb_hover(|t| t.bg(rgb(c.muted)).width(px(8.)))
+                        .thumb_active(|t| t.bg(rgb(c.link)).width(px(8.)))
+                }),
+        )
+}
+
 /// The same outline and elevation for keyboard pickers, pointer menus and
 /// modal dialogs. Content determines padding, hit targets and placement.
 pub(super) fn surface(c: Paint) -> Div {

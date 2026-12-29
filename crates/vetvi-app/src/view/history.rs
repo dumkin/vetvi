@@ -1695,10 +1695,13 @@ impl Vetvi {
                     })
                     .collect::<Vec<_>>()
             }),
-        )
-        .track_scroll(&self.t.list)
-        .size_full();
-        container = container.child(list);
+        );
+        container = container.child(controls::list_viewport(
+            "history-scroll",
+            list,
+            &self.t.list,
+            c,
+        ));
         if graph > 0. && self.t.graph.width() > self.lanes {
             container = container.child(
                 line()
