@@ -96,6 +96,67 @@ fn ssh_sign_commit_amend_and_tag() -> Result<()> {
 }
 
 #[test]
+fn submodule_initialization_reviews_path_source_and_index_before_download() -> Result<()> {
+    if !isolated(Some(
+        "submodule_initialization_reviews_path_source_and_index_before_download",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit(
+        ".gitmodules",
+        "[submodule \"sample\"]\npath = vendor/sample\nurl = ../sample.git\n",
+        "register",
+    );
+    let id = r.git(&["rev-parse", "HEAD"]);
+    r.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000",
+        &id,
+        "vendor/sample",
+    ]);
+    r.git(&["commit", "-m", "track sample"]);
+    let plan = || {
+        ops::plan(
+            r.root(),
+            UpdateSubmodule(Path::new("vendor").join("sample")),
+        )
+    };
+    let why = format!("{:#}", plan().unwrap_err());
+    assert!(
+        why.contains("../sample.git") && why.contains("vendor/sample"),
+        "{why}"
+    );
+    r.git(&[
+        "config",
+        "submodule.sample.url",
+        "https://example.test/team/sample.git",
+    ]);
+    let review = plan()?;
+    let prompt = review.confirmation().unwrap();
+    assert_eq!(prompt.action, "Initialize");
+    assert!(prompt.question.contains("vendor/sample"));
+    assert!(prompt.question.contains(&id[..10]));
+    assert!(
+        prompt
+            .question
+            .contains("https://example.test/team/sample.git")
+    );
+    assert!(!r.root().join("vendor/sample/.git").exists());
+    r.git(&[
+        "config",
+        "submodule.sample.url",
+        "https://user:secret@example.test/sample.git",
+    ]);
+    assert!(!format!("{:#}", plan().unwrap_err()).contains("secret"));
+    assert!(ops::execute(review).is_err());
+    assert!(!r.root().join("vendor/sample/.git").exists());
+    Ok(())
+}
+
+#[test]
 fn dirty_module_is_not_a_parent_change() -> Result<()> {
     if !isolated(Some("dirty_module_is_not_a_parent_change")) {
         return Ok(());

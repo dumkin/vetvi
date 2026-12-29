@@ -523,13 +523,20 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 entry.starts_with(b"160000 ") && entry.iter().filter(|&&c| c == 0).count() == 1,
                 "Only a single registered gitlink may be updated."
             );
+            let target = entry
+                .split(|&c| c == b' ')
+                .nth(1)
+                .context("Missing submodule commit.")?;
+            let target = std::str::from_utf8(target)?;
             let directory = git.root.join(path);
+            let mut action = "Initialize";
             if let Ok(meta) = fs::symlink_metadata(&directory) {
                 ensure!(
                     meta.is_dir() && !safety::is_link(&meta),
                     "Cannot update a submodule through a symbolic link."
                 );
                 if directory.join(".git").try_exists()? {
+                    action = "Update";
                     let nested = Git::new(&directory)?;
                     let (dir, _) = nested.git_dirs()?;
                     ensure!(
@@ -547,7 +554,10 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 fs::symlink_metadata(git.root.join(".gitmodules"))?.is_file(),
                 "Invalid submodule metadata."
             );
-            let path = path.to_str().context("Unsupported path.")?;
+            let path = path
+                .to_str()
+                .context("Unsupported path.")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
             ensure!(
                 !path.starts_with('-') && !path.contains(['\r', '\n']),
                 "Invalid submodule path."
@@ -570,13 +580,34 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 None => git.text(&["config", "--file", ".gitmodules", "--get", &key])?,
             };
             validate_url(&url)?;
+            if url.starts_with("./") || url.starts_with("../") {
+                ensure!(
+                    !url.contains(['?', '#', '@', ':']) && !url.chars().any(char::is_control),
+                    "Use an explicit HTTPS or SSH submodule URL."
+                );
+                bail!(
+                    "{path} uses the relative source {url}. Set an explicit HTTPS or SSH submodule URL before continuing."
+                );
+            }
+            ensure!(
+                url.starts_with("https://") || url.starts_with("ssh://"),
+                "Use an explicit HTTPS or SSH submodule URL."
+            );
+            // Resolve insteadOf rules without contacting a remote. Validate
+            // again before placing the configured source in the question.
+            let url = git.text(&["ls-remote", "--get-url", "--", &url])?;
+            validate_url(&url)?;
             ensure!(
                 url.starts_with("https://") || url.starts_with("ssh://"),
                 "Use an explicit HTTPS or SSH submodule URL."
             );
             Prepared::new(
-                format!("Update {path} to its indexed commit from {url}"),
-                Cmd::new(&["submodule", "update", "--init", "--checkout", "--", path]).online(),
+                format!("{action} {path} at {target} from {url}"),
+                Cmd::new(&["submodule", "update", "--init", "--checkout", "--", &path]).online(),
+            )
+            .ask(
+                action,
+                format!("{action} {path} at {:.10} from {url}?", target),
             )
         }
         _ => bail!("Not a network operation"),
