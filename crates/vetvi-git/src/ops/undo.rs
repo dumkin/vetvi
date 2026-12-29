@@ -457,7 +457,10 @@ pub(super) fn begin(git: &Git, op: &Operation, s: &Snapshot) -> Option<Start> {
     } else {
         None
     };
-    let cached = if op.index_only() && !s.staged.is_empty() && s.builtin_index && !s.unmerged {
+    // The reader verified the existing tree object against every index entry.
+    // It represents the old index even when the next Git write needs the hook
+    // launcher. Save the new index independently after that write as usual.
+    let cached = if op.index_only() && !s.staged.is_empty() && !s.unmerged {
         s.verified_tree.clone().map(Ok)
     } else {
         None

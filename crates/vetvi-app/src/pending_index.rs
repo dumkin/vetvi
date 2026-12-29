@@ -2,6 +2,7 @@
 //! status, diff, or Undo state. Consecutive clicks on different files in the
 //! same direction form a second, separately checked Git operation.
 use super::*;
+use diagnostics::Queue;
 use explorer::{Explorer, FileOrder, FileRow};
 
 pub struct PendingIndex {
@@ -110,6 +111,10 @@ impl PendingIndex {
         !self.queued.is_empty()
     }
 
+    pub fn queue_len(&self) -> usize {
+        self.queued.len()
+    }
+
     pub fn waiting_for(&self, i: usize) -> bool {
         self.waiting.contains(&i)
     }
@@ -118,25 +123,41 @@ impl PendingIndex {
         self.projection.as_ref().map(|p| p.items.as_slice())
     }
 
+    pub fn verified_follow_up(
+        &self,
+        before: Option<&read::Status>,
+        after: &read::Status,
+        revision: Option<u64>,
+    ) -> Result<Op, Queue> {
+        let op = self.follow_up(before.ok_or(Queue::ViewChanged)?, after, revision)?;
+        ops::Direct::new(&op, after).ok_or(Queue::UnverifiedIndex)?;
+        Ok(op)
+    }
+
     /// Resolve by exact identity, not the row number or a lossy display name.
     /// A changed path cancels the entire batch. The next Direct request still
     /// verifies HEAD, the staged proof, selected files and trust under lock.
-    pub fn follow_up(
+    fn follow_up(
         &self,
         before: &read::Status,
         after: &read::Status,
         revision: Option<u64>,
-    ) -> Option<Op> {
-        let p = self.projection.as_ref()?;
-        if self.queued.is_empty()
-            || revision.is_none()
-            || self.input_revision != revision
-            || before.branch != after.branch
-            || before.head != after.head
-            || !after.collisions.is_empty()
-            || before.filters_disabled != after.filters_disabled
-        {
-            return None;
+    ) -> Result<Op, Queue> {
+        let p = self.projection.as_ref().ok_or(Queue::ViewChanged)?;
+        if self.queued.is_empty() {
+            return Err(Queue::Empty);
+        }
+        if revision.is_none() || self.input_revision != revision {
+            return Err(Queue::WatchChanged);
+        }
+        if before.branch != after.branch || before.head != after.head {
+            return Err(Queue::HeadChanged);
+        }
+        if !after.collisions.is_empty() {
+            return Err(Queue::Collision);
+        }
+        if before.filters_disabled != after.filters_disabled {
+            return Err(Queue::FiltersChanged);
         }
         let mut expected = self
             .queued
@@ -146,16 +167,16 @@ impl PendingIndex {
         let mut paths = Vec::with_capacity(expected.len());
         for f in &after.files {
             if let Some(old) = expected.get_mut(f.raw_path.as_slice()) {
-                if old.take()? != f {
-                    return None;
+                if old.take() != Some(f) {
+                    return Err(Queue::FileChanged);
                 }
-                paths.push(f.path_buf().ok()?);
+                paths.push(f.path_buf().map_err(|_| Queue::FileChanged)?);
             }
         }
         if paths.len() != self.queued.len() {
-            return None;
+            return Err(Queue::FileChanged);
         }
-        Some(if p.stage {
+        Ok(if p.stage {
             Op::Stage(paths)
         } else {
             Op::Unstage(paths)
@@ -453,12 +474,22 @@ impl Vetvi {
     }
 
     pub fn queue_file(&mut self, i: usize, cx: &mut Context<Self>) {
-        if self.writing()
-            && self
+        let revision = self.queue_revision();
+        let result = if revision.is_none()
+            || self
                 .t
-                .enqueue(i, self.tree, self.queue_revision())
-                .is_some()
+                .pending_index
+                .as_ref()
+                .is_some_and(|p| p.input_revision != revision)
         {
+            Err(diagnostics::Rejected::WatchChanged)
+        } else if self.writing() && self.t.enqueue(i, self.tree, revision).is_some() {
+            Ok(())
+        } else {
+            Err(diagnostics::Rejected::Ineligible)
+        };
+        self.writes.record_click(self.seq, result);
+        if result.is_ok() {
             trace_load("index_queued");
             cx.notify();
         }
@@ -626,18 +657,50 @@ mod tests {
             after.files.swap(0, 4);
             let p = t.pending_index.as_ref().unwrap();
             assert!(
-                matches!(p.follow_up(before,&after,Some(7)),Some(Op::Stage(paths))
+                matches!(p.follow_up(before,&after,Some(7)),Ok(Op::Stage(paths))
                 if paths == [Path::new("Cargo.toml"), Path::new("src/app.rs")])
             );
-            assert!(p.follow_up(before, &after, Some(8)).is_none());
+            assert!(matches!(
+                p.verified_follow_up(Some(before), &after, Some(7)),
+                Err(super::Queue::UnverifiedIndex)
+            ));
+            assert!(matches!(
+                p.verified_follow_up(None, &after, Some(7)),
+                Err(super::Queue::ViewChanged)
+            ));
+            after.filters_disabled = !before.filters_disabled;
+            assert!(matches!(
+                p.follow_up(before, &after, Some(7)),
+                Err(super::Queue::FiltersChanged)
+            ));
+            after.filters_disabled = before.filters_disabled;
+            after.collisions.push(vec!["A".into(), "a".into()]);
+            assert!(matches!(
+                p.follow_up(before, &after, Some(7)),
+                Err(super::Queue::Collision)
+            ));
+            after.collisions.clear();
+            assert!(matches!(
+                p.follow_up(before, &after, Some(8)),
+                Err(super::Queue::WatchChanged)
+            ));
             after.files.push(after.files[1].clone());
-            assert!(p.follow_up(before, &after, Some(7)).is_none());
+            assert!(matches!(
+                p.follow_up(before, &after, Some(7)),
+                Err(super::Queue::FileChanged)
+            ));
             after.files.pop();
             after.head = Some("different".into());
-            assert!(p.follow_up(before, &after, Some(7)).is_none());
+            assert!(matches!(
+                p.follow_up(before, &after, Some(7)),
+                Err(super::Queue::HeadChanged)
+            ));
             after.head = None;
             after.files[1].raw_path = b"another-file".to_vec();
-            assert!(p.follow_up(before, &after, Some(7)).is_none());
+            assert!(matches!(
+                p.follow_up(before, &after, Some(7)),
+                Err(super::Queue::FileChanged)
+            ));
             t.pending_index = None;
             assert_eq!(t.preview_item(tree).unwrap().path, "Cargo.lock");
         }
@@ -716,9 +779,12 @@ mod tests {
         after.files[0].worktree = 'M';
         let p = t.pending_index.as_ref().unwrap();
         assert!(
-            matches!(p.follow_up(before, &after, Some(0)), Some(Op::Unstage(paths)) if paths == [Path::new("b")])
+            matches!(p.follow_up(before, &after, Some(0)), Ok(Op::Unstage(paths)) if paths == [Path::new("b")])
         );
         after.files[1].worktree = 'M';
-        assert!(p.follow_up(before, &after, Some(0)).is_none());
+        assert!(matches!(
+            p.follow_up(before, &after, Some(0)),
+            Err(super::Queue::FileChanged)
+        ));
     }
 }

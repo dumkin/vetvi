@@ -25,6 +25,29 @@ impl Activity {
 
     pub fn filtered(&self, cx: &App) -> Vec<SharedString> {
         let filter = self.search.read(cx).value().trim().to_lowercase();
+        if self.tab == DIAGNOSTICS {
+            // Preserve the context of a match, including the queue decision,
+            // timings and verification, both in the preview and on copy.
+            let mut lines = vec![SharedString::from(diagnostics::header(self.git))];
+            lines.extend(self.snapshot.iter().cloned());
+            let header_len = lines.len();
+            for record in &self.reports {
+                if filter.is_empty() || record.iter().any(|v| v.to_lowercase().contains(&filter)) {
+                    lines.extend(record.iter().cloned());
+                }
+            }
+            if lines.len() == header_len {
+                lines.push(
+                    if filter.is_empty() {
+                        "No recorded writes for this repository yet."
+                    } else {
+                        "No matching writes."
+                    }
+                    .into(),
+                );
+            }
+            return lines;
+        }
         self.entries
             .iter()
             .filter(|v| filter.is_empty() || v.to_lowercase().contains(&filter))
@@ -51,7 +74,14 @@ impl Vetvi {
     pub fn step_section(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
         let step = |i: usize, n: usize| (i + if reverse { n - 1 } else { 1 }) % n;
         if let Some(log) = &mut self.activity {
-            log.tab = step(log.tab, if self.t.key.is_empty() { 1 } else { 3 });
+            log.tab = step(
+                log.tab,
+                if self.t.key.is_empty() {
+                    1
+                } else {
+                    ACTIVITY_TABS.len()
+                },
+            );
             self.refresh_activity(cx);
             self.focus.focus(w, cx);
         } else if let Some(panel) = &self.settings {

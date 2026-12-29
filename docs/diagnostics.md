@@ -1,0 +1,37 @@
+# Diagnosing an unexpected write
+
+Use the affected checkout. Open **Logs** with Ctrl+Shift+L (⌘+Shift+L on macOS), select **Diagnostics** and press F5. The panel is a snapshot. Refresh it again when the operation finishes.
+
+1. Find the event by UTC time. Filter by `Stage` to include Stage and Unstage, or by `[ERROR]` to see failed operations. A match keeps the whole entry. Clear the filter to see the events around it.
+2. Review the preview. **Copy report** (Ctrl+Shift+C or ⌘+Shift+C) copies the displayed text to the clipboard. Nothing is sent automatically.
+3. Include the relevant entries, what you clicked and what you expected. Mention whether a file was saved in an editor or another Git client at the same time. The report cannot see physical clicks that never reached an action in Vetvi. Avoid posting private paths, raw logs, profile files or repository contents.
+
+## Following a series of clicks
+
+The newest completion appears first. The timestamp on each entry is when that operation started. The header gives the current application, platform and Git version. **Now** summarizes the displayed checkout at refresh time. A running write can still have pending clicks.
+
+Suppose five files move into Staged. The first operation might show `Stage ×1` and `Queue  4 accepted · 0 ignored · Forwarded → #18`. Look for `#18` with `Stage ×4` and `Input  Queue`. Those four files are the same clicks. Counting them twice would overstate the work. With different timing the same five clicks may form several smaller batches.
+
+| Entry | How to read it |
+| --- | --- |
+| `[OK]` | The operation completed. Follow any link to the next batch to verify its result too. |
+| `[CHECK]` | Check for a skipped or ignored input, a requested review or an unavailable Undo step. An earlier batch may have succeeded. |
+| `[ERROR]` | The write reported an error. For example, `IndexLocked` means the index was busy. Wait for other Git processes and refresh before retrying. |
+| Input | The initiating control or queue, path or tree view, open diff and whether Vetvi previewed the moves. |
+| Index | Counts before the write and at verification. A file can have both staged and unstaged edits. `refresh required` means the writer could not supply a verified list. |
+| Verification | `reread after Undo` means Vetvi checked status again after saving recovery data. Custom hook settings alone can require this check, even with an empty hooks folder. |
+| Queue | The decision on pending files and up to 16 accepted click times relative to the start of the batch. If any inputs were ignored, the next line gives the most recent reason. |
+| Watch | Watcher availability and pending notifications. A write can trigger its own index event. This flag alone does not indicate interference. |
+| Git | Up to 24 recent commands started in this checkout during the operation. `+30 add 20ms/0` means Git started 30 ms in, ran for 20 ms and exited with code 0. Background reads may overlap. Adding up durations will not give the wall time. |
+
+If you see `3 accepted · 1 ignored` after the first click, only three additional clicks entered the queue. `StaleRow` means a button no longer matched the file it was drawn for. Vetvi will not redirect that click to another file. Include that entry and its follow-up in the report, along with the approximate click speed and whether you clicked the same spot repeatedly.
+
+If a batch stopped with `FileChanged`, `WorktreeChanged`, `WatchChanged` or `IndexChanged`, refresh and inspect the remaining files before trying again. Leaving the view can also cancel queued inputs. Completed batches remain in effect.
+
+## What stays on this computer
+
+Diagnostics are on by default for foreground writes and background fetches in remembered checkouts. The profile retains up to 500 completed attempts across checkouts, at most 8 KiB each. Diagnostics shows the latest 50 for this checkout. A temporary profile lasts only for the session. **Clear** on this tab removes the checkout's saved diagnostics, including filtered-out entries. Clearing operation history or forgetting the checkout also removes them.
+
+The report uses fixed categories, counters, timings and operation numbers. It excludes paths, branch names, commit IDs, remote URLs, arguments, environment variables, file contents, user input and raw Git or hook output. Times, versions, counts and activity patterns may still be sensitive. Review them before sharing. The local profile itself contains private data.
+
+**Application** and **Repository** show Git process completions from the current session. **Operations** shows saved history. If Vetvi stopped before recording a result, check Operations for an unfinished entry and verify the repository state with Git. Diagnostics cannot recover earlier missing events or reconstruct a crash.

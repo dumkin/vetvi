@@ -5,8 +5,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use vetvi_git::read::Location;
 
+mod reports;
+
 pub struct Profile {
     db: Connection,
+    dropped_reports: std::cell::Cell<u32>,
 }
 
 /// Edits that have not reached SQLite outlive the tab that made them. Keep
@@ -188,7 +191,10 @@ impl Profile {
             db.execute_batch("COMMIT;")?;
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            dropped_reports: Default::default(),
+        })
     }
     pub fn trusted_key(&self, path: &Path) -> Option<String> {
         self.db
@@ -251,6 +257,9 @@ impl Profile {
     }
     pub fn forget(&self, path: &Path) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
+        if let Some(key) = self.trusted_key(path) {
+            self.clear_reports(&key)?;
+        }
         tx.execute("DELETE FROM pins WHERE path=?", [path.to_str()])?;
         tx.execute("DELETE FROM repos WHERE path=?", [path.to_str()])?;
         tx.commit()?;
@@ -287,7 +296,10 @@ impl Profile {
         Ok(())
     }
     pub fn clear_history(&self, key: &str) -> Result<()> {
-        self.db.execute("DELETE FROM events WHERE repo=?", [key])?;
+        let tx = self.db.unchecked_transaction()?;
+        self.clear_reports(key)?;
+        tx.execute("DELETE FROM events WHERE repo=?", [key])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn paths(&self, active: bool) -> Vec<PathBuf> {

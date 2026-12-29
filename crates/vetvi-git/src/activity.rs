@@ -14,6 +14,7 @@ static EVENTS: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
 #[derive(Clone, Debug)]
 pub struct Event {
     repo: u64,
+    pub started: Instant,
     pub timestamp: u64,
     pub elapsed_ms: u128,
     pub command: &'static str,
@@ -50,8 +51,77 @@ pub fn clear(root: Option<&Path>) {
         .unwrap_or_else(|e| e.into_inner())
         .retain(|e| id.is_some_and(|id| id != e.repo));
 }
+/// Only include commands that started during this operation in this checkout.
+/// Other background reads may overlap, so this is context, not attribution.
+pub fn during(root: &Path, since: Instant, limit: usize) -> Vec<Event> {
+    let id = bucket(root);
+    EVENTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .rev()
+        .filter(|e| e.repo == id && e.started >= since)
+        .take(limit.min(LIMIT))
+        .cloned()
+        .collect()
+}
+
+/// Validate command names again when reading a saved diagnostic report.
+pub fn verb(word: &str) -> &'static str {
+    const VERBS: &[&str] = &[
+        "add",
+        "apply",
+        "branch",
+        "cat-file",
+        "check-attr",
+        "check-ref-format",
+        "check-ignore",
+        "checkout",
+        "cherry-pick",
+        "clone",
+        "commit",
+        "config",
+        "diff",
+        "diff-tree",
+        "fetch",
+        "for-each-ref",
+        "hash-object",
+        "init",
+        "lfs",
+        "log",
+        "ls-files",
+        "ls-remote",
+        "ls-tree",
+        "merge",
+        "merge-base",
+        "push",
+        "read-tree",
+        "rebase",
+        "reflog",
+        "remote",
+        "reset",
+        "restore",
+        "rev-list",
+        "rev-parse",
+        "revert",
+        "show",
+        "show-ref",
+        "stash",
+        "status",
+        "submodule",
+        "switch",
+        "symbolic-ref",
+        "tag",
+        "update-index",
+        "update-ref",
+        "worktree",
+        "write-tree",
+        "blame",
+    ];
+    VERBS.iter().copied().find(|v| *v == word).unwrap_or("git")
+}
+
 pub(crate) struct Span {
-    start: Instant,
     event: Event,
 }
 impl Span {
@@ -68,61 +138,11 @@ impl Span {
             if word.starts_with('-') {
                 continue;
             }
-            const VERBS: &[&str] = &[
-                "add",
-                "apply",
-                "branch",
-                "cat-file",
-                "check-attr",
-                "check-ref-format",
-                "check-ignore",
-                "checkout",
-                "cherry-pick",
-                "clone",
-                "commit",
-                "config",
-                "diff",
-                "diff-tree",
-                "fetch",
-                "for-each-ref",
-                "hash-object",
-                "init",
-                "lfs",
-                "log",
-                "ls-files",
-                "ls-remote",
-                "ls-tree",
-                "merge",
-                "merge-base",
-                "push",
-                "read-tree",
-                "rebase",
-                "reflog",
-                "remote",
-                "reset",
-                "restore",
-                "rev-list",
-                "rev-parse",
-                "revert",
-                "show",
-                "show-ref",
-                "stash",
-                "status",
-                "submodule",
-                "switch",
-                "symbolic-ref",
-                "tag",
-                "update-index",
-                "update-ref",
-                "worktree",
-                "write-tree",
-                "blame",
-            ];
-            break VERBS.iter().copied().find(|v| *v == word).unwrap_or("git");
+            break verb(word);
         };
         Self {
-            start: Instant::now(),
             event: Event {
+                started: Instant::now(),
                 repo: cmd.get_current_dir().map(bucket).unwrap_or_default(),
                 command,
                 timestamp: SystemTime::now()
@@ -140,7 +160,7 @@ impl Span {
 }
 impl Drop for Span {
     fn drop(&mut self) {
-        let elapsed = self.start.elapsed();
+        let elapsed = self.event.started.elapsed();
         self.event.elapsed_ms = elapsed.as_millis();
         // Correlate slow frames with individual Git reads without retaining
         // command lines, output or file names (even in a diagnostic build).
@@ -170,6 +190,25 @@ impl Drop for Span {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn query_is_bounded_to_the_checkout_and_newly_started_commands() {
+        let root = Path::new("diagnostic operation");
+        let mut cmd = Command::new("git");
+        cmd.current_dir(root).arg("add");
+        let mut old = Span::begin(&cmd);
+        let since = Instant::now();
+        old.event.started = since - std::time::Duration::from_millis(1);
+        drop(Span::begin(cmd.current_dir("other diagnostic operation")));
+        let mut current = Span::begin(cmd.current_dir(root));
+        current.finish(Some(0));
+        drop(current);
+        drop(old);
+        let events = during(root, since, 10);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].code, Some(0));
+        assert!(during(root, since, 0).is_empty());
+    }
+
     #[test]
     fn allowlist_is_positional_and_secrets_never_enter_the_trace() {
         let mut cmd = Command::new("git");

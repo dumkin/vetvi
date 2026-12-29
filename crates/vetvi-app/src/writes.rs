@@ -13,6 +13,7 @@ struct Running {
     kind: &'static str,
     keep_open: bool,
     canceled_queue: bool,
+    trace: diagnostics::Trace,
     draft: Option<(String, String)>,
 }
 
@@ -30,6 +31,26 @@ pub struct Writes {
 }
 
 impl Writes {
+    pub fn record_click(&mut self, generation: u64, result: Result<(), diagnostics::Rejected>) {
+        if let Some(trace) = self.trace_mut(generation) {
+            trace.click(result);
+        }
+    }
+
+    pub fn diagnostic_progress(&self, key: &str) -> Option<String> {
+        self.running
+            .iter()
+            .find(|job| job.key == key)
+            .map(|job| job.trace.progress())
+    }
+
+    pub fn trace_mut(&mut self, generation: u64) -> Option<&mut diagnostics::Trace> {
+        self.running
+            .iter_mut()
+            .find(|job| job.generation == generation)
+            .map(|job| &mut job.trace)
+    }
+
     pub fn any(&self) -> bool {
         !self.running.is_empty()
     }
@@ -112,16 +133,30 @@ impl Vetvi {
     ) {
         let generation = self.seq;
         let ui = self.ui_seq;
+        let mut trace = diagnostics::Trace::begin(
+            &operation,
+            self.t.status.as_ref(),
+            self.watcher.as_ref().is_none_or(watch::Watch::limited),
+        );
         if operation.index_only() {
             // Keep earlier polls from reconciling the preview with the old index.
             self.next_status();
             self.t.pending_index = pending_index::PendingIndex::new(&self.t, &operation, self.tree);
+            trace.staging_view(
+                self.tree,
+                self.t.viewing,
+                self.t
+                    .pending_index
+                    .as_ref()
+                    .is_some_and(|p| p.preview_files().is_some()),
+            );
         }
         // The inspector and the status bar already show the pending action.
         // A second, temporary banner would resize the whole workspace twice.
         self.message.clear();
         cx.notify();
         let log = self.db.log_start(&self.t.key, operation.kind()).ok();
+        trace.set_id(log);
         let target = (!matches!(operation, Op::Init { .. }))
             .then(|| (self.t.path.clone(), self.t.key.clone()));
         let common = self.t.repo.as_ref().map(|r| r.common_dir.clone());
@@ -152,6 +187,7 @@ impl Vetvi {
             kind: operation.kind(),
             keep_open,
             canceled_queue: false,
+            trace,
             draft,
         });
         let work = cx.background_spawn(async move {
@@ -171,14 +207,28 @@ impl Vetvi {
                 else {
                     return;
                 };
-                let job = s.writes.running.swap_remove(i);
+                let mut job = s.writes.running.swap_remove(i);
+                let active = s.seq == generation && s.t.key == job.key;
+                let events = if active {
+                    s.pending_changes
+                } else {
+                    Default::default()
+                };
+                job.trace.complete(&job.path, &result, events);
+                if job.canceled_queue || !active {
+                    job.trace.decision(diagnostics::Queue::LeftView);
+                }
                 let (result, update) = match result {
                     Ok(ops::Attempt::Applied(message, update)) => (Ok(message), update),
                     Ok(ops::Attempt::Review(plan)) => {
+                        // The preview is removed from history and SQLite may
+                        // reuse its row ID for the eventual confirmed write.
+                        job.trace.set_id(None);
+                        s.db.record_diagnostic(&job.key, &job.trace.record);
                         if let Some(id) = log {
                             let _ = s.db.log_preview(id);
                         }
-                        if s.seq == generation && s.t.key == job.key {
+                        if active {
                             let canceled_queue = job.canceled_queue
                                 || s.t.pending_index.take().is_some_and(|p| p.has_queue());
                             if ui == s.ui_seq {
@@ -201,12 +251,18 @@ impl Vetvi {
                     Err(e) => (Err(e), None),
                 };
                 let logged = log.is_some_and(|id| s.db.log_end(id, result.is_ok()).is_ok());
-                if s.seq == generation && s.t.key == job.key {
-                    s.finish_write(operation, result, update, logged, w, cx);
+                if active {
+                    s.finish_write(operation, result, update, &mut job.trace, w, cx);
+                    s.db.record_diagnostic(&job.key, &job.trace.record);
                     if job.canceled_queue {
                         report_canceled_queue(&mut s.message);
                     }
+                    if !logged {
+                        s.message
+                            .push_str(" · Operation history could not be saved.");
+                    }
                 } else {
+                    s.db.record_diagnostic(&job.key, &job.trace.record);
                     s.detached_result(job, result, logged, w, cx);
                 }
                 s.start_fetches(w, cx);
@@ -322,6 +378,7 @@ mod tests {
             kind: "Commit",
             keep_open: false,
             canceled_queue: false,
+            trace: crate::diagnostics::Trace::begin(&crate::Op::Undo, None, false),
             draft: None,
         });
         assert!(state.busy(Path::new("common")));

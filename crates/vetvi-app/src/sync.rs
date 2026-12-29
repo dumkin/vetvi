@@ -234,7 +234,10 @@ impl Vetvi {
             }
             self.transfers.errors.remove(&job.root);
             self.transfers.reports.retain(|(p, _)| *p != job.root);
-            let log = self.db.log_start(&job.key, job.op().kind());
+            let op = job.op();
+            let log = self.db.log_start(&job.key, op.kind());
+            let mut trace = diagnostics::Trace::begin(&op, None, false);
+            trace.set_id(log.as_ref().ok().copied());
             let task = cx.background_spawn(async move {
                 let result = job.execute();
                 (job, result)
@@ -250,6 +253,8 @@ impl Vetvi {
                             .is_some_and(|r| r.common_dir == job.common);
                     let trusted = s.db.trusted(&job.root, &job.key);
                     if trusted {
+                        trace.complete_fetch(&job.root, &result);
+                        s.db.record_diagnostic(&job.key, &trace.record);
                         if let Err(e) = result {
                             let msg = format!("{} · {e:#}", name(&job.root));
                             s.transfers.errors.insert(job.root.clone(), msg.clone());

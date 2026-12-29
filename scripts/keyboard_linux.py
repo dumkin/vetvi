@@ -19,6 +19,8 @@ import sys
 import tempfile
 import time
 
+import fixtures
+import ui_fixture
 from launch_linux import stop
 from review_linux import snapshot
 
@@ -204,6 +206,54 @@ def exercise(binary, output, pause, cycles=0):
                 resources(i)
         picture("cycles-return")
 
+    def rapid_clicks(folder, rounds):
+        # Xvfb and the fresh profile fix the screen size, density and split.
+        # Verify the window before targeting WIP and the two Makefile rows.
+        geometry = subprocess.check_output(["xdotool", "getwindowgeometry", "--shell", window],
+                                           text=True, timeout=5).splitlines()
+        require("WIDTH=1494" in geometry and "HEIGHT=850" in geometry, "Unexpected staging window")
+        focused()
+        xd("mousemove", "--window", window, "605", "127", "click", "1")
+        time.sleep(max(.8, delay * 2))
+        checkout = folder / "sweep"
+        before = ui_fixture.snapshot(checkout, demo=False, staging=True)
+
+        def recorded(count):
+            alive()
+            try:
+                entries = ui_fixture.read_diagnostics(folder)
+            except sqlite3.OperationalError as error:
+                if "no such table" in str(error):  # First write still running.
+                    return False
+                raise
+            require(all(r["outcome"] == "Completed" and not r["ignored"] for r in entries),
+                    "Failed write or rejected click")
+            return sum(r["files"] for r in entries) == count
+
+        for iteration in range(rounds):
+            for stage, y in [(True, "203"), (False, "519")]:
+                focused()
+                xd("mousemove", "--window", window, "1454", y)
+                time.sleep(delay)
+                if iteration == 0:
+                    picture("18-stage" if stage else "19-unstage")
+                # One process, no delay and no UI or Git polling inside a burst.
+                xd(*(["mousedown", "1", "mouseup", "1"] * 5))
+                total = iteration * 10 + (5 if stage else 10)
+                wait_for(lambda: recorded(total), f"Expected {total} file moves")
+                ui_fixture.check_five(checkout, stage)
+        ui_fixture.check_report(folder, rounds, custom_hooks=True)
+        require(before == ui_fixture.snapshot(checkout, demo=False, staging=True),
+                "Rapid staging changed repository state")
+        keys("ctrl+shift+l", "Tab", "Tab", "F5", "ctrl+shift+c")
+        copied = subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], timeout=5)
+        require(b"Stage " in copied and b"Unstage " in copied and b"reread after Undo" in copied
+                and b"RowButton" in copied and b"3 staged / 5 unstaged" in copied
+                and all(path.encode() not in copied for path in (*ui_fixture.FIVE_PATHS, str(folder))),
+                "Missing click diagnostics or a private path in the report")
+        picture("20-staging-report")
+        print(f"Verified {rounds * 10} rapid file clicks, the index and copied diagnostics.")
+
     try:
         window = wait_for(find_window, "Expected one private Vetvi window", 40)
         xd("windowfocus", window)
@@ -371,13 +421,28 @@ def exercise(binary, output, pause, cycles=0):
         first_commit = git(repo, "rev-parse", "HEAD").strip()
         keys("Escape")
         keys("alt+9", factor=2)
-        keys("shift+s", factor=2)
-        wait_for(lambda: git(repo, "show", ":sample.rs") == working, "Whole-file stage")
+        # Refuse only the optional diagnostic insert in our private profile.
+        # A completed Stage must still settle and remain available to Commit.
+        with sqlite3.connect(profile / "profile.sqlite3") as db:
+            db.execute("CREATE TRIGGER fail_report BEFORE INSERT ON diagnostics_v1 "
+                       "BEGIN SELECT RAISE(ABORT,'simulated report failure'); END")
+        try:
+            keys("shift+s", factor=2)
+            wait_for(lambda: git(repo, "show", ":sample.rs") == working, "Whole-file stage")
+            time.sleep(delay)
+        finally:
+            with sqlite3.connect(profile / "profile.sqlite3") as db:
+                db.execute("DROP TRIGGER fail_report")
         keys("c")
         enter("Finish in background")
         keys("ctrl+Return")
         wait_for(started.exists, "Commit hook did not start")
         try:
+            keys("ctrl+shift+l", "Tab", "Tab", "F5", "ctrl+shift+c")
+            pending = subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], timeout=5)
+            require(b"[RUNNING] Commit" in pending and b"Finish in background" not in pending
+                    and marker.encode() not in pending, "Missing or unsafe pending operation report")
+            keys("Escape")
             keys("ctrl+w", factor=2)
             subprocess.run([binary, "--profile", profile, other], check=True, timeout=6)
             time.sleep(max(1, delay * 3))
@@ -457,13 +522,42 @@ def exercise(binary, output, pause, cycles=0):
         picture("14-rejected")
         require(not dest.exists() and not (home / "exposed").exists(),
                 "Unexpected clone or marker in Git arguments")
-        keys("Escape", "ctrl+shift+l")
+        keys("Escape")
+        # A private file remote needs no network. Exercise the separate fetch
+        # worker, its checkout association, and the shareable report.
+        upstream = home / "qa-source"
+        git(repo, "init", "--bare", "--quiet", "-b", "main", str(upstream))
+        git(repo, "remote", "add", "qa-upstream", str(upstream))
+        keys("F5", factor=3)
+        keys("ctrl+shift+f", factor=2)
+
+        def saved_fetch():
+            with sqlite3.connect(profile / "profile.sqlite3") as db:
+                rows = db.execute("SELECT data FROM diagnostics_v1 JOIN repos ON repo=identity WHERE path=?",
+                                  (str(repo),))
+                return any(r["action"] == "Fetch" and r["outcome"] == "Completed"
+                           for r in (json.loads(row[0]) for row in rows))
+
+        wait_for(saved_fetch, "Background fetch did not reach the right diagnostic report")
+        keys("ctrl+shift+l")
         keys("ctrl+shift+c")
         report = subprocess.check_output(["xclip", "-selection", "clipboard", "-out"],
                                          timeout=5)
         require(b"git commit" in report, "Expected commit in copied activity")
         picture("15-activity")
-        private = [report, diagnostics.read_bytes(), *(p.read_bytes() for p in profile.rglob("*")
+        keys("Tab", "Tab", "ctrl+shift+c")
+        support = subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], timeout=5)
+        require(support.startswith(b"Vetvi ") and b"report v1" in support and b"Commit" in support
+                and b"Fetch" in support and b"[RUNNING]" not in support
+                and b"Now  " in support and b"saved profile" in support
+                and b"Git unknown" not in support, "Expected an operation report with a Git version")
+        require(b"Some diagnostics could not be saved" in support and b"simulated report" not in support,
+                "Diagnostic storage failure was silent or exposed a raw error")
+        for value in (str(repo), str(profile), "sample.rs", "Saved draft", "Edited draft", "example.invalid",
+                      "qa-upstream", "qa-source", "Finish in background"):
+            require(value.encode() not in support, "Unexpected private text in copied report")
+        picture("15b-diagnostics")
+        private = [report, support, diagnostics.read_bytes(), *(p.read_bytes() for p in profile.rglob("*")
                                                       if p.is_file())]
         require(all(marker.encode() not in value for value in private),
                 "Synthetic URL or hook output in diagnostics or profile")
@@ -482,6 +576,10 @@ def exercise(binary, output, pause, cycles=0):
         picture("16-forget")
         keys("ctrl+Return", factor=3)
         wait_for(lambda: not trusted(), "Forgotten repository still trusted")
+        with sqlite3.connect(profile / "profile.sqlite3") as db:
+            require(not db.execute("SELECT 1 FROM diagnostics_v1 WHERE repo NOT IN "
+                                   "(SELECT identity FROM repos)").fetchone(),
+                    "Forgotten checkout left diagnostic records")
         calls = home / "calls"
         count = calls.stat().st_size
         require(count > 0, "Git observer did not see the test repository")
@@ -494,6 +592,24 @@ def exercise(binary, output, pause, cycles=0):
         wait_for(lambda: trusted() and calls.stat().st_size > count, "No Git after renewed trust")
         require(git(repo, "show", "HEAD:sample.rs") == working, "Forgetting changed Git data")
         print("Revoking trust stopped repository queries until explicit approval.")
+
+        # Isolate the click test from the remapped shortcuts, drafts and
+        # recorded operations of the keyboard scenario.
+        stop(app)
+        window = None
+        folder = home / "rapid"
+        sweep = folder / "sweep"
+        fixtures.ENV.update(fixtures.isolated(folder / "home"))
+        ui_fixture.five_sample(sweep)
+        (sweep / ".git/empty-hooks").mkdir()
+        git(sweep, "config", "core.hooksPath", ".git/empty-hooks")
+        with (folder / "stderr.log").open("wb") as stream:
+            app = subprocess.Popen([binary, "--profile", folder / "profile", sweep], stderr=stream)
+        window = wait_for(find_window, "Expected the private staging window", 40)
+        xd("windowfocus", window)
+        time.sleep(max(1.5, 3 * delay))
+        keys("ctrl+Return", factor=4)
+        rapid_clicks(folder, 3)
     except Exception:
         if window is not None and app.poll() is None:
             with suppress(Exception):

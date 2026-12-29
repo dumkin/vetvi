@@ -144,3 +144,9 @@ For an index change, the same post-write observation can supply the recovery rec
 For selections of 128 paths or more, up to four readers validate and hash the selected files in fixed partitions. The results are combined in selection order. This only affects in-memory comparisons. The on-disk Undo format stays unchanged. Git still receives one explicit list of literal paths, so a new file outside that selection cannot be included by a directory-wide add.
 
 On Windows, a verified standard Git installation can run local builtins directly with redirected streams. Keep the launcher for external drivers, hooks and other helpers. Set `VETVI_USE_GIT_LAUNCHER=1` before starting Vetvi to compare launcher behavior. See the [staging measurements](testing.md#staging-latency-on-windows) for the desktop and service benchmarks.
+
+Pinning recovery objects can run a reference hook after the first index check. When that is possible, reread status under the writer lock after recording Undo. Check the repository directories, HEAD, branch and staged proof before returning this observation to the inspector. A mismatch requires a refresh and stops queued writes. An already verified tree of the old index can still supply the Undo snapshot when hooks require the Git launcher.
+
+GPUI dispatches mouse input against the last drawn frame. When a row button moves a file in the preview, Vetvi draws the new layout at the end of that event. This updates the hit targets before another mouse event can arrive. Screen presentation stays on the regular frame schedule. A stale button still cannot act on a different file.
+
+A foreground write accumulates [diagnostic context](diagnostics.md) in memory. A completed attempt saves a bounded record in the local profile. The report renders typed fields, validates command names and links queued work to the next operation. A storage failure leaves the Git result and queue decisions intact.

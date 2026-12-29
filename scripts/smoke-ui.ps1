@@ -33,13 +33,14 @@ param(
     # Measure S/U in a fresh checkout, with one modified tracked file.
     [ValidateRange(0, 500)][int]$IndexCycles = 0,
     [ValidateRange(1, 100000)][int]$IndexFiles = 1,
-    [ValidateSet('Minimal', 'FsCacheLfs')][string]$IndexConfig = 'Minimal',
+    [ValidateSet('Minimal', 'FsCacheLfs', 'CustomHooks')][string]$IndexConfig = 'Minimal',
     # Verify an unsuccessful Stage and the next successful retry in the same window.
     [switch]$IndexRollback,
-    # Exercise six consecutive pointer clicks in each direction on a fresh working tree.
+    # Exercise consecutive pointer clicks in each direction on a fresh working tree.
     [switch]$IndexBurst,
-    [ValidateSet('Files', 'Preview', 'Current', 'Keys', 'Edit', 'Resize', 'Bulk', 'Scroll', 'Overlap')][string]$BurstScenario = 'Files',
-    [ValidateRange(30, 1000)][int]$IndexInterval = 100,
+    [ValidateSet('Files', 'Five', 'Preview', 'Current', 'Keys', 'Edit', 'Resize', 'Bulk', 'Scroll', 'Overlap')][string]$BurstScenario = 'Files',
+    [ValidateRange(1, 50)][int]$FiveRounds = 1,
+    [ValidateRange(0, 1000)][int]$IndexInterval = 100,
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -185,6 +186,7 @@ public static class VetviSmoke {
 }
 if ($CheckOnly) { Write-Output 'Windows capture helper compiled. No application launched.'; return }
 if ($BurstScenario -ne 'Files' -and !$IndexBurst) { throw 'BurstScenario requires IndexBurst.' }
+if ($IndexInterval -lt 30 -and $BurstScenario -ne 'Five') { throw 'Only Five supports intervals below 30 ms.' }
 if ($IndexBurst -and $IndexCycles) { throw 'Select one staging scenario.' }
 $indexTest = $IndexBurst -or ($IndexCycles -gt 0)
 if (!$indexTest -and $IndexConfig -ne 'Minimal') { throw 'Select a staging scenario.' }
@@ -215,7 +217,11 @@ if ($Images) {
     $repo = Join-Path $out 'sweep'
 }
 if ($IndexBurst) {
-    $fixtureArgs += if ($BurstScenario -eq 'Bulk') { '--bulk' } else { '--burst' }
+    $fixtureArgs += switch ($BurstScenario) {
+        'Bulk' { '--bulk' }
+        'Five' { '--five' }
+        default { '--burst' }
+    }
     $repo = Join-Path $out 'sweep'
 }
 if ($IndexCycles) {
@@ -245,7 +251,8 @@ foreach ($key in @($start.Environment.Keys)) {
 }
 foreach ($key in @('HOME','USERPROFILE','XDG_CONFIG_HOME')) { $start.Environment[$key] = $isolated }
 $start.Environment['GIT_CONFIG_GLOBAL'] = Join-Path $isolated 'no-config'
-if ($indexTest -and $IndexConfig -eq 'FsCacheLfs') {
+if ($indexTest) { $start.Environment['VETVI_QA_NO_ACTIVATE'] = '1' }
+if ($indexTest -and $IndexConfig -in @('FsCacheLfs', 'CustomHooks')) {
     # Exercise the common Git for Windows settings without loading a user's
     # config. The generated tree has no LFS attributes or remote transfers.
     $config = Join-Path $isolated 'staging.gitconfig'
@@ -261,6 +268,11 @@ if ($indexTest -and $IndexConfig -eq 'FsCacheLfs') {
     process = git-lfs filter-process
     required = true
 '@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+    if ($IndexConfig -eq 'CustomHooks') {
+        # An empty custom hook directory alone changes post-write verification.
+        [void][IO.Directory]::CreateDirectory((Join-Path $repo '.git/qa-hooks'))
+        "[core]`n    hooksPath = .git/qa-hooks" | Add-Content -LiteralPath $config -Encoding utf8NoBOM
+    }
     $start.Environment['GIT_CONFIG_GLOBAL'] = $config
 }
 $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
@@ -353,8 +365,8 @@ function Measure-VetviIndex {
             Save-VetviFrame 'rollback-pending'
             Wait-VetviIndexElement $file 'Unstaged'
             Save-VetviFrame 'rollback-unstaged'
-            python -B $helper unstaged $out
-            if ($LASTEXITCODE) { throw 'The unsuccessful Stage changed the index' }
+            python -B $helper locked $out
+            if ($LASTEXITCODE) { throw 'The lock test changed the index or lost the diagnostic event.' }
         } finally {
             $lock.Dispose()
         }

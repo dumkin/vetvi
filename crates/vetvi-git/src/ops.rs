@@ -729,6 +729,13 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
     apply_checked(&plan, control, false).map(|(message, _)| message)
 }
 
+/// The Undo notice and the diagnostic report must agree on partial success.
+pub fn undo_unavailable(message: &str) -> bool {
+    message.contains("Undo unavailable")
+        || message.contains("Undo is unavailable")
+        || message.contains("Undo history could not")
+}
+
 // The caller owns both writer locks and has just prepared these commands
 // from a fresh snapshot. A plan returned to a user always goes through
 // execute_inner first, including the second snapshot and command comparison.
@@ -801,17 +808,22 @@ fn apply_checked(
                     undo::rescue(git, before, saved_index.as_deref())
                 )
             })?;
+            let rechecked = display && status.is_none();
             if undo::finish(git, &plan.op, before, start, &now).is_err() {
                 let _ = undo::barrier(&before.git_dir);
                 note.push_str("\nUndo unavailable. The final state could not be recorded safely.");
                 note.push_str(&undo::rescue(git, before, saved_index.as_deref()));
-            } else if let Some((observed_at, status)) = status
+            } else if display
+                && let Some((observed_at, status)) = status.or_else(|| now.refresh_display(git))
                 && let Ok(undo) = undo::labels(&now.git_dir)
             {
                 update = Some(Box::new(IndexUpdate {
                     status,
                     undo,
                     observed_at,
+                    rechecked,
+                    custom_hooks: now.custom_hooks,
+                    native_verification: now.native_verification,
                 }));
             }
             now.head.unwrap_or_else(|| "unborn".into())

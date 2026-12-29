@@ -56,6 +56,8 @@ pub(super) struct Snapshot {
     pub unmerged: bool,
     pub evidence: Option<undo::Evidence>,
     pub builtin_index: bool,
+    pub custom_hooks: bool,
+    pub native_verification: bool,
     pub stage_filters: Option<Vec<u8>>,
     digest: [u8; 32],
 }
@@ -258,6 +260,26 @@ impl Snapshot {
         Self::capture(git, op, None).map(|(snapshot, _)| snapshot)
     }
 
+    /// Pinning Undo objects can invoke a reference hook after verification.
+    /// Rebuild the list under the writer lock, but never use a different
+    /// repository, HEAD or staged selection to continue a series of clicks.
+    pub(super) fn refresh_display(&self, git: &Git) -> Option<DisplayStatus> {
+        let location = crate::read::locate(&git.root).ok()?;
+        if location.bare
+            || location.root != git.root
+            || location.git_dir != self.git_dir
+            || location.common_dir != self.common
+        {
+            return None;
+        }
+        let observed_at = std::time::Instant::now();
+        let status = crate::read::status(&git.root).ok()?;
+        (status.head == self.head
+            && status.branch == self.branch
+            && status.staged_proof? == self.staged_proof?)
+            .then_some((observed_at, status))
+    }
+
     /// A write already needs a fresh logical index and porcelain status for
     /// recovery. Hand the same observation to the file list when equivalent.
     pub(super) fn capture(
@@ -320,6 +342,8 @@ impl Snapshot {
             unmerged: false,
             evidence: None,
             builtin_index: false,
+            custom_hooks: false,
+            native_verification: false,
             stage_filters,
             digest: [0; 32],
         };
@@ -434,6 +458,8 @@ impl Snapshot {
             s.evidence = undo::evidence(git, &s, &raw, &refs, &config, &index).ok();
         }
         if display {
+            s.custom_hooks = custom_hooks(&config);
+            s.native_verification = native_status;
             // A post-write observation only feeds the journal and file list.
             // It can never serve as a new plan or authorize another write.
             debug_assert!(op.index_only());
@@ -607,13 +633,18 @@ fn has_filters(config: &[u8]) -> bool {
         .any(|row| row.starts_with(b"filter."))
 }
 
-fn may_run_hook(common: &Path, config: &[u8], hook: &str) -> bool {
+fn custom_hooks(config: &[u8]) -> bool {
     config.split(|&b| b == 0).any(|row| {
         row.starts_with(b"hook.") || row.split(|&b| b == b'\n').next() == Some(b"core.hookspath")
-    }) || !matches!(
-        fs::symlink_metadata(common.join("hooks").join(hook)),
-        Err(e) if e.kind() == ErrorKind::NotFound
-    )
+    })
+}
+
+fn may_run_hook(common: &Path, config: &[u8], hook: &str) -> bool {
+    custom_hooks(config)
+        || !matches!(
+            fs::symlink_metadata(common.join("hooks").join(hook)),
+            Err(e) if e.kind() == ErrorKind::NotFound
+        )
 }
 
 fn display_status(

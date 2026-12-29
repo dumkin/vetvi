@@ -50,7 +50,9 @@ The second script requires `xclip` too. It uses a private X11 display and clipbo
 
 The same run uses an artificial credential marker in hook output and a rejected clone URL. The test checks Git arguments, the profile, diagnostic output and the copied activity log. An isolated Git wrapper counts calls in the fixture directory across Forget repository, refresh and a second trust prompt. The CLI used to verify Git state runs outside that wrapper. Inspect frames 14–17 for the rejection, activity, confirmation and new trust prompt.
 
-The last steps use a temporary SQLite trigger in the disposable profile to reject draft writes. The test switches tabs, copies the unsaved text, verifies the previous value on disk, removes the trigger and runs **Retry saving drafts**. Both new messages must appear in separate slots.
+Temporary SQLite triggers in the disposable profile reject diagnostic and draft writes separately. A failed diagnostic insert must leave staging and commit available. The report must flag the missing entry without exposing the database error. When draft writes fail, the test switches tabs, copies the unsaved text, verifies the previous value on disk, removes the trigger and runs **Retry saving drafts**. Both new messages must appear in separate slots.
+
+The final X11 check opens a second profile with a fresh copy of the **Five** fixture. It posts five mouse clicks with no delay at one position in each pane for three rounds. The test checks the index, working files, operation links and copied diagnostics. Frames 18–20 show the buttons and the report. The click coordinates assume the private 1660 × 1000 display and default layout.
 
 Add `--review-cycles 200` to reopen the diff, switch modes, find changing text, copy it and return to the graph repeatedly. The test checks every copy and writes process samples to `cycles.jsonl` every ten cycles. CPU includes reaped children. Memory and descriptor counts cover the Vetvi process. The X server and driver run separately. Event delays synchronize the test and should be excluded from interaction latency measurements.
 
@@ -131,12 +133,16 @@ Keep `staging.csv`, `capture.json` and any failures together. Alternate build or
 
 The default `Minimal` profile leaves optional settings unset. `FsCacheLfs` sets `core.fscache=true`, declares Git LFS clean, smudge and process drivers, and adds an isolated global ignore file and diff-only attributes. This measures ordinary files on a system with LFS configured. No test file uses an LFS filter or requires a server.
 
+`CustomHooks` adds an empty, private `core.hooksPath` to the `FsCacheLfs` setup. Even an empty custom path exercises the status check after Vetvi pins recovery objects. The Git integration tests also install real hooks that change the working tree or the index.
+
 ### Rapid clicks in the working tree
 
 Run each scenario in a new directory on an otherwise idle Windows desktop.
 
 ```powershell
 ./scripts/smoke-ui.ps1 -IndexBurst -IndexConfig FsCacheLfs -IndexInterval 100 -Output target/qa/burst
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Five -IndexConfig CustomHooks -IndexInterval 135 -FiveRounds 5 -Output target/qa/burst-five
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Five -IndexConfig CustomHooks -IndexInterval 0 -FiveRounds 5 -Output target/qa/burst-no-delay
 ./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Preview -Output target/qa/burst-preview
 ./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Current -Output target/qa/burst-current
 ./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Edit -Output target/qa/burst-edit
@@ -148,6 +154,10 @@ Run each scenario in a new directory on an otherwise idle Windows desktop.
 ```
 
 The test clicks one point six times without waiting for Git, checks the staged paths and the untouched draft, then repeats in the opposite pane. It verifies header positions and the final checkout. The variants keep an unrelated or moving diff open, save a queued file from outside Vetvi, drag the divider or send **S** for the first six actions.
+
+**Five** starts with 1,289 tracked files, seven deletions and one edit. Three deletions are already staged. Each round stages the remaining five changes with consecutive clicks at one point, then unstages those five. No frame or Git completion gates the clicks. After each series the test checks the visible totals, Git's actual index and the working files. A final comparison also checks HEAD and refs. `-FiveRounds` accepts 1 through 50. Keep `five.csv` for elapsed times and `diagnostics.png` for the report preview. The test reconciles each click with a completed write or a link to the next batch in the private profile. The Linux keyboard test checks the copied [diagnostic report](diagnostics.md) on a private display.
+
+With **Five**, use `-IndexInterval 0` to post all five clicks without a delay. This tests whether consecutive mouse events can hit stale buttons before the next display frame. The same row must advance to the next file on every click. An ignored input such as `StaleRow` fails the test.
 
 **Scroll** uses a short window so both panes overflow. It scrolls each list down and back, checking that the other list stays in place before continuing with Unstage.
 

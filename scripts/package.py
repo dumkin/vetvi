@@ -32,6 +32,7 @@ HOSTS = {
 # developer's untracked files by recursing through the source documentation.
 DOCS = ("README.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE",
         "assets/brand/vetvi-64.png", "docs/shortcuts.md", "docs/undo.md", "docs/interface.md",
+        "docs/diagnostics.md",
         "docs/screenshots/graph.png", "docs/screenshots/review.png", "docs/screenshots/images.png")
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 

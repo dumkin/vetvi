@@ -2,6 +2,10 @@
 
 Vetvi is distributed under the [GNU Affero General Public License, version 3 only](LICENSE). This guide covers local development and review.
 
+## Report a problem
+
+Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md) for public issues. For an unexpected write, include any relevant entries from [Diagnostics](docs/diagnostics.md) after reviewing them. Describe what you did and what remained in Git. If the action could lose data, avoid repeating it on a real checkout. Follow [SECURITY.md](SECURITY.md) for vulnerabilities.
+
 ## Set up a development machine
 
 Install Git on `PATH` and Rust through rustup. The workspace pins Rust 1.100.0 with rustfmt and Clippy in `rust-toolchain.toml`. Use Python 3.13 for the test tools, matching CI. Substitute `python3` for `python` where needed.

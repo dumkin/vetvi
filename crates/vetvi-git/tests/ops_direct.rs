@@ -414,6 +414,68 @@ fn an_unrelated_index_write_is_never_owned_by_undo() -> Result<()> {
 }
 
 #[test]
+fn custom_hooks_path_keeps_the_next_file_batch_available() -> Result<()> {
+    if !isolated(Some(
+        "custom_hooks_path_keeps_the_next_file_batch_available",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    let loc = read::locate(root)?;
+    fs::create_dir(root.join(".git/empty-hooks"))?;
+    r.git(&["config", "core.hooksPath", ".git/empty-hooks"]);
+    let names = ["a", "b", "c", "d", "e"];
+    for name in names {
+        fs::write(root.join(name), "old\n")?;
+    }
+    r.git(&["add", "."]);
+    r.git(&["commit", "-m", "base"]);
+    for name in &names[..4] {
+        fs::remove_file(root.join(name))?;
+    }
+    fs::write(root.join("e"), "edited\n")?;
+    let mut status = read::status(root)?;
+    for (stage, paths, count) in [
+        (true, &names[..1], 1),
+        (true, &names[1..], 5),
+        (false, &names[..1], 4),
+        (false, &names[1..], 0),
+    ] {
+        let paths = paths.iter().map(Path::new).map(Path::to_owned).collect();
+        let op = if stage { Stage(paths) } else { Unstage(paths) };
+        let direct = Direct::new(&op, &status).context("Missing direct action")?;
+        activity::clear(None);
+        let Attempt::Applied(_, Some(update)) = direct.run(&loc, || Ok(()))? else {
+            anyhow::bail!("Lost the verified status needed to continue the queue");
+        };
+        assert!(update.custom_hooks && update.rechecked);
+        if update.native_verification {
+            let writes = activity::events(None)
+                .iter()
+                .filter(|e| e.command == "write-tree")
+                .count();
+            assert_eq!(
+                writes,
+                usize::from(count > 0),
+                "Only the new index needs write-tree"
+            );
+        }
+        status = update.status;
+        assert!(status.same_changes(&read::status(root)?));
+        assert_eq!(status.files.iter().filter(|f| f.staged()).count(), count);
+        assert!(update.undo.undo.is_some());
+    }
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "b\nc\nd\ne");
+    assert_eq!(r.git(&["show", ":e"]), "edited");
+    ops::execute(ops::plan(root, Redo)?)?;
+    assert!(r.git(&["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(fs::read_to_string(root.join("e"))?, "edited\n");
+    Ok(())
+}
+
+#[test]
 fn index_and_reference_hooks_keep_their_git_environment() -> Result<()> {
     if !isolated(Some("index_and_reference_hooks_keep_their_git_environment")) {
         return Ok(());
@@ -428,9 +490,16 @@ fn index_and_reference_hooks_keep_their_git_environment() -> Result<()> {
         fs::create_dir_all(root.join(dir))?;
         for hook in ["post-index-change", "reference-transaction"] {
             let path = root.join(dir).join(hook);
+            let on_pin = if hook == "reference-transaction" {
+                "if test \"$1\" = committed; then echo changed > hook-output; fi\n"
+            } else {
+                ""
+            };
             fs::write(
                 &path,
-                format!("#!/bin/sh\nprintf 'ok\\n' | sed s/ok/done/ > '{dir}/{hook}.ran'\n"),
+                format!(
+                    "#!/bin/sh\nprintf 'ok\\n' | sed s/ok/done/ > '{dir}/{hook}.ran'\n{on_pin}"
+                ),
             )?;
             #[cfg(unix)]
             {
@@ -441,13 +510,16 @@ fn index_and_reference_hooks_keep_their_git_environment() -> Result<()> {
         fs::write(root.join("file"), dir)?;
         let loc = read::locate(root)?;
         let with_hook = |op| -> Result<()> {
-            let Attempt::Applied(report, None) = request(&r, op)?.run(&loc, || Ok(()))? else {
-                anyhow::bail!("Refresh after recovery hooks instead of returning an old status");
+            let Attempt::Applied(report, Some(update)) = request(&r, op)?.run(&loc, || Ok(()))?
+            else {
+                anyhow::bail!("Missing status after running recovery hooks");
             };
             ensure!(!report.contains("unavailable"), "{report}");
+            assert!(update.status.same_changes(&read::status(root)?));
             Ok(())
         };
         with_hook(Stage(vec!["file".into()]))?;
+        assert!(root.join("hook-output").is_file());
         assert_eq!(r.git(&["show", ":file"]), dir);
         for hook in ["post-index-change", "reference-transaction"] {
             assert_eq!(
@@ -458,5 +530,36 @@ fn index_and_reference_hooks_keep_their_git_environment() -> Result<()> {
         with_hook(Unstage(vec!["file".into()]))?;
         assert_eq!(r.git(&["show", ":file"]), "base");
     }
+    Ok(())
+}
+
+#[test]
+fn a_reference_hook_staging_another_file_invalidates_the_queue() -> Result<()> {
+    if !isolated(Some(
+        "a_reference_hook_staging_another_file_invalidates_the_queue",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "base", "initial");
+    fs::write(root.join("file"), "edit")?;
+    fs::write(root.join("extra"), "external")?;
+    let hook = root.join(".git/hooks/reference-transaction");
+    fs::create_dir_all(hook.parent().unwrap())?;
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif test \"$1\" = committed; then git add -- extra; fi\n",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o700))?;
+    }
+    let req = request(&r, Stage(vec!["file".into()]))?;
+    let Attempt::Applied(_, None) = req.run(&read::locate(root)?, || Ok(()))? else {
+        anyhow::bail!("A hook changed the index after verification");
+    };
+    assert_eq!(r.git(&["show", ":extra"]), "external");
     Ok(())
 }

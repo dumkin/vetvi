@@ -70,6 +70,76 @@ def staging_sample(repo, count):
 
 
 BURST_PATHS = ("Cargo.lock", "Cargo.toml", "Makefile", "PLAN.md", "README.md", "build.rs")
+FIVE_PATHS = ("AGENTS.md", "Cargo.lock", "Cargo.toml", "Makefile", "PLAN.md", "README.md", "cert.mk", "clippy.toml")
+
+
+def five_sample(repo):
+    """Five remaining edits, three staged deletions, and a full-size background index."""
+    fixtures.init(repo)
+    contents = b"".join(fixtures.inline(name, "original\n" * lines)
+                        for name, lines in zip(FIVE_PATHS, (116, 6512, 113, 267, 19, 6, 42, 3)))
+    contents += b"".join(fixtures.inline(f"tree/{i // 100:04}/item{i:05}.txt", "unchanged\n")
+                         for i in range(1289 - len(FIVE_PATHS)))
+    fixtures.import_objects(repo, [fixtures.commit(1, [], "Add project files", files=contents)])
+    fixtures.git(repo, "restore", "--source=HEAD", "--staged", "--worktree", "--", ".")
+    for path in FIVE_PATHS:
+        if path == "README.md":
+            fixtures.write(repo / path, "original\n" * 3)
+        else:
+            (repo / path).unlink()
+    fixtures.run(repo, "add", "--", *FIVE_PATHS[:3])
+
+
+def check_five(repo, staged):
+    paths = fixtures.run(repo, "--no-optional-locks", "diff", "--cached", "--no-renames", "--name-only", "-z")
+    expected = FIVE_PATHS if staged else FIVE_PATHS[:3]
+    fixtures.check(paths.decode().split("\0") == [*expected, ""], f"Wrong staged files: {paths!r}")
+    fixtures.check(fixtures.run(repo, "show", ":README.md") == b"original\n" * (3 if staged else 6),
+                   "Wrong version of the edited file")
+    fixtures.check((repo / "README.md").read_bytes() == b"original\n" * 3, "Working file changed")
+    fixtures.check(all(not (repo / path).exists() for path in FIVE_PATHS if path != "README.md"),
+                   "A deleted file reappeared")
+
+
+def read_diagnostics(output):
+    uri = (output / "profile/profile.sqlite3").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        data = [row[0] for row in db.execute("SELECT data FROM diagnostics_v1 ORDER BY seq")]
+    fixtures.check(all(name.encode() not in entry for entry in data for name in (*FIVE_PATHS, str(output))),
+                   "A test path entered the diagnostic record")
+    return [json.loads(entry) for entry in data]
+
+
+def check_report(output, rounds, custom_hooks):
+    records = read_diagnostics(output)
+    by_id = {record["id"]: record for record in records}
+    forwarded = {record["forwarded_to"] for record in records if record["forwarded_to"] is not None}
+    fixtures.check(len(records) == len(by_id), "Repeated operation id")
+    for action in ("Stage", "Unstage"):
+        group = [r for r in records if r["action"] == action]
+        fixtures.check(sum(r["files"] for r in group) == rounds * 5, f"Missing {action} writes")
+        # A follow-up is a new Git write, but all its clicks belong to the
+        # previous record. Only the first write of each chain has a new click.
+        clicks = sum((r["id"] not in forwarded) + r["queued"] for r in group)
+        fixtures.check(clicks == rounds * 5, f"Missing {action} clicks")
+        for record in group:
+            fixtures.check(record["outcome"] == "Completed" and not record["ignored"], "Unexplained click loss")
+            source = "Queue" if record["id"] in forwarded else "RowButton"
+            fixtures.check(record["origin"] == source and record["view"]["projected"], "Lost click origin")
+            fixtures.check(record["commands"] and record["elapsed_ms"] > 0, "Expected Git timings")
+            times = [cmd["start_ms"] for cmd in record["commands"]]
+            fixtures.check(times == sorted(times) and 0 <= times[0] <= times[-1] <= record["elapsed_ms"],
+                           "Git commands are outside the operation window")
+            after = record["after"]
+            fixtures.check(after["custom_hooks"] == custom_hooks and after["rechecked"] == custom_hooks,
+                           "Wrong hook configuration or reconciliation path")
+            delta = after["counts"]["staged"] - record["before"]["staged"]
+            fixtures.check(delta == record["files"] * (1 if action == "Stage" else -1), "Wrong staged counts")
+            if record["queued"]:
+                follow = by_id.get(record["forwarded_to"])
+                fixtures.check(record["queue"] == "Forwarded" and follow and follow["action"] == action
+                               and follow["files"] == record["queued"] == len(record["clicks_ms"]),
+                               "Queue and next write do not agree")
 
 
 def burst_sample(repo, bulk=False):
@@ -240,22 +310,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("before", "after", "recovery", "created", "undone", "redone",
                                           "aliases", "protected", "independent", "staged", "unstaged", "burst",
-                                          "interrupted", "overlap", "restored"))
+                                          "interrupted", "overlap", "restored", "report", "locked"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--theme", choices=("auto", "dark", "light"), default="auto")
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--config", choices=("Minimal", "FsCacheLfs", "CustomHooks"), default="Minimal")
     generated = parser.add_mutually_exclusive_group()
     generated.add_argument("--files", action="store_true")
     generated.add_argument("--scroll", action="store_true")
     generated.add_argument("--images", action="store_true")
     generated.add_argument("--burst", action="store_true")
+    generated.add_argument("--five", action="store_true")
     generated.add_argument("--bulk", action="store_true")
     generated.add_argument("--staging", type=int, metavar="TRACKED_FILES")
     args = parser.parse_args()
     repo = fixtures.ROOT / "target/fixtures/demo"
     output = args.output.resolve(strict=True)
     fixtures.ENV.update(fixtures.isolated(output / "home"))
+    if args.phase == "report":
+        fixtures.check(args.five and (output / "before.json").is_file(), "Missing five-click fixture")
+        check_report(output, args.rounds, args.config == "CustomHooks")
+        return
+    if args.phase == "locked":
+        check_staging(output / "sweep", False)
+        records = read_diagnostics(output)
+        fixtures.check(len(records) == 1 and records[0]["action"] == "Stage"
+                       and records[0]["outcome"] == "IndexLocked", "The index lock was not diagnosed")
+        return
     if args.phase in ("staged", "unstaged"):
-        check_staging(output / "sweep", args.phase == "staged")
+        check = check_five if args.five else check_staging
+        check(output / "sweep", args.phase == "staged")
         return
     if args.phase in ("overlap", "restored"):
         fixtures.check(args.burst and (output / "before.json").is_file(), "Missing burst fixture")
@@ -270,18 +354,24 @@ def main():
     if args.phase == "interrupted":
         fixtures.check(args.burst and (output / "before.json").is_file(), "Missing burst fixture")
         check_interrupted(output / "sweep")
+        records = read_diagnostics(output)
+        fixtures.check(len(records) == 1 and records[0]["queued"] == 1
+                       and records[0]["queue"] in ("WorktreeChanged", "WatchChanged", "WriteFailed", "FileChanged"),
+                       "No diagnostic evidence of the interrupted queue")
         return
     if args.phase == "burst":
         check_burst(output / "sweep", args.bulk)
         return
-    staging = args.staging is not None or args.burst or args.bulk
+    staging = args.staging is not None or args.burst or args.bulk or args.five
     demo = not (args.files or args.scroll or args.images or staging)
     if not demo:
         if args.phase not in ("before", "after"):
             parser.error("Generated checkouts require before or after")
         repo = output / "sweep"
         if args.phase == "before":
-            if args.burst or args.bulk:
+            if args.five:
+                five_sample(repo)
+            elif args.burst or args.bulk:
                 burst_sample(repo, args.bulk)
             elif staging:
                 staging_sample(repo, args.staging)

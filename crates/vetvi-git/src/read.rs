@@ -23,8 +23,42 @@ pub use state::*;
 use anyhow::{Result, bail, ensure};
 use std::{
     ffi::OsString,
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+
+/// Only the numeric release is suitable for sharing. A custom Git build can
+/// put arbitrary text (including local paths) in its version suffix.
+pub fn release_number(root: &Path) -> Option<[u32; 3]> {
+    let data = process::git(root, ["--version"]).ok()?;
+    version_digits(std::str::from_utf8(&data).ok()?)
+}
+
+fn version_digits(raw: &str) -> Option<[u32; 3]> {
+    let mut parts = raw
+        .trim()
+        .strip_prefix("git version ")?
+        .split_ascii_whitespace()
+        .next()?
+        .split('.');
+    Some([
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ])
+}
+
+#[test]
+fn git_release_ignores_platform_and_custom_build_text() {
+    for raw in [
+        "git version 2.45.2.windows.1",
+        "git version 2.45.2 (Apple Git-123)",
+        "git version 2.45.2\n/private/build",
+    ] {
+        assert_eq!(version_digits(raw), Some([2, 45, 2]));
+    }
+    assert_eq!(version_digits("git version 2.private.1"), None);
+    assert_eq!(version_digits("unexpected header"), None);
+}
 
 pub(crate) fn display(bytes: &[u8]) -> String {
     // Make control characters and undecodable bytes unambiguous. Escape a

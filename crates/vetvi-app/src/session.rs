@@ -43,11 +43,15 @@ impl Vetvi {
             },
             move |s, res, w, cx| {
                 if ticket != s.ui_seq {
+                    trace_load("open_superseded");
                     return;
                 }
                 match res {
                     Ok((loc, key)) if s.db.trusted(&loc.root, &key) => s.accept(loc, key, w, cx),
-                    Ok((loc, key)) => s.dialog(Menu::Trust(loc, key), w, cx),
+                    Ok((loc, key)) => {
+                        trace_load("trust_requested");
+                        s.dialog(Menu::Trust(loc, key), w, cx)
+                    }
                     Err(e) => s.message = format!("Open repository: {e:#}"),
                 }
             },

@@ -281,6 +281,7 @@ class Packaging(Isolated):
         self.assertEqual(files, set(package.DOCS))
         self.assertEqual((stage / "LICENSE").read_bytes(), (package.ROOT / "LICENSE").read_bytes())
         self.assertIn("docs/shortcuts.md", files)
+        self.assertIn("docs/diagnostics.md", files)
         for doc in stage.rglob("*.md"):
             text = doc.read_text(encoding="utf-8")
             for link in re.findall(r"\]\(([^)]+)\)", text):

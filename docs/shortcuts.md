@@ -23,6 +23,8 @@ Drafts belong to their own worktree, branch and operation. Vetvi keeps a failed 
 | Go back or forward | Alt+Left, Alt+Right |
 | Open an editor, terminal or containing folder | Alt+E on a file, Alt+T, Alt+R |
 | Open Settings or Activity Logs | Ctrl+comma, Ctrl+Shift+L |
+| Open [Diagnostics](diagnostics.md) from the Repository tab in Activity Logs | Tab twice |
+| Copy the selected log line or all filtered entries, including the report on Diagnostics | Ctrl+C, Ctrl+Shift+C |
 | Select a section, search, return to results | Tab or Shift+Tab, Ctrl+F, Enter or Down |
 | Refresh the focused repository or log | F5 |
 

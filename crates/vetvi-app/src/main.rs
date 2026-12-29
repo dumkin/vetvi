@@ -4,6 +4,7 @@ mod bindings;
 mod brand;
 mod columns;
 mod commands;
+mod diagnostics;
 mod drafts;
 mod explorer;
 mod external;
@@ -932,6 +933,10 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     app_id: Some("vetvi".into()),
+                    // The staging harness addresses its window by PID. Keep
+                    // the user's current window active during repeated launches.
+                    #[cfg(windows)]
+                    focus: !std::env::var_os("VETVI_QA_NO_ACTIVATE").is_some_and(|v| v == "1"),
                     #[cfg(target_os = "linux")]
                     icon: Some(brand::window_icon()),
                     window_min_size: Some(size(px(960.), px(600.))),

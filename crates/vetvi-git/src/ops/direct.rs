@@ -10,6 +10,11 @@ pub struct IndexUpdate {
     pub undo: UndoStatus,
     /// Only index notifications preceding this read are covered by it.
     pub observed_at: std::time::Instant,
+    /// The UI needed a fresh read after recording Undo (e.g. custom hooks).
+    pub rechecked: bool,
+    /// Configuration flags only. Hooks may be absent at the configured path.
+    pub custom_hooks: bool,
+    pub native_verification: bool,
 }
 
 pub enum Attempt {

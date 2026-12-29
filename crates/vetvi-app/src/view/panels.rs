@@ -1,5 +1,5 @@
 use super::*;
-use crate::preferences::{Activity, Panel, Pull, SECTIONS};
+use crate::preferences::{ACTIVITY_TABS, Activity, DIAGNOSTICS, Panel, Pull, SECTIONS};
 impl Vetvi {
     pub(super) fn format_date(&self, raw: &str) -> String {
         match self.prefs.date {
@@ -301,20 +301,19 @@ impl Vetvi {
     }
     pub(super) fn activity_view(&self, log: &Activity, c: Paint, cx: &Context<Self>) -> Div {
         let entries = log.filtered(cx);
+        let report = log.tab == DIAGNOSTICS;
         let mut tabs = line().gap_2();
-        for (i, label) in ["Application", "Repository", "Operations"]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, label) in ACTIVITY_TABS.into_iter().enumerate() {
             if i != 0 && self.t.key.is_empty() {
                 break;
             }
             tabs = tabs.child(
                 line()
                     .id(("activity-tab", i))
+                    .accessibility_id(format!("activity.tab.{i}"))
                     .role(Role::Button)
                     .aria_label(label)
-                    .when(c.hints && i == (log.tab + 1) % 3, |v| {
+                    .when(c.hints && i == (log.tab + 1) % ACTIVITY_TABS.len(), |v| {
                         v.relative().child(hints::hint("Next section", cx))
                     })
                     .h(px(31.))
@@ -385,7 +384,9 @@ impl Vetvi {
                 line()
                     .gap_2()
                     .child(
-                        txt(if log.tab == 2 {
+                        txt(if report {
+                            "Local only · Git +start (ms) · duration / exit code"
+                        } else if log.tab == 2 {
                             "Local time · saved operations"
                         } else {
                             "UTC · newest completions first · no arguments or output"
@@ -409,32 +410,53 @@ impl Vetvi {
                     .child(
                         line()
                             .id("copy-activity")
+                            .accessibility_id("activity.copy")
                             .cursor_pointer()
                             .gap_1()
                             .p_1()
                             .role(Role::Button)
-                            .aria_label("Copy filtered events")
+                            .aria_label(if report {
+                                "Copy report"
+                            } else {
+                                "Copy filtered events"
+                            })
                             .when(c.hints, |v| {
                                 v.relative().child(hints::hint("Copy filtered events", cx))
                             })
                             .child(icon("copy"))
-                            .child(format!("Copy all ({})", entries.len()))
+                            .child(if report {
+                                "Copy report".to_owned()
+                            } else {
+                                format!("Copy all ({})", entries.len())
+                            })
                             .on_click(cx.listener(|s, _, w, cx| s.copy_events(true, w, cx))),
                     )
                     .when(log.tab != 2, |v| {
                         v.child(
                             line()
                                 .id("clear-activity")
+                                .role(Role::Button)
+                                .aria_label(if report {
+                                    "Clear diagnostics"
+                                } else {
+                                    "Clear events"
+                                })
                                 .cursor_pointer()
                                 .p_1()
                                 .child("Clear")
                                 .on_click(cx.listener(|s, _, _, cx| {
-                                    vetvi_git::activity::clear(
-                                        s.activity
-                                            .as_ref()
-                                            .is_some_and(|a| a.tab == 1)
-                                            .then_some(s.t.path.as_path()),
-                                    );
+                                    if s.activity.as_ref().is_some_and(|a| a.tab == DIAGNOSTICS) {
+                                        if s.db.clear_reports(&s.t.key).is_err() {
+                                            s.message = "Could not clear diagnostics.".into();
+                                        }
+                                    } else {
+                                        vetvi_git::activity::clear(
+                                            s.activity
+                                                .as_ref()
+                                                .is_some_and(|a| a.tab == 1)
+                                                .then_some(s.t.path.as_path()),
+                                        );
+                                    }
                                     s.refresh_activity(cx)
                                 })),
                         )
@@ -466,6 +488,30 @@ impl Vetvi {
                                     .when(row == i, |v| v.aria_active_descendant())
                                     .h(px(23.))
                                     .px_2()
+                                    .when(report, |v| {
+                                        let text = entries[i].as_ref();
+                                        let color = if text.starts_with("[ERROR]") {
+                                            c.red
+                                        } else if text.starts_with("[CHECK]") {
+                                            c.gold
+                                        } else if text.starts_with("[OK]") {
+                                            c.green
+                                        } else if i == 0
+                                            || text.starts_with("[RUNNING]")
+                                            || text.contains("  Queue  ")
+                                        {
+                                            c.link
+                                        } else if text.contains("  Git  ") {
+                                            c.muted
+                                        } else {
+                                            c.txt
+                                        };
+                                        v.text_color(rgb(color))
+                                            .when(text.starts_with('['), |v| {
+                                                v.bg(rgb(c.panel)).font_weight(FontWeight::SEMIBOLD)
+                                            })
+                                            .when(text.starts_with('#'), |v| v.pl_4())
+                                    })
                                     .cursor_pointer()
                                     .hover(move |v| v.bg(rgb(c.hover)))
                                     .when(row == i, |v| v.bg(rgb(c.select)))

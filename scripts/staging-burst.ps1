@@ -84,6 +84,51 @@ function Measure-VetviBurst {
     $null = Wait-VetviRow 'workspace.branch' 'Current branch: main'
     $wip = Wait-VetviRow 'graph.wip' '*'
     Invoke-VetviRow $wip -Click -Body
+    if ($BurstScenario -eq 'Five') {
+        # Do not query UIA, wait for a frame, or synchronize with the writer
+        # between clicks. The entries beneath this one hit target must advance.
+        $csv = Join-Path $out 'five.csv'
+        for ($round = 1; $round -le $FiveRounds; $round++) {
+            foreach ($phase in @('staged', 'unstaged')) {
+                $stage = $phase -eq 'staged'
+                $anchor = if ($stage) { 'inspector.file.1' } else { 'inspector.file.4' }
+                $expected = if ($stage) { 'Staged · 8 · *' } else { 'Unstaged · 5 · *' }
+                $row = Wait-VetviRow $anchor 'Makefile'
+                Invoke-VetviRow $row
+                Start-Sleep -Milliseconds 80
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                for ($i = 0; $i -lt 5; $i++) {
+                    $wait = $i * $IndexInterval - $timer.ElapsedMilliseconds
+                    if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+                    $last = $timer.Elapsed.TotalMilliseconds
+                    Invoke-VetviRow $row -Click
+                }
+                $final = Wait-VetviRow 'inspector.file.0' $expected
+                $timer.Stop()
+                [pscustomobject]@{ round = $round; phase = $phase; interval_ms = $IndexInterval
+                    last_click_ms = $last; settled_ms = $timer.Elapsed.TotalMilliseconds
+                    first_heading = $final.Name } | Export-Csv -NoTypeInformation -Append -LiteralPath $csv
+                if ($round -eq 1) { Save-VetviFrame "five-$phase" }
+                python -B $helper $phase $out --five
+                if ($LASTEXITCODE) { throw "The five-click $phase check failed in round $round." }
+            }
+        }
+        # Inspect the shareable report in the actual application. The Windows
+        # test never replaces the user's clipboard.
+        Invoke-VetviKey 75 -Ctrl
+        [VetviSmoke]::Filter($window, $app.Id, 'Activity logs')
+        Start-Sleep -Milliseconds $Delay
+        Invoke-VetviKey 13
+        Invoke-VetviRow (Wait-VetviRow 'activity.tab.3' 'Diagnostics') -Click -Body
+        $null = Wait-VetviRow 'activity.copy' 'Copy report'
+        Start-Sleep -Milliseconds $Delay
+        Read-VetviAccessibility 'diagnostics' 'activity.copy' 'Copy report' -Present
+        Save-VetviFrame 'diagnostics'
+        python -B $helper report $out --five --rounds $FiveRounds --config $IndexConfig
+        if ($LASTEXITCODE) { throw 'The diagnostic timeline did not account for the clicks.' }
+        Write-Output $csv
+        return
+    }
     if ($BurstScenario -eq 'Preview') {
         $guide = Wait-VetviRow 'inspector.file.8' 'docs/guide.md'
         Invoke-VetviRow $guide -Click -Body

@@ -1,4 +1,5 @@
 use super::*;
+use diagnostics::Queue;
 use ops::{ChangeKind, ResetMode as Reset, Resolution as Side};
 mod files;
 pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
@@ -219,6 +220,9 @@ impl Vetvi {
         }
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.menu, Some(Menu::Trust(..))) {
+            trace_load("trust_closed");
+        }
         self.ui_seq += 1;
         self.context = None;
         self.file_target = None;
@@ -974,6 +978,9 @@ impl Vetvi {
             w,
             cx,
         );
+        if let Some(trace) = self.writes.trace_mut(self.seq) {
+            trace.origin(diagnostics::Origin::Reviewed);
+        }
     }
 
     pub fn finish_write(
@@ -981,7 +988,7 @@ impl Vetvi {
         op: Op,
         r: Result<String>,
         update: Option<Box<ops::IndexUpdate>>,
-        log_ok: bool,
+        trace: &mut diagnostics::Trace,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -992,22 +999,14 @@ impl Vetvi {
         if op.index_only() || restore {
             trace_load("index_finished");
         }
-        let queued = self.t.pending_index.as_ref().is_some_and(|p| p.has_queue());
-        let report_skipped = |message: &mut String| {
-            if message.is_empty() {
-                *message = "Queue canceled. Check the files and retry.".into();
-            } else {
-                message.insert_str(0, "Queue canceled · ");
-            }
-        };
+        let count = self.t.pending_index.as_ref().map_or(0, |p| p.queue_len());
+        let queued = count > 0;
         if !index_only {
             self.t.pending_index = None;
         }
         match r {
             Ok(output) => {
-                let undoable = !output.contains("Undo unavailable")
-                    && !output.contains("Undo is unavailable")
-                    && !output.contains("Undo history could not");
+                let undoable = !ops::undo_unavailable(&output);
                 self.message = if output.trim().is_empty() {
                     "Operation completed".into()
                 } else {
@@ -1131,10 +1130,6 @@ impl Vetvi {
                 }
             }
         }
-        if !log_ok {
-            self.message
-                .push_str(" · Operation history could not be saved.");
-        }
         if index_only && self.t.ongoing.is_none() && !self.pending_changes.refs {
             if let (Some(watcher), Some(update)) = (&mut self.watcher, &update) {
                 watcher.observed_index(update.observed_at);
@@ -1151,12 +1146,17 @@ impl Vetvi {
                 // A poll started before the write must not replace this list.
                 self.next_status();
                 let revision = self.queue_revision();
-                let next = self.t.pending_index.as_ref().and_then(|pending| {
-                    let op =
-                        pending.follow_up(self.t.status.as_ref()?, &update.status, revision)?;
-                    ops::Direct::new(&op, &update.status)?;
-                    Some(op)
-                });
+                let next = self
+                    .t
+                    .pending_index
+                    .as_ref()
+                    .filter(|p| p.has_queue())
+                    .and_then(|pending| {
+                        pending
+                            .verified_follow_up(self.t.status.as_ref(), &update.status, revision)
+                            .inspect_err(|reason| trace.decision(*reason))
+                            .ok()
+                    });
                 // While a second batch is imminent, keep an unrelated,
                 // unchanged text preview. Refresh it once after the last batch.
                 if next.is_some()
@@ -1168,13 +1168,23 @@ impl Vetvi {
                 }
                 let open = self.t.pending_index.as_mut().and_then(|p| p.open.take());
                 self.accept_status(update.status, w, cx);
-                if let Some(op) = next
-                    && self.queue_revision() == revision
-                    && self.message.is_empty()
-                    && (!self.t.viewing || self.t.text_index_preview(self.ignore))
-                {
+                if let Some(op) = next {
+                    if self.queue_revision() != revision
+                        || !self.message.is_empty()
+                        || self.t.viewing && !self.t.text_index_preview(self.ignore)
+                    {
+                        trace.decision(Queue::ViewChanged);
+                        trace.report_skipped(count, &mut self.message);
+                        return;
+                    }
                     let editing = self.draft.read(cx).focus_handle(cx).is_focused(w);
                     self.plan_action(op, false, w, cx);
+                    if let Some(next) = self.writes.trace_mut(self.seq) {
+                        trace.forwarded(next);
+                    } else {
+                        trace.decision(Queue::ViewChanged);
+                        trace.report_skipped(count, &mut self.message);
+                    }
                     if let Some(p) = &mut self.t.pending_index {
                         p.open = open;
                     }
@@ -1182,7 +1192,7 @@ impl Vetvi {
                         self.draft.update(cx, |d, cx| d.focus(w, cx));
                     }
                 } else if queued {
-                    report_skipped(&mut self.message);
+                    trace.report_skipped(count, &mut self.message);
                 } else if let Some(item) = open
                     && self.t.focus == Focus::Files
                     && self.focus.is_focused(w)
@@ -1195,6 +1205,11 @@ impl Vetvi {
                     self.open_file(i, w, cx);
                 }
                 return;
+            }
+            if queued && self.pending_changes.worktree {
+                trace.decision(Queue::WorktreeChanged);
+            } else if queued && self.pending_changes.index {
+                trace.decision(Queue::IndexChanged);
             }
             self.pending_changes = Default::default();
             self.t.undo_status = None;
@@ -1210,12 +1225,19 @@ impl Vetvi {
             // A dialog or a foreground task can postpone the full reload.
             // Keep the invalidation queued so the projection always settles.
             if index_only {
+                if queued {
+                    trace.decision(if self.pending_changes.refs {
+                        Queue::RefsChanged
+                    } else {
+                        Queue::OperationInProgress
+                    });
+                }
                 self.pending_changes.refs = true;
             }
             self.refresh(w, cx)
         }
         if queued {
-            report_skipped(&mut self.message);
+            trace.report_skipped(count, &mut self.message);
         }
     }
     fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
@@ -1604,16 +1626,16 @@ impl Vetvi {
             }
             Action::IndexFile(target) => {
                 let Some(i) = target.displayed(&self.t, self.tree, self.review_seq) else {
+                    self.writes
+                        .record_click(self.seq, Err(diagnostics::Rejected::StaleRow));
                     return;
                 };
                 trace_load("index_click");
+                // A hover action affects just this file, without selecting it
+                // or closing the unrelated diff the user is reading.
                 if self.t.pending_index.is_some() {
                     self.queue_file(i, cx);
-                    return;
-                }
-                // A hover action acts on this file only. Do not select it or
-                // close the unrelated diff the user is reading.
-                if self.t.working
+                } else if self.t.working
                     && !self.t.stale
                     && !self.t.collision
                     && let (Some(st), Some(item)) = (&self.t.status, self.t.files.get(i))
@@ -1633,6 +1655,21 @@ impl Vetvi {
                         Op::Stage(paths)
                     };
                     self.prepare(op, w, cx);
+                    if let Some(trace) = self.writes.trace_mut(self.seq) {
+                        trace.origin(diagnostics::Origin::RowButton);
+                    }
+                }
+                if self
+                    .t
+                    .pending_index
+                    .as_ref()
+                    .is_some_and(|p| p.preview_files().is_some())
+                {
+                    // GPUI hit-tests mouse events against the last drawn frame.
+                    // Rebuild its hitboxes after dispatch, before a second click
+                    // can reach the old button. Presentation stays on vsync.
+                    // Never retarget a stale click to a different file.
+                    w.defer(cx, |window, cx| window.draw(cx).clear(cx));
                 }
             }
             Action::IndexFolder(key) => {

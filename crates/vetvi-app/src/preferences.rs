@@ -100,9 +100,14 @@ pub struct Activity {
     pub tab: usize,
     pub search: Entity<InputState>,
     pub entries: Vec<SharedString>,
+    pub reports: Vec<Vec<SharedString>>,
+    pub snapshot: Vec<SharedString>,
+    pub git: Option<[u32; 3]>,
     pub row: usize,
     pub scroll: UniformListScrollHandle,
 }
+pub const ACTIVITY_TABS: [&str; 4] = ["Application", "Repository", "Operations", "Diagnostics"];
+pub const DIAGNOSTICS: usize = 3;
 pub const SECTIONS: [(&str, &str); 6] = [
     ("settings-2", "General"),
     ("palette", "Appearance"),
@@ -545,21 +550,71 @@ impl Vetvi {
         self.reveal_tab(&self.t.path);
     }
     pub fn open_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let input = self.search_input("Filter events", w, cx);
         self.activity = Some(Activity {
-            search: self.search_input("Filter commands", w, cx),
+            search: input.clone(),
             tab: usize::from(!self.t.key.is_empty()),
             entries: vec![],
+            reports: vec![],
+            snapshot: vec![],
+            git: None,
             row: 0,
             scroll: Default::default(),
         });
         self.refresh_activity(cx);
         self.focus.focus(w, cx);
+        if !self.t.key.is_empty() && self.db.trusted(&self.t.path, &self.t.key) {
+            let root = self.t.path.clone();
+            let key = self.t.key.clone();
+            self.worker(
+                w,
+                cx,
+                move || {
+                    profile::verified(&root, &key)?;
+                    Ok(read::release_number(&root))
+                },
+                move |s, git, _, cx| {
+                    if let Some(log) = s.activity.as_mut().filter(|a| a.search == input) {
+                        log.git = git.ok().flatten();
+                        cx.notify();
+                    }
+                },
+            );
+        }
     }
     pub fn refresh_activity(&mut self, cx: &mut Context<Self>) {
         let Some(log) = self.activity.as_mut() else {
             return;
         };
-        log.entries = if log.tab == 2 {
+        log.reports.clear();
+        log.snapshot.clear();
+        log.entries = if log.tab == DIAGNOSTICS {
+            log.snapshot.push(
+                diagnostics::snapshot(
+                    &self.t,
+                    self.db.temporary(),
+                    self.watcher.as_ref(),
+                    self.preview,
+                )
+                .into(),
+            );
+            if let Some(progress) = self.writes.diagnostic_progress(&self.t.key) {
+                log.snapshot.push(progress.into());
+            }
+            if let Some(progress) = self.transfers.progress(&self.t.path) {
+                log.snapshot.push(format!("[FETCH] {progress}").into());
+            }
+            log.reports = self
+                .db
+                .diagnostics(&self.t.key)
+                .unwrap_or_else(|_| {
+                    vec![vec!["Diagnostics unavailable in this profile.".to_owned()]]
+                })
+                .into_iter()
+                .map(|rows| rows.into_iter().map(SharedString::from).collect())
+                .collect();
+            vec![]
+        } else if log.tab == 2 {
             self.db
                 .history(&self.t.key)
                 .unwrap_or_else(|e| format!("{e}"))
