@@ -21,7 +21,7 @@ pub enum Action {
     Checkout(usize),
     Go(String),
     File(usize),
-    PickFile(FileTarget),
+    PickFile { target: FileTarget, enter: bool },
     IndexFile(FileTarget),
     IndexFolder(String),
     EditPatch(PatchTarget),
@@ -579,7 +579,7 @@ impl Vetvi {
             "Remove worktree" => Op::RemoveWorktree(a0.into()),
             "Stash selected files" => Op::StashSelected {
                 message: a0,
-                paths: self.working_selection(k)?.0,
+                paths: self.t.working_selection(k)?.0,
             },
             "Stash" | "Stash including untracked" | "Stash keeping index" => Op::Stash {
                 message: a0,
@@ -1240,97 +1240,6 @@ impl Vetvi {
             trace.report_skipped(count, &mut self.message);
         }
     }
-    fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
-        let stash = k == "Stash selected files";
-        let whole_file = matches!(k, "Stage file" | "Unstage file");
-        if self.t.stale {
-            anyhow::bail!("Working tree changed. Refresh before editing the index.");
-        }
-        if self.t.viewing && self.t.collision {
-            anyhow::bail!("Colliding index paths are read only");
-        }
-        if !stash && !whole_file && self.t.viewing && self.t.reader.full.is_some() {
-            anyhow::bail!("Switch to Diff before staging or discarding changes.");
-        }
-        if !self.t.working {
-            anyhow::bail!("Select a working tree file first.");
-        }
-        let all = matches!(k, "Stage all" | "Unstage all");
-        let unstage = k.starts_with("Unstage");
-        let mut paths = Vec::new();
-        let Some(st) = self.t.status.as_ref() else {
-            anyhow::bail!("Read the working tree before continuing.");
-        };
-        if all && !st.collisions.is_empty() {
-            anyhow::bail!("Review colliding index paths first.");
-        }
-        let ex = &self.t.explorer;
-        let selected = &ex.selected_files;
-        let folder = match ex.files.get(ex.pos) {
-            Some(explorer::FileRow::Heading { key, .. })
-                if self.t.focus == Focus::Files
-                    && selected.is_empty()
-                    && !k.ends_with("hunk")
-                    && !k.ends_with("lines") =>
-            {
-                Some(key)
-            }
-            _ => None,
-        };
-        let bulk = !selected.is_empty() || folder.is_some();
-        if whole_file && (!self.t.viewing || bulk || self.t.patch.is_none()) {
-            anyhow::bail!("Open one file before staging all of its changes.");
-        }
-        let collisions = explorer::Collisions::new(st);
-        for (i, item) in self.t.files.iter().enumerate() {
-            let included = if let Some(key) = folder {
-                item.in_folder(key)
-            } else if !selected.is_empty() {
-                selected.contains(&i)
-            } else {
-                i == self.t.file
-            };
-            if !all && !included {
-                continue;
-            }
-            if item.conflict || !stash && unstage != (item.mode == Some(Mode::Staged)) {
-                continue;
-            }
-            if collisions.contains(&item.path) {
-                anyhow::bail!("Review the colliding index paths first.");
-            }
-            Self::add_paths(st, item, stash || unstage, &mut paths)?;
-        }
-        if paths.is_empty() {
-            anyhow::bail!("Select a file in the matching group.");
-        }
-        if stash {
-            paths.sort();
-            paths.dedup();
-        }
-        Ok((paths, bulk))
-    }
-    fn add_paths(
-        st: &read::Status,
-        item: &FileItem,
-        include_source: bool,
-        paths: &mut Vec<PathBuf>,
-    ) -> Result<()> {
-        let Some(source) = st.files.get(item.index).filter(|f| f.path == item.path) else {
-            anyhow::bail!("Selection changed. Refresh the working tree.");
-        };
-        let Ok(path) = source.path_buf() else {
-            anyhow::bail!("This path cannot be represented by the OS");
-        };
-        if include_source && source.index == 'R' {
-            let Ok(Some(old_path)) = source.original_path_buf() else {
-                anyhow::bail!("The original path is unavailable. Refresh the working tree.");
-            };
-            paths.push(old_path);
-        }
-        paths.push(path);
-        Ok(())
-    }
 
     pub fn file_op(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(k, "Stage" | "Unstage") && self.t.pending_index.is_some() {
@@ -1360,7 +1269,7 @@ impl Vetvi {
             self.run("Path collisions", w, cx);
             return;
         }
-        let (mut paths, bulk) = match self.working_selection(k) {
+        let (mut paths, bulk) = match self.t.working_selection(k) {
             Ok(value) => value,
             Err(e) => {
                 self.message = e.to_string();
@@ -1598,7 +1507,7 @@ impl Vetvi {
                 }
             }
             Action::File(i) => self.open_file(i, w, cx),
-            Action::PickFile(target) => {
+            Action::PickFile { target, enter } => {
                 let Some(i) = target.displayed(&self.t, self.tree, self.review_seq) else {
                     return;
                 };
@@ -1612,17 +1521,16 @@ impl Vetvi {
                 }
                 let m = w.modifiers();
                 let add = m.control || cfg!(target_os = "macos") && m.platform;
+                self.focus.focus(w, cx);
                 if self.t.working && (m.shift || add) {
+                    self.t.work_resume = None;
                     self.t.explorer.extend_selection(pos, m.shift, add);
-                    self.t.file = i;
                     self.t.focus = Focus::Files;
-                    self.t.viewing = false;
-                    self.next_patch();
-                    self.focus.focus(w, cx);
-                    cx.notify();
-                } else {
-                    self.open_file(i, w, cx)
+                    self.queue_preview(i, false, w, cx);
+                } else if self.t.pick_file(i, pos, enter) {
+                    self.load_file(i, false, w, cx);
                 }
+                cx.notify();
             }
             Action::IndexFile(target) => {
                 let Some(i) = target.displayed(&self.t, self.tree, self.review_seq) else {
@@ -1644,7 +1552,7 @@ impl Vetvi {
                 {
                     let mut paths = Vec::new();
                     let unstage = cmd == "Unstage";
-                    if let Err(e) = Self::add_paths(st, item, unstage, &mut paths) {
+                    if let Err(e) = Tab::add_paths(st, item, unstage, &mut paths) {
                         self.message = e.to_string();
                         return;
                     }
@@ -2683,7 +2591,7 @@ impl Vetvi {
             "Stash" | "Stash including untracked" | "Stash keeping index" => {
                 prompt(self, vec![("Message", format!("WIP on {branch}"))])
             }
-            "Stash selected files" => match self.working_selection(k) {
+            "Stash selected files" => match self.t.working_selection(k) {
                 Err(e) => self.message = e.to_string(),
                 Ok((paths, _)) => prompt(
                     self,

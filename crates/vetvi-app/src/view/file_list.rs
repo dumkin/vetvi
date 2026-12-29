@@ -95,7 +95,13 @@ impl Vetvi {
         let target = |i: usize| commands::FileTarget::new(pos, i, self.review_seq, &items[i]);
         let (a, depth) = match row {
             Heading { key, depth, .. } => (Action::Folder(key.clone()), *depth),
-            File(i, depth) => (Action::PickFile(target(*i)), *depth),
+            File(i, depth) => (
+                Action::PickFile {
+                    target: target(*i),
+                    enter: false,
+                },
+                *depth,
+            ),
         };
         let depth = depth.saturating_sub(usize::from(self.t.working));
         let indent = 12. + 13. * depth.min(9) as f32;

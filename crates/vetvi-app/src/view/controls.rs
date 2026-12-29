@@ -210,11 +210,21 @@ pub(super) fn button_base(
         })
         .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
             cx.stop_propagation();
-            if event.click_count() == 2
-                && let Action::Ref(i) = &a
-            {
-                s.checkout_reference(*i, w, cx);
-                return;
+            if event.click_count() == 2 {
+                match &a {
+                    Action::Ref(i) => return s.checkout_reference(*i, w, cx),
+                    Action::PickFile { target, .. } => {
+                        return s.action(
+                            Action::PickFile {
+                                target: target.clone(),
+                                enter: true,
+                            },
+                            w,
+                            cx,
+                        );
+                    }
+                    _ => {}
+                }
             }
             s.action(a.clone(), w, cx)
         }))

@@ -64,7 +64,7 @@ Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It
 
 ## Make changes
 
-1. Press **W** for working changes. Select files or a folder. **S** stages and **U** unstages. In a modified text patch, these keys act on selected changed lines or the current hunk. These actions update the index directly. Check the selection and destination first.
+1. Press **W** for working changes. Click a file to preview it. Focus stays in the list, so **Shift+Down** extends the selection, **S** stages and **U** unstages. Double-click a file, press **Enter** or click the text to focus the patch. In a modified text patch, **S** and **U** act on selected changed lines or the current hunk. These actions update the index directly. Check the selection and destination first.
 2. **X** or **Shift+X** acts on the entire open file. **Alt+H** or **Alt+U** acts on its hunk. Partial actions require a complete patch with whitespace visible. **Shift+S** and **Shift+U** act on all files. Use **Ctrl+Z** to review a supported undo and **Ctrl+Shift+Z** to review a redo.
 3. **C** focuses the message. **Ctrl+Shift+A** toggles amend and **Ctrl+Shift+J** toggles signing. Check the staged files and branch before pressing **Ctrl+Enter**. A normal unsigned commit on a branch can run immediately. If a preview appears, read the plan before confirming. **Esc** dismisses a preview. A command that has already started can still finish.
 4. **Ctrl+Shift+P** opens Before push. Confirm the branch and destination, especially when pull and push use different remotes. **Alt+Shift+P** changes the target. **Ctrl+Shift+Enter** checks the remote. If a push loses its reply, use **Check push result** before considering a retry.

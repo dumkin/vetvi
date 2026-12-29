@@ -2116,6 +2116,11 @@ impl Render for Vetvi {
             concat!("Vetvi   ", env!("CARGO_PKG_VERSION")).into()
         } else if self.draft.read(cx).focus_handle(cx).is_focused(w) {
             "Commit message".into()
+        } else if self.t.focus == Focus::Files && !self.t.explorer.selected_files.is_empty() {
+            format!(
+                "Files    ·    {} selected",
+                self.t.explorer.selected_files.len()
+            )
         } else {
             let panel = match self.t.focus {
                 Focus::Graph => "Graph",

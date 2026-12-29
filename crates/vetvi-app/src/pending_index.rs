@@ -524,6 +524,32 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_file_keeps_shift_selection_and_staging_in_the_list() {
+        let mut tab = working(&[('.', 'M', "a"), ('.', 'M', "b"), ('.', 'M', "c")]);
+        let pos = tab
+            .explorer
+            .files
+            .iter()
+            .position(|row| matches!(row, super::explorer::FileRow::File(0, _)))
+            .unwrap();
+        assert!(tab.pick_file(0, pos, false));
+        tab.viewing = true;
+        tab.file = 0;
+        assert_eq!(tab.focus, super::Focus::Files);
+        tab.explorer.extend_selection(pos + 1, true, false);
+        let (paths, bulk) = tab.working_selection("Stage").unwrap();
+        assert!(bulk);
+        assert_eq!(paths, [Path::new("a"), Path::new("b")]);
+        assert!(tab.working_selection("Unstage").is_err());
+        assert!(!tab.pick_file(0, pos, true));
+        assert_eq!(tab.focus, super::Focus::Diff);
+        assert!(tab.explorer.selected_files.is_empty());
+        assert!(!tab.pick_file(0, pos, false));
+        assert_eq!(tab.focus, super::Focus::Files);
+        assert!(tab.pick_file(2, pos + 2, false));
+    }
+
+    #[test]
     fn moving_files_does_not_change_the_authoritative_list_and_rollback_is_exact() {
         for tree in [false, true] {
             let mut t = working(&[

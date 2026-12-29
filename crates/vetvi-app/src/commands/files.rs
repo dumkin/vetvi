@@ -139,6 +139,108 @@ impl FileTarget {
 }
 
 impl Tab {
+    /// A single click previews a file. Only an explicit second click or
+    /// keyboard activation transfers the next shortcut to the patch.
+    /// Return whether the reader needs to load a new file.
+    pub(crate) fn pick_file(&mut self, index: usize, pos: usize, enter: bool) -> bool {
+        self.work_resume = None;
+        self.explorer.extend_selection(pos, false, false);
+        self.focus = if enter { Focus::Diff } else { Focus::Files };
+        !self.viewing || self.file != index || self.collision || self.stale
+    }
+
+    pub(crate) fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
+        let stash = k == "Stash selected files";
+        let whole_file = matches!(k, "Stage file" | "Unstage file");
+        if self.stale {
+            anyhow::bail!("Working tree changed. Refresh before editing the index.");
+        }
+        if self.viewing && self.collision {
+            anyhow::bail!("Colliding index paths are read only");
+        }
+        if !stash && !whole_file && self.viewing && self.reader.full.is_some() {
+            anyhow::bail!("Switch to Diff before staging or discarding changes.");
+        }
+        if !self.working {
+            anyhow::bail!("Select a working tree file first.");
+        }
+        let all = matches!(k, "Stage all" | "Unstage all");
+        let unstage = k.starts_with("Unstage");
+        let mut paths = Vec::new();
+        let Some(st) = self.status.as_ref() else {
+            anyhow::bail!("Read the working tree before continuing.");
+        };
+        if all && !st.collisions.is_empty() {
+            anyhow::bail!("Review colliding index paths first.");
+        }
+        let ex = &self.explorer;
+        let selected = &ex.selected_files;
+        let folder = match ex.files.get(ex.pos) {
+            Some(explorer::FileRow::Heading { key, .. })
+                if self.focus == Focus::Files
+                    && selected.is_empty()
+                    && !k.ends_with("hunk")
+                    && !k.ends_with("lines") =>
+            {
+                Some(key)
+            }
+            _ => None,
+        };
+        let bulk = !selected.is_empty() || folder.is_some();
+        if whole_file && (!self.viewing || bulk || self.patch.is_none()) {
+            anyhow::bail!("Open one file before staging all of its changes.");
+        }
+        let collisions = explorer::Collisions::new(st);
+        for (i, item) in self.files.iter().enumerate() {
+            let included = if let Some(key) = folder {
+                item.in_folder(key)
+            } else if !selected.is_empty() {
+                selected.contains(&i)
+            } else {
+                i == self.file
+            };
+            if !all && !included {
+                continue;
+            }
+            if item.conflict || !stash && unstage != (item.mode == Some(Mode::Staged)) {
+                continue;
+            }
+            if collisions.contains(&item.path) {
+                anyhow::bail!("Review the colliding index paths first.");
+            }
+            Self::add_paths(st, item, stash || unstage, &mut paths)?;
+        }
+        if paths.is_empty() {
+            anyhow::bail!("Select a file in the matching group.");
+        }
+        if stash {
+            paths.sort();
+            paths.dedup();
+        }
+        Ok((paths, bulk))
+    }
+    pub(super) fn add_paths(
+        st: &read::Status,
+        item: &FileItem,
+        include_source: bool,
+        paths: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        let Some(source) = st.files.get(item.index).filter(|f| f.path == item.path) else {
+            anyhow::bail!("Selection changed. Refresh the working tree.");
+        };
+        let Ok(path) = source.path_buf() else {
+            anyhow::bail!("This path cannot be represented by the OS");
+        };
+        if include_source && source.index == 'R' {
+            let Ok(Some(old_path)) = source.original_path_buf() else {
+                anyhow::bail!("The original path is unavailable. Refresh the working tree.");
+            };
+            paths.push(old_path);
+        }
+        paths.push(path);
+        Ok(())
+    }
+
     /// The palette and the context menu must refer to the same side of
     /// the working diff. In file view only whole-file staging is valid.
     pub(crate) fn patch_commands(&self, ignore: bool, split: bool) -> Vec<&'static str> {
