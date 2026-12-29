@@ -100,11 +100,11 @@ fn hunk_offsets(patch: &str) -> Result<impl Iterator<Item = usize> + '_> {
     Ok(hunks)
 }
 
-pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<ChangeChunk>> {
-    let git = Git::new(root)?;
+fn read_patch(git: &Git, path: &Path, kind: ChangeKind) -> Result<Arc<String>> {
     safety::validate_path(&git.root, path)?;
+    let meta = fs::symlink_metadata(git.root.join(path))?;
     ensure!(
-        fs::symlink_metadata(git.root.join(path))?.is_file(),
+        meta.is_file() && !safety::is_link(&meta),
         "Only regular files support partial changes."
     );
     let attr = git.read_cmd(
@@ -136,7 +136,13 @@ pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<C
         bytes.len() <= 16 * 1024 * 1024,
         "This patch is too large for line selection."
     );
-    let patch = Arc::new(String::from_utf8(bytes).context("Select a UTF-8 text file")?);
+    Ok(Arc::new(
+        String::from_utf8(bytes).context("Select a UTF-8 text file")?,
+    ))
+}
+
+pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<ChangeChunk>> {
+    let patch = read_patch(&Git::new(root)?, path, kind)?;
     let mut offsets = hunk_offsets(&patch)?.collect::<Vec<_>>();
     offsets.push(patch.len());
     Ok(offsets
@@ -151,18 +157,54 @@ pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<C
         })
         .collect())
 }
+/// Evidence local to one snapshot. Share only the original bytes after
+/// comparing them to a fresh, literal Git diff of the same path and side.
+#[derive(PartialEq, Eq)]
+pub(super) struct VerifiedPatch {
+    path: PathBuf,
+    kind: ChangeKind,
+    patch: Arc<String>,
+}
+
+impl VerifiedPatch {
+    pub(super) fn read(git: &Git, chunk: &ChangeChunk) -> Result<Self> {
+        let current = read_patch(git, &chunk.path, chunk.kind)?;
+        ensure!(
+            current == chunk.patch,
+            "The selected patch changed. Reload it."
+        );
+        Ok(Self {
+            path: chunk.path.clone(),
+            kind: chunk.kind,
+            patch: chunk.patch.clone(),
+        })
+    }
+}
+
 fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Result<Prepared> {
-    let current = change_chunks(&git.root, &chunk.path, chunk.kind)?;
-    let selected = current
-        .get(chunk.number)
+    let checked;
+    let current = match &s.verified_patch {
+        Some(current) => current,
+        None => {
+            checked = VerifiedPatch::read(git, chunk)?;
+            &checked
+        }
+    };
+    let mut offsets = hunk_offsets(&current.patch)?;
+    let start = offsets
+        .nth(chunk.number)
         .context("The selected hunk moved. Reload it.")?;
+    let end = offsets.next().unwrap_or(current.patch.len());
     ensure!(
-        selected.patch == chunk.patch && selected.text == chunk.text,
+        current.path == chunk.path
+            && current.kind == chunk.kind
+            && current.patch == chunk.patch
+            && current.patch[start..end] == chunk.text,
         "The selected patch changed. Reload it."
     );
     let reverse = chunk.kind != ChangeKind::Stage;
     let selected_lines: HashSet<usize> = lines.iter().copied().collect();
-    let mut patch = selected
+    let mut patch = current
         .patch
         .split_once("\n@@ ")
         .context("Malformed patch")?
@@ -171,7 +213,7 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Res
     patch.push('\n');
     let mut include = false;
     let mut changes = 0;
-    for (number, line) in selected.text.split_inclusive('\n').enumerate() {
+    for (number, line) in current.patch[start..end].split_inclusive('\n').enumerate() {
         let first = line.as_bytes()[0];
         match first {
             b'+' | b'-' => {

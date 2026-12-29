@@ -60,6 +60,7 @@ pub(super) struct Snapshot {
     pub custom_hooks: bool,
     pub native_verification: bool,
     pub stage_filters: Option<Vec<u8>>,
+    pub verified_patch: Option<index::VerifiedPatch>,
     digest: [u8; 32],
 }
 
@@ -349,6 +350,7 @@ impl Snapshot {
             custom_hooks: false,
             native_verification: false,
             stage_filters,
+            verified_patch: None,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
@@ -421,9 +423,30 @@ impl Snapshot {
         ];
         let native_status = native.is_some();
         let [raw, refs, config, index] = if let Some([refs, config, index]) = metadata {
-            let raw = match native {
-                Some(raw) => raw,
-                None => git.read_cmd(&Cmd::new(status).builtin_if(local))?,
+            let read_status = || git.read_cmd(&Cmd::new(status).builtin_if(local));
+            let raw = if let Some(raw) = native {
+                raw
+            } else if !display
+                && op.index_only()
+                && s.builtin_index
+                && let Operation::Partial { chunk, .. } = op
+            {
+                // The root is verified and neither reader writes the index.
+                // Only overlap the initial read, never a post-write scan or
+                // a discard. Both reads finish before preparing git apply.
+                let (raw, patch) = std::thread::scope(|scope| -> Result<_> {
+                    let task = std::thread::Builder::new()
+                        .spawn_scoped(scope, || index::VerifiedPatch::read(git, chunk))?;
+                    let raw = read_status();
+                    let patch = task
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("Patch check interrupted"))?;
+                    Ok((raw?, patch?))
+                })?;
+                s.verified_patch = Some(patch);
+                raw
+            } else {
+                read_status()?
             };
             [raw, refs, config, index]
         } else {

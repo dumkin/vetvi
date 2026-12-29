@@ -97,6 +97,37 @@ fn regular_stage_and_unstage_do_not_launch_status_or_list_the_index() -> Result<
 }
 
 #[test]
+fn partial_reads_verify_the_selected_bytes_and_recheck_after_review() -> Result<()> {
+    if !isolated(Some(
+        "partial_reads_verify_the_selected_bytes_and_recheck_after_review",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("before", "renamed\n", "rename source");
+    r.commit("rules", "one\ntwo\n", "rules");
+    r.git(&["mv", "before", "after"]);
+    fs::write(root.join("rules"), "one\nthree\n")?;
+    let chunk = change_chunks(root, Path::new("rules"), ChangeKind::Stage)?.remove(0);
+    let op = |chunk| Partial {
+        chunk,
+        lines: vec![],
+    };
+    let mut altered = chunk.clone();
+    altered.text = altered.text.replace("+three", "+four");
+    let loc = read::locate(root)?;
+    assert!(request(&r, op(altered))?.run(&loc, || Ok(())).is_err());
+    let reviewed = plan(root, op(chunk.clone()))?;
+    fs::write(root.join("rules"), "one\nother\n")?;
+    assert!(execute(reviewed).is_err());
+    assert!(request(&r, op(chunk))?.run(&loc, || Ok(())).is_err());
+    assert_eq!(r.git(&["show", ":rules"]), "one\ntwo");
+    assert_eq!(r.git(&["show", ":after"]), "renamed");
+    Ok(())
+}
+
+#[test]
 fn exact_replacement_and_added_line_only_preserve_an_independent_staged_rule() -> Result<()> {
     if !isolated(Some(
         "exact_replacement_and_added_line_only_preserve_an_independent_staged_rule",
