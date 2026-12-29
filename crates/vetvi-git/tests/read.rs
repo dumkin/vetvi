@@ -416,6 +416,28 @@ fn rename_blame_and_binary() {
         file_history(root, "HEAD", "new [name]", 10).unwrap().len(),
         2
     );
+    let rows = file_revisions(root, "HEAD", b"new [name]", 10).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].path, b"new [name]");
+    assert_eq!(rows[1].path, b"old file");
+    assert_eq!(rows[1].commit.oid, old);
+    for row in &rows {
+        let cmp = review(
+            root,
+            &Review::Commit {
+                oid: row.commit.oid.clone(),
+                parent: 0,
+            },
+        )
+        .unwrap();
+        assert!(cmp.files.iter().any(|f| f.raw_path == row.path));
+    }
+    assert_eq!(
+        file_revisions(root, "HEAD", b"new [name]", 1)
+            .unwrap()
+            .len(),
+        1
+    );
     save(root, "binary", "a\0b");
     let item = review(
         root,

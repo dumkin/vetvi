@@ -541,6 +541,99 @@ fn commit_argument(root: &Path, revision: &str) -> Result<String> {
 pub fn file_history(root: &Path, revision: &str, path: &str, limit: usize) -> Result<Vec<Commit>> {
     file_history_bytes(root, revision, path.as_bytes(), limit)
 }
+
+/// Git may report a different destination at each step of a rename chain.
+/// Keep literal path bytes. A display string is not a unique path on Unix.
+#[derive(Clone, Debug)]
+pub struct FileRevision {
+    pub commit: Commit,
+    pub path: Vec<u8>,
+}
+
+/// Return the path that was changed in each commit, including deleted paths.
+/// Only the first parent is used when opening the corresponding merge diff.
+pub fn file_revisions(
+    root: &Path,
+    revision: &str,
+    path: &[u8],
+    limit: usize,
+) -> Result<Vec<FileRevision>> {
+    ensure!((1..=5_000).contains(&limit), "Invalid file history length");
+    let id = commit_argument(root, revision)?;
+    let mut cmd = command(root)?;
+    cmd.arg("log")
+        .args(LOG_OPTIONS.into_iter().filter(|&v| v != "--no-patch"))
+        .args([
+            "--no-show-signature",
+            "--no-color",
+            "--follow",
+            "--find-renames",
+            "--diff-merges=first-parent",
+            "--name-only",
+            "--format=%x00%H%x00%P%x00%an%x00%ci%x00%s%x00%ae",
+        ])
+        .arg(format!("--max-count={limit}"))
+        .args([&id, "--"])
+        .arg(clean_path(path)?);
+    let out = super::process::capture(&mut cmd, None, 8 * 1024 * 1024, &[0])?;
+    ensure!(
+        !out.truncated,
+        "File history exceeds the 8 MiB preview limit"
+    );
+    parse_file_revisions(&out.bytes)
+}
+
+fn parse_file_revisions(bytes: &[u8]) -> Result<Vec<FileRevision>> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut fields = bytes
+        .strip_suffix(&[0])
+        .context("Incomplete file history")?
+        .split(|b| *b == 0)
+        .peekable();
+    let mut rows = Vec::new();
+    while let Some(marker) = fields.next() {
+        ensure!(marker.is_empty(), "Missing file history boundary");
+        let mut record = [b"".as_slice(); 6];
+        for field in &mut record {
+            *field = fields.next().context("Incomplete file history entry")?;
+            ensure!(
+                field.len() <= FIELD_LIMIT,
+                "File history field is too large"
+            );
+        }
+        let commit = parse_commit(record)?;
+        // --follow normally emits one path. Never guess when Git emits
+        // multiple paths. A merge without a first-parent change has no file.
+        if let Some(name) = fields.next_if(|f| !f.is_empty()) {
+            let path = name
+                .strip_prefix(b"\n")
+                .context("Missing file history path")?;
+            ensure!(!path.is_empty(), "Empty file history path");
+            ensure!(
+                fields.peek().is_none_or(|f| f.is_empty()),
+                "Ambiguous file history path"
+            );
+            rows.push(FileRevision {
+                commit,
+                path: path.to_vec(),
+            });
+        }
+    }
+    Ok(rows)
+}
+
+#[test]
+fn revision_names_keep_raw_bytes_and_reject_truncated_or_ambiguous_paths() {
+    let body = format!("\0{}\0\0A\0Mon\0subject\0a@example.org\0\n", "a".repeat(40));
+    let entry = [body.as_bytes(), b"\nfile-\xff\t.txt\0"].concat();
+    let rows = parse_file_revisions(&entry).unwrap();
+    assert_eq!(rows[0].path, b"\nfile-\xff\t.txt");
+    assert!(parse_file_revisions(&entry[..entry.len() - 1]).is_err());
+    assert!(parse_file_revisions(&[entry.as_slice(), b"another\0"].concat()).is_err());
+}
+
 pub fn file_history_bytes(
     root: &Path,
     revision: &str,
