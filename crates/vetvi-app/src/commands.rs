@@ -905,6 +905,11 @@ impl Vetvi {
                     s.message = "Operation preview canceled".into();
                     return;
                 }
+                if inline && !s.branch_unchanged(&pending, cx) {
+                    s.message =
+                        "Branch details changed. Review them and choose Create again.".into();
+                    return;
+                }
                 match r {
                     Ok(plan) => {
                         let direct = if let Some(status) = &s.t.status {
@@ -919,7 +924,7 @@ impl Vetvi {
                         } else {
                             false
                         };
-                        if direct
+                        if (direct || inline)
                             && (s.pending_changes.worktree
                                 || s.pending_changes.index
                                 || s.pending_changes.refs
@@ -1109,7 +1114,6 @@ impl Vetvi {
                             | Op::Switch(_)
                             | Op::Checkout { .. }
                             | Op::Integrate { .. }
-                            | Op::CreateBranch { switch: true, .. }
                             | Op::Commit { .. }
                             | Op::Reset { .. }
                             | Op::Pull(_)
@@ -2085,7 +2089,7 @@ impl Vetvi {
                         "Fixup selection",
                         "Compare",
                         "Comparison mode",
-                        "Create branch",
+                        "Create branch here",
                         "Copy SHA",
                         "Commands",
                     ],
@@ -2099,7 +2103,7 @@ impl Vetvi {
                     "Compare",
                     "Highlight path",
                     "Pin base",
-                    "Create branch",
+                    "Create branch here",
                     "Switch",
                     "Merge",
                     "Rebase",
@@ -2618,7 +2622,16 @@ impl Vetvi {
                     self.prepare(Op::Publish(review), w, cx);
                 }
             }
-            "Create branch" => self.start_branch(w, cx),
+            "Create branch" => self.start_branch(workspace::BranchSource::Head, w, cx),
+            "Create branch here" => self.start_branch(workspace::BranchSource::Selection, w, cx),
+            "Switch after creating" => {
+                if let Some(edit) = &mut self.edit_branch {
+                    edit.switch = !edit.switch;
+                    edit.input.update(cx, |v, cx| v.focus(w, cx));
+                }
+            }
+            "Create" => self.finish_branch(w, cx),
+            "Cancel branch" => self.cancel_branch(w, cx),
             "Create branch at revision" => prompt(
                 self,
                 vec![

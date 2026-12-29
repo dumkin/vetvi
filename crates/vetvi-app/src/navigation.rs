@@ -1238,7 +1238,12 @@ impl Vetvi {
                             ),
                         );
                     }
-                    for k in ["Create branch", "Merge", "Rebase", "Interactive rebase"] {
+                    for k in [
+                        "Create branch here",
+                        "Merge",
+                        "Rebase",
+                        "Interactive rebase",
+                    ] {
                         add(k, Action::Run(k))
                     }
                 }

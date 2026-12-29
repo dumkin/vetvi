@@ -409,9 +409,6 @@ fn labels_cell(
     cx: &Context<Vetvi>,
 ) -> Div {
     let mut cell = line().w(px(width)).h_full().pl(px(8.)).overflow_hidden();
-    if let Some(edit) = s.inline_branch(i, c, cx) {
-        return cell.child(edit);
-    }
     let commit = &s.t.commits[i];
     let tree = visible_trees(&s.t, &commit.oid).min_by_key(|tree| s.t.current_tree(tree));
     let Some(indices) = s.t.labels.get(&commit.oid) else {
@@ -1240,9 +1237,7 @@ impl Vetvi {
         if let Some(&col) = ALL.get(i) {
             let width = w.viewport_size().width.into();
             let (l, r) = self.panel_sizes(width);
-            let layout =
-                self.columns
-                    .layout(width - l - r, self.edit_branch.is_some(), self.prefs.date);
+            let layout = self.columns.layout(width - l - r, self.prefs.date);
             self.columns.toggle(col, layout);
             self.columns.picker = Some(i);
         } else {
@@ -1388,9 +1383,7 @@ impl Vetvi {
     }
 
     pub(super) fn graph_view(&mut self, c: Paint, width: f32, cx: &Context<Self>) -> Div {
-        let layout = self
-            .columns
-            .layout(width, self.edit_branch.is_some(), self.prefs.date);
+        let layout = self.columns.layout(width, self.prefs.date);
         let labels = layout.width(Column::Refs);
         let graph = layout.width(Column::Graph);
         let spacing = if self.density < 27. || self.columns.compact() {

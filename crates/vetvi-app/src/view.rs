@@ -1942,6 +1942,9 @@ impl Render for Vetvi {
                 }
             }))
             .child(self.top(c, width, cx));
+        if let Some(edit) = &self.edit_branch {
+            root = root.child(self.branch_form(edit, width, c, cx));
+        }
         let (left, right) = self.panel_sizes(width);
         if !cx.has_active_drag() {
             self.dragging_ref = None;
@@ -2167,7 +2170,7 @@ impl Render for Vetvi {
         } else if let Some(edit) = &self.edit_branch {
             format!(
                 "Branch at {}   ·   {}",
-                short(&edit.oid),
+                short(&edit.point.oid),
                 if edit.switch {
                     "Switch after creation"
                 } else {

@@ -363,6 +363,7 @@ pub const CATALOG: &[Command] = &[
     command("branch.find", "Find branch", REPO, "mod+b"),
     command("branch.filter", "Filter branches", REFS, "/ f3 mod+f"),
     command("branch.create", "Create branch", REPO, "mod+shift+b"),
+    command("branch.create_here", "Create branch here", REPO, ""),
     command("branch.create_at", "Create branch at revision", REPO, ""),
     command("branch.switch", "Switch", REPO, "mod+shift+s"),
     command("branch.checkout", "Check out selection", REFS, "mod+enter"),

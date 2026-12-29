@@ -1,12 +1,58 @@
 use super::*;
 
-pub struct BranchEdit {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchSource {
+    Head,
+    Selection,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BranchPoint {
+    source: BranchSource,
+    pub name: String,
     pub oid: String,
+}
+
+pub struct BranchEdit {
+    pub point: BranchPoint,
+    pub subject: String,
     pub input: Entity<InputState>,
     pub switch: bool,
 }
 
 impl Tab {
+    fn branch_point(&self, source: BranchSource) -> Option<BranchPoint> {
+        // The working tree keeps a graph cursor, sometimes on another
+        // branch. It must not become the implicit base of a new branch.
+        let source = if self.working && self.focus != Focus::Refs {
+            BranchSource::Head
+        } else {
+            source
+        };
+        let (name, oid) = match source {
+            BranchSource::Head => {
+                let repo = self.repo.as_ref()?;
+                (
+                    repo.branch.as_deref().unwrap_or("Detached HEAD"),
+                    repo.head.as_deref()?,
+                )
+            }
+            BranchSource::Selection => {
+                let id = self.command_oid()?;
+                let name = self
+                    .command_ref()
+                    .filter(|r| r.oid == id)
+                    .map_or("Selected commit", |r| &r.name);
+                (name, id)
+            }
+        };
+        (!oid.is_empty()).then(|| BranchPoint {
+            source,
+            name: name.to_owned(),
+            oid: oid.to_owned(),
+        })
+    }
+
     pub const BARE_HINT: &str = "Bare repository · Read only. Open a worktree to make changes.";
 
     pub fn bare(&self) -> bool {
@@ -130,28 +176,51 @@ impl Vetvi {
             cx,
         )
     }
-    pub fn start_branch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.preview || self.writing() || self.t.commits.is_empty() {
-            self.message = "Choose a verified commit to branch from.".into();
+    pub fn start_branch(&mut self, source: BranchSource, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.linked.is_some() {
+            self.message = "Open this worktree before creating a branch.".into();
             return;
         }
-        let row = if self.t.focus == Focus::Refs
-            && let Some(oid) = self.t.command_oid()
-        {
-            let Some(&row) = self.t.graph.positions.get(oid) else {
-                // A hidden or distant tip cannot anchor an inline input here.
-                self.run("Create branch at revision", w, cx);
-                return;
-            };
-            row
-        } else {
-            self.t.row
+        if self.busy || self.preview || self.writing() {
+            self.message = "Wait for repository verification before creating a branch.".into();
+            return;
+        }
+        let Some(point) = self.t.branch_point(source) else {
+            self.message = "Choose a verified commit to branch from.".into();
+            return;
         };
-        self.select_centered(row, self.t.focus == Focus::Refs, w, cx);
-        let input = field("Branch name", String::new(), w, cx);
+        // Opening the form must not move the graph or replace the working tree.
+        let subject = self
+            .t
+            .graph
+            .positions
+            .get(&point.oid)
+            .and_then(|&i| self.t.commits.get(i))
+            .filter(|c| c.oid == point.oid)
+            .map(|c| c.subject.clone());
+        if subject.is_none() {
+            let oid = point.oid.clone();
+            let path = self.t.path.clone();
+            let target = oid.clone();
+            self.worker(
+                w,
+                cx,
+                move || read::commit_message(&path, &oid),
+                move |s, r, _, _| {
+                    if let Some(edit) = &mut s.edit_branch
+                        && edit.point.oid == target
+                        && let Ok(message) = r
+                    {
+                        edit.subject = message.lines().next().unwrap_or_default().to_owned();
+                    }
+                },
+            );
+        }
+        let input = field("New branch name", String::new(), w, cx);
         input.update(cx, |input, cx| input.focus(w, cx));
         self.edit_branch = Some(BranchEdit {
-            oid: self.t.oid(),
+            point,
+            subject: subject.unwrap_or_default(),
             input,
             switch: self.prefs.checkout,
         });
@@ -161,7 +230,7 @@ impl Vetvi {
         let Some(edit) = &self.edit_branch else {
             return;
         };
-        if self.t.oid() != edit.oid || self.preview {
+        if self.t.branch_point(edit.point.source).as_ref() != Some(&edit.point) || self.preview {
             self.message = "Selection changed. Choose the starting commit again.".into();
             self.cancel_branch(w, cx);
             return;
@@ -175,13 +244,29 @@ impl Vetvi {
         self.plan_action(
             Op::CreateBranch {
                 name,
-                start: edit.oid.clone(),
+                start: edit.point.oid.clone(),
                 switch: edit.switch,
             },
             true,
             w,
             cx,
         )
+    }
+    pub fn branch_unchanged(&self, op: &Op, cx: &Context<Self>) -> bool {
+        let Op::CreateBranch {
+            name,
+            start,
+            switch,
+        } = op
+        else {
+            return false;
+        };
+        self.edit_branch.as_ref().is_some_and(|edit| {
+            *start == edit.point.oid
+                && *switch == edit.switch
+                && edit.input.read(cx).value().trim() == name
+                && self.t.branch_point(edit.point.source).as_ref() == Some(&edit.point)
+        })
     }
     pub fn cancel_branch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.ui_seq += 1;
@@ -229,7 +314,54 @@ impl Vetvi {
 
 #[cfg(test)]
 mod tests {
-    use super::{Commit, Review, Tab};
+    use super::{BranchSource, Commit, Focus, Review, Tab, read};
+
+    #[test]
+    fn branch_toolbar_follows_head_and_context_menu_follows_the_visible_selection() {
+        let mut tab = Tab {
+            row: 0,
+            focus: Focus::Graph,
+            repo: Some(read::Repo {
+                root: "fixture".into(),
+                git_dir: "git".into(),
+                common_dir: "git".into(),
+                index: "index".into(),
+                bare: false,
+                shallow: false,
+                object_format: "sha1".into(),
+                head: Some("a".repeat(40)),
+                branch: Some("main".into()),
+            }),
+            commits: vec![Commit {
+                oid: "b".repeat(40),
+                subject: "older".into(),
+                parents: vec![],
+                author: String::new(),
+                date: String::new(),
+                avatar_key: None,
+                preview: None,
+            }],
+            ..Tab::default()
+        };
+        let head = tab.branch_point(BranchSource::Head).unwrap();
+        assert_eq!(head.name, "main");
+        assert_eq!(head.oid, "a".repeat(40));
+        assert_eq!(
+            tab.branch_point(BranchSource::Selection).unwrap().oid,
+            "b".repeat(40)
+        );
+        tab.working = true;
+        assert_eq!(
+            tab.branch_point(BranchSource::Selection).as_ref(),
+            Some(&head)
+        );
+        tab.repo.as_mut().unwrap().branch = None;
+        let detached = tab.branch_point(BranchSource::Head).unwrap();
+        assert_ne!(head, detached);
+        assert_eq!(detached.name, "Detached HEAD");
+        tab.repo.as_mut().unwrap().head = None;
+        assert!(tab.branch_point(BranchSource::Head).is_none());
+    }
     #[test]
     fn inclusive_selection_both_directions_and_stale_rows() {
         let mut tab = Tab {

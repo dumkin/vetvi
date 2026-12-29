@@ -177,12 +177,9 @@ impl Columns {
         self.requested[col as usize] = 0.;
     }
 
-    pub fn layout(&self, width: f32, editing: bool, date_format: usize) -> Layout {
+    pub fn layout(&self, width: f32, date_format: usize) -> Layout {
         let width = width.max(1.);
-        let mut active = self.mask;
-        if editing {
-            active |= Refs.bit();
-        }
+        let active = self.mask;
         let mut widths = [0.; 6];
         let mut minimum = [0.; 6];
         let date_width: f32 = match date_format {
@@ -221,9 +218,7 @@ impl Columns {
                 continue;
             }
             let i = col as usize;
-            minimum[i] = if editing && col == Refs {
-                150.
-            } else if col == Date && self.requested[i] == 0. {
+            minimum[i] = if col == Date && self.requested[i] == 0. {
                 date_width
             } else {
                 col.min()
@@ -289,22 +284,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_visibility_combination_fits_and_keeps_an_editable_ref() {
+    fn every_visibility_combination_fits_and_retains_a_visible_column() {
         for mask in 1..=ALL_BITS {
             let prefs = Columns {
                 mask,
                 ..Columns::default()
             };
             for width in [320., 350., 420., 550., 768., 1480., 3350.] {
-                for editing in [false, true] {
-                    let layout = prefs.layout(width, editing, 1);
-                    assert!((layout.widths.iter().sum::<f32>() - width).abs() < 0.02);
-                    assert!(layout.visible().count() >= 1);
-                    assert!(layout.widths.iter().all(|v| v.is_finite() && *v >= 0.));
-                    if editing {
-                        assert!(layout.width(Refs) >= 150.);
-                    }
-                }
+                let layout = prefs.layout(width, 1);
+                assert!((layout.widths.iter().sum::<f32>() - width).abs() < 0.02);
+                assert!(layout.visible().count() >= 1);
+                assert!(layout.widths.iter().all(|v| v.is_finite() && *v >= 0.));
             }
         }
     }
@@ -312,14 +302,14 @@ mod tests {
     #[test]
     fn widths_survive_window_resize_and_reopen() {
         let mut prefs = Columns::default();
-        let old = prefs.layout(1110., false, 0);
+        let old = prefs.layout(1110., 0);
         prefs.resize(Graph, 372., old);
-        let resized = prefs.layout(1110., false, 0);
+        let resized = prefs.layout(1110., 0);
         assert_eq!(resized.width(Graph), 372.);
         assert!(resized.width(Subject) < old.width(Subject));
-        assert!(prefs.layout(350., false, 0).width(Graph) < 372.);
+        assert!(prefs.layout(350., 0).width(Graph) < 372.);
         let saved = Columns::load(&prefs.encode());
-        assert_eq!(saved.layout(1110., false, 0).widths, resized.widths);
+        assert_eq!(saved.layout(1110., 0).widths, resized.widths);
         assert_eq!(resized.target(Graph, Subject), (Graph, 1.));
         assert_eq!(resized.target(Subject, Date), (Date, -1.));
     }
@@ -327,9 +317,9 @@ mod tests {
     #[test]
     fn bad_profile_values_and_last_visible_toggle_are_safe() {
         let mut prefs = Columns::load("1,0,NaN,inf,-1,2");
-        prefs.toggle(Refs, prefs.layout(430., false, 0));
+        prefs.toggle(Refs, prefs.layout(430., 0));
         assert!(prefs.enabled(Refs));
-        assert_eq!(prefs.layout(430., false, 0).width(Refs), 430.);
+        assert_eq!(prefs.layout(430., 0).width(Refs), 430.);
         assert_eq!(Columns::load("0,0").mask, DEFAULT);
         prefs.reset(true);
         assert_eq!(Columns::load(&prefs.encode()).mask, DEFAULT);
@@ -340,29 +330,29 @@ mod tests {
     fn narrow_center_folds_automatic_fields_but_keeps_explicit_choices() {
         let mut prefs = Columns::default();
         let original = prefs.encode();
-        let small = prefs.layout(511., false, 0);
+        let small = prefs.layout(511., 0);
         assert!(small.width(Subject) >= 270.);
         assert_eq!((small.width(Date), small.width(Sha)), (0., 0.));
-        let middle = prefs.layout(700., false, 0);
+        let middle = prefs.layout(700., 0);
         assert!(middle.width(Date) > 0.);
         assert_eq!(middle.width(Sha), 0.);
-        assert!(prefs.layout(1110., false, 0).width(Sha) > 0.);
+        assert!(prefs.layout(1110., 0).width(Sha) > 0.);
         assert_eq!(prefs.encode(), original);
         prefs.toggle(Sha, small);
-        let shown = Columns::load(&prefs.encode()).layout(511., false, 0);
+        let shown = Columns::load(&prefs.encode()).layout(511., 0);
         assert_eq!(shown.width(Sha), 83.);
         prefs.toggle(Sha, shown);
         assert!(!prefs.enabled(Sha));
     }
 
     #[test]
-    fn compact_preset_reserves_room_for_iso_date_even_during_branch_edit() {
+    fn compact_preset_reserves_room_for_iso_date() {
         let mut prefs = Columns::default();
         prefs.reset(true);
-        let layout = prefs.layout(651., true, 1);
+        let layout = prefs.layout(651., 1);
         assert!(layout.width(Date) >= 122.);
-        assert!(layout.width(Refs) >= 150.);
+        assert!(layout.width(Refs) > 0.);
         prefs.resize(Date, 90., layout);
-        assert_eq!(prefs.layout(651., false, 1).width(Date), 90.);
+        assert_eq!(prefs.layout(651., 1).width(Date), 90.);
     }
 }

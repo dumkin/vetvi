@@ -16,48 +16,79 @@ impl Vetvi {
             _ => date(raw),
         }
     }
-    pub(super) fn inline_branch(
+    pub(super) fn branch_form(
         &self,
-        i: usize,
+        edit: &workspace::BranchEdit,
+        width: f32,
         c: Paint,
         cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let edit = self.edit_branch.as_ref()?;
-        if i != self.t.row {
-            return None;
-        }
-        let label = if edit.switch {
-            "Create & switch"
-        } else {
-            "Create only"
-        };
-        Some(
-            line()
-                .id("inline-branch")
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .w_full()
-                .h_full()
-                .min_w_0()
-                .bg(rgb(c.panel))
-                .on_mouse_down_out(cx.listener(|s, _, w, cx| s.cancel_branch(w, cx)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().flex_1().min_w_0().child(Input::new(&edit.input)))
-                .child(
-                    line()
-                        .id("create-inline")
-                        .w(px(24.))
-                        .h_full()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_color(rgb(c.green))
-                        .child(icon("check"))
-                        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.finish_branch(w, cx)
-                        })),
-                ),
-        )
+    ) -> Stateful<Div> {
+        let point = &edit.point;
+        let summary = format!("From {} · {}\n{}", point.name, point.oid, edit.subject);
+        let source = line()
+            .id("branch-source")
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .aria_label(summary.clone())
+            .accessibility_id("branch.source")
+            .text_color(rgb(c.muted))
+            .child(icon("git-branch-plus"))
+            .child("From")
+            .child(
+                txt(point.name.clone())
+                    .max_w(px(240.))
+                    .text_color(rgb(c.accent)),
+            )
+            .child(mono(short(&point.oid).to_owned()).flex_none())
+            .child(txt(edit.subject.clone()).min_w_0().text_color(rgb(c.txt)))
+            .tooltip(move |w, cx| Tooltip::new(summary.clone()).build(w, cx));
+        let controls = line()
+            .gap_2()
+            .when(width < 960., |row| row.w_full())
+            .child(
+                div()
+                    .min_w_0()
+                    .when(width >= 960., |v| v.w(px(264.)))
+                    .when(width < 960., |v| v.flex_1())
+                    .child(Input::new(&edit.input)),
+            )
+            .child(
+                check_option(
+                    "Switch after creating",
+                    "Switch after creating",
+                    edit.switch,
+                    c,
+                    cx,
+                )
+                .flex_none()
+                .tooltip(|w, cx| Tooltip::new("Toggle checkout · Tab").build(w, cx)),
+            )
+            .child(
+                primary("Create", c, cx)
+                    .accessibility_id("branch.create")
+                    .aria_label(if edit.switch {
+                        "Create and switch"
+                    } else {
+                        "Create only"
+                    })
+                    .child("Create"),
+            )
+            .child(tool("x", "", "Cancel branch", c, cx));
+        line()
+            .id("branch-form")
+            .w_full()
+            .flex_none()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .when(width < 960., |row| row.flex_col().items_start())
+            .bg(rgb(c.panel))
+            .border_b_1()
+            .border_color(rgb(c.edge))
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.cancel_branch(w, cx)))
+            .child(source.when(width < 960., |v| v.flex_none().w_full()))
+            .child(controls)
     }
     pub(super) fn pull_button(&self, labels: bool, c: Paint, cx: &Context<Self>) -> Div {
         let mode = self.prefs.pull;

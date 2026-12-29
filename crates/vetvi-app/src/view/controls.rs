@@ -313,6 +313,7 @@ pub(super) fn tool(
         "Word wrap" => "Wrap long lines",
         "Toggle whitespace" => "Ignore whitespace changes",
         "Toggle tree" => "Switch between paths and folders",
+        "Create branch" => "Create a branch from HEAD",
         _ => k,
     };
     tool_help(ico, label, k, help, c, cx)

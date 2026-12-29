@@ -45,6 +45,7 @@ fn quick(a: &Action) -> Option<Tile> {
         }
         Action::Run("Copy SHA") => ("copy", "Copy SHA"),
         Action::Run("Create branch") => ("git-branch-plus", "Branch"),
+        Action::Run("Create branch here") => ("git-branch-plus", "Branch here"),
         Action::Run("Rebase selection") => ("git-branch", "Rebase"),
         Action::Run("Squash selection") => ("git-merge", "Squash"),
         Action::Run("Fixup selection") => ("git-commit-horizontal", "Fixup"),

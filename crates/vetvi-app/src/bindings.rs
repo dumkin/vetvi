@@ -532,6 +532,13 @@ impl Vetvi {
         }
         if let Some(action) = cmd.navigation {
             self.navigate_key(action, w, cx);
+        } else if cmd.title == "Create branch"
+            && self.t.focus == Focus::Refs
+            && self.t.command_oid().is_some()
+        {
+            // A shortcut in the explorer follows its cursor. The toolbar
+            // always uses HEAD, even while viewing an older commit.
+            self.run("Create branch here", w, cx);
         } else if cmd.title == "Back to graph"
             && self.t.reader.return_list.is_some()
             && self.t.can_read_list()
