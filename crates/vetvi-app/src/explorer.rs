@@ -394,9 +394,7 @@ impl Tab {
             Kind::Module(i) => self
                 .modules
                 .get(i)?
-                .root
-                .clone()
-                .map(Action::Open)
+                .primary()
                 .unwrap_or(Action::Nav(navigation::Command::Menu(pos))),
         })
     }

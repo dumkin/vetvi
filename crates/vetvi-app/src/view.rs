@@ -447,7 +447,7 @@ impl Vetvi {
         }
         if let Some(st) = &t.status {
             if t.working {
-                panel = panel.child(self.work_heading(st, c));
+                panel = panel.child(self.work_heading(st, c, cx));
                 if !st.collisions.is_empty() {
                     panel = panel.child(
                         btn("Path collisions", "Path collisions", c, cx)

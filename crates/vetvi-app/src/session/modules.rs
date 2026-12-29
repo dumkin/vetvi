@@ -1,13 +1,24 @@
 //! A parent records a commit. Only a separately trusted checkout can tell
 //! us about edits inside it. Never include those files in the parent's index.
-use super::{HashMap, Path, PathBuf, Result, navigation, profile, read, short};
+use super::{Action, HashMap, Op, Path, PathBuf, Result, navigation, profile, read, short};
+
+enum State {
+    Unavailable,
+    Missing,
+    Untrusted,
+    Unchecked,
+    Checked {
+        moved: bool,
+        edits: usize,
+        summary: String,
+    },
+}
 
 pub struct Module {
     pub link: read::Submodule,
     pub root: Option<PathBuf>,
     pub head: Option<String>,
-    pub changed: bool,
-    state: String,
+    state: State,
 }
 
 impl Module {
@@ -16,20 +27,90 @@ impl Module {
             link,
             root: None,
             head: None,
-            changed: false,
-            state: "Unavailable".into(),
+            state: State::Unavailable,
         }
     }
 
     fn record(&mut self, status: &read::Status) {
         let moved = status.head.as_ref() != Some(&self.link.oid);
         self.head = status.head.clone();
-        self.changed = moved || !status.files.is_empty();
-        self.state = match (moved, status.files.is_empty()) {
-            (true, true) => "Commit changed".into(),
-            (true, false) => format!("Commit + {}", navigation::summary(status)),
-            (false, _) => navigation::summary(status),
+        self.state = State::Checked {
+            moved,
+            edits: status.changed_paths().count(),
+            summary: navigation::summary(status),
         };
+    }
+
+    pub fn changed(&self) -> bool {
+        matches!(
+            self.state,
+            State::Checked { moved: true, .. } | State::Checked { edits: 1.., .. }
+        )
+    }
+
+    pub fn missing(&self) -> bool {
+        matches!(self.state, State::Missing)
+    }
+
+    pub fn primary(&self) -> Option<Action> {
+        if self.missing() {
+            return Some(Action::Plan(Op::UpdateSubmodule(
+                self.link.path_buf().ok()?,
+            )));
+        }
+        self.root.clone().map(Action::Open)
+    }
+
+    pub fn can_update(&self) -> bool {
+        matches!(
+            self.state,
+            State::Missing
+                | State::Checked {
+                    edits: 0,
+                    moved: true,
+                    ..
+                }
+        )
+    }
+
+    /// A parent's status deliberately ignores nested files. Report only
+    /// separately verified edits, never guessed counts from a gitlink.
+    pub fn notice(modules: &[Self]) -> Option<(String, String)> {
+        let mut nested = 0;
+        let mut unchecked = 0;
+        for module in modules {
+            match module.state {
+                State::Checked { edits, .. } => nested += edits,
+                State::Untrusted | State::Unchecked | State::Unavailable => unchecked += 1,
+                State::Missing => (),
+            }
+        }
+        if nested == 0 && unchecked == 0 {
+            return None;
+        }
+        let label = if nested > 0 {
+            format!("{nested} nested")
+        } else {
+            format!("{unchecked} unchecked")
+        };
+        let mut details = Vec::new();
+        if nested > 0 {
+            details.push(format!(
+                "{nested} changed {} inside submodules. Stage these in the child repository.",
+                if nested == 1 { "file" } else { "files" }
+            ));
+        }
+        if unchecked > 0 {
+            details.push(format!(
+                "{unchecked} {} not checked. Open to verify.",
+                if unchecked == 1 {
+                    "submodule"
+                } else {
+                    "submodules"
+                }
+            ));
+        }
+        Some((label, details.join(" ")))
     }
 
     pub fn details(&self) -> String {
@@ -37,7 +118,7 @@ impl Module {
             "{}   Index {}   {}",
             self.link.path,
             short(&self.link.oid),
-            self.state
+            self.badge(false)
         );
         if let Some(head) = &self.head {
             text.push_str(&format!("   HEAD {}", short(head)));
@@ -46,18 +127,24 @@ impl Module {
     }
 
     pub fn badge(&self, compact: bool) -> String {
-        if !compact {
-            return self.state.clone();
+        match &self.state {
+            State::Missing => if compact { "Init" } else { "Initialize" }.into(),
+            State::Unavailable => if compact { "!" } else { "Unavailable" }.into(),
+            State::Untrusted => if compact { "Open" } else { "Open to trust" }.into(),
+            State::Unchecked => if compact { "?" } else { "Unchecked" }.into(),
+            State::Checked {
+                moved,
+                edits,
+                summary,
+            } => match (moved, edits) {
+                (true, 0) => if compact { "HEAD" } else { "Commit changed" }.into(),
+                (true, _) if compact => format!("HEAD +{edits}"),
+                (true, _) => format!("Commit + {summary}"),
+                (false, 0) if compact && summary == "Clean" => "✓".into(),
+                (false, 1..) if compact => format!("•{edits}"),
+                _ => summary.clone(),
+            },
         }
-        match self.state.as_str() {
-            "Clean" => "✓",
-            "Unavailable" => "!",
-            "Not initialized" => "Init",
-            "Open to trust" => "Open",
-            _ if self.changed => "•",
-            _ => "?",
-        }
-        .into()
     }
 
     fn inspect(
@@ -68,7 +155,7 @@ impl Module {
     ) -> Result<()> {
         let root = parent.join(self.link.path_buf()?);
         if !root.join(".git").try_exists()? {
-            self.state = "Not initialized".into();
+            self.state = State::Missing;
             return Ok(());
         }
         let location = read::locate(&root)?;
@@ -78,11 +165,11 @@ impl Module {
         );
         self.root = Some(root.clone());
         let Some(key) = trusted.get(&root) else {
-            self.state = "Open to trust".into();
+            self.state = State::Untrusted;
             return Ok(());
         };
         if *budget == 0 {
-            self.state = "Unchecked".into();
+            self.state = State::Unchecked;
             return Ok(());
         }
         *budget -= 1;
@@ -101,7 +188,7 @@ pub(super) fn inspect(parent: &Path, trusted: HashMap<PathBuf, String>) -> Resul
         let mut module = Module::new(link);
         // One broken checkout must not erase the other entries.
         if module.inspect(parent, &trusted, &mut budget).is_err() {
-            module.state = "Unavailable".into();
+            module.state = State::Unavailable;
         }
         modules.push(module);
     }
@@ -130,11 +217,29 @@ mod tests {
         status.filters_disabled = true;
         module.record(&status);
         assert_eq!(module.badge(false), "Filters off");
-        assert!(!module.changed);
+        assert!(!module.changed());
         status.head = Some("b".repeat(40));
         module.record(&status);
         assert_eq!(module.badge(false), "Commit changed");
-        assert!(module.changed);
+        assert!(module.changed());
+        assert!(module.can_update());
+        assert!(Module::notice(std::slice::from_ref(&module)).is_none());
+        status.files.push(read::StatusFile {
+            path: "a".into(),
+            raw_path: b"a".to_vec(),
+            original_path: None,
+            raw_original_path: None,
+            index: 'M',
+            worktree: 'M',
+            conflict: false,
+        });
+        module.record(&status);
+        assert!(!module.can_update());
+        assert_eq!(module.badge(false), "Commit + 1 changed");
+        assert_eq!(
+            Module::notice(std::slice::from_ref(&module)).unwrap().0,
+            "1 nested"
+        );
         assert!(module.details().contains("Index aaaaaaaa"));
         assert!(module.details().contains("HEAD bbbbbbbb"));
     }
@@ -148,12 +253,19 @@ mod tests {
         let mut module = sample();
         module.inspect(&parent, &HashMap::new(), &mut budget)?;
         assert!(module.root.is_none());
-        assert_eq!(module.badge(false), "Not initialized");
+        assert_eq!(module.badge(false), "Initialize");
+        assert!(
+            matches!(module.primary(), Some(Action::Plan(Op::UpdateSubmodule(path))) if path == Path::new("child"))
+        );
+        assert!(Module::notice(std::slice::from_ref(&module)).is_none());
         std::fs::create_dir_all(marker.join("objects"))?;
         std::fs::write(marker.join("HEAD"), "ref: refs/heads/main\n")?;
         module.inspect(&parent, &HashMap::new(), &mut budget)?;
         assert_eq!(module.root, Some(parent.join("child")));
         assert_eq!(module.badge(false), "Open to trust");
+        assert!(matches!(module.primary(), Some(Action::Open(_))));
+        assert!(!module.can_update());
+        assert_eq!(Module::notice(&[module]).unwrap().0, "1 unchecked");
         assert_eq!(budget, 1);
         Ok(())
     }

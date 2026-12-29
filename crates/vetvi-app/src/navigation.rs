@@ -141,6 +141,7 @@ pub enum Command {
     Solo(String),
     Pin(String),
     Menu(usize),
+    Modules,
     EditRemote(String),
     CreateTree,
     Check(PathBuf),
@@ -647,6 +648,28 @@ impl Vetvi {
                 self.t.pin = Some(oid);
             }
             Command::Menu(i) => self.nav_menu(i, w, cx),
+            Command::Modules => {
+                let items = self
+                    .t
+                    .modules
+                    .iter()
+                    .filter_map(|m| {
+                        let action = m.primary()?;
+                        let verb = if m.missing() { "Initialize" } else { "Open" };
+                        let detail = if m.missing() {
+                            short(&m.link.oid).to_owned()
+                        } else {
+                            m.badge(false)
+                        };
+                        Some((format!("{verb}  {}   ·   {detail}", m.link.path), action))
+                    })
+                    .collect::<Vec<_>>();
+                if items.is_empty() {
+                    self.message = "Submodules unavailable. Check their paths and refresh.".into();
+                } else {
+                    self.list("Submodules", items, w, cx);
+                }
+            }
             Command::EditRemote(remote) => self.prompt_remote(Some(remote), w, cx),
             Command::CreateTree => self.list(
                 "Add worktree",
@@ -1120,8 +1143,15 @@ impl Vetvi {
                 if let Some(action @ Action::Open(_)) = self.t.nav_action(pos) {
                     add("Open submodule", action);
                 }
-                if let Ok(path) = module.link.path_buf() {
-                    add("Update submodule", Action::Plan(Op::UpdateSubmodule(path)));
+                if module.can_update()
+                    && let Ok(path) = module.link.path_buf()
+                {
+                    let verb = if module.missing() {
+                        "Initialize submodule…"
+                    } else {
+                        "Update submodule…"
+                    };
+                    add(verb, Action::Plan(Op::UpdateSubmodule(path)));
                 }
                 add(
                     "Copy recorded commit",

@@ -4,7 +4,7 @@ use super::*;
 use gpui_kit::base::A11yDisabledExt;
 
 impl Vetvi {
-    pub(super) fn work_heading(&self, st: &read::Status, c: Paint) -> Div {
+    pub(super) fn work_heading(&self, st: &read::Status, c: Paint, cx: &Context<Self>) -> Div {
         let n = self.t.work_count(st);
         let branch = self.t.branch();
         line()
@@ -14,6 +14,28 @@ impl Vetvi {
             .child(icon("folder-open"))
             .child(txt("Working tree").font_weight(FontWeight::SEMIBOLD))
             .child(mono(n.to_string()).text_color(rgb(c.muted)))
+            .when_some(
+                session::Module::notice(&self.t.modules),
+                |row, (label, details)| {
+                    row.child(
+                        button(
+                            "working-submodules",
+                            Action::Nav(crate::navigation::Command::Modules),
+                            c,
+                            cx,
+                        )
+                        .gap_1()
+                        .px_1()
+                        .h(px(22.))
+                        .text_color(rgb(c.gold))
+                        .text_size(px(12.))
+                        .aria_label(details.clone())
+                        .child(icon("boxes"))
+                        .child(label)
+                        .tooltip(move |w, cx| Tooltip::new(details.clone()).build(w, cx)),
+                    )
+                },
+            )
             .child(fill())
             .child(
                 line()

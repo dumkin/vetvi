@@ -120,7 +120,7 @@ impl Vetvi {
                 };
                 details = format!("{}   {}", row.label, row.count);
                 if row.key == "Submodules" {
-                    let count = self.t.modules.iter().filter(|m| m.changed).count();
+                    let count = self.t.modules.iter().filter(|m| m.changed()).count();
                     if count > 0 {
                         metric = format!("•{count}/{}", row.count);
                         details.push_str(&format!("   {count} changed"));
@@ -237,6 +237,11 @@ impl Vetvi {
                 let module = self.t.modules.get(i)?;
                 details = module.details();
                 metric = module.badge(width < 268.);
+                if module.missing() {
+                    details.push_str("   Review the source and recorded commit before downloading");
+                } else if module.root.is_some() {
+                    details.push_str("   Open submodule");
+                }
                 "boxes"
             }
         };
@@ -374,7 +379,12 @@ impl Vetvi {
                 c.red
             } else if metric.starts_with('•') {
                 c.gold
-            } else if header {
+            } else if header
+                || matches!(
+                    metric.as_str(),
+                    "Init" | "Initialize" | "Open" | "Open to trust"
+                )
+            {
                 c.link
             } else if metric == "Clean" || metric == "✓" {
                 c.green
