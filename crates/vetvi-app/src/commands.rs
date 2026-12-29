@@ -2017,7 +2017,7 @@ impl Vetvi {
                     self.draft.update(cx, |d, cx| d.focus(w, cx));
                 }
             }
-            "Filter branches" => self.run("Find branch", w, cx),
+            "Filter branches" => self.start_ref_filter(w, cx),
             "Next match" | "Previous match" => self.next_text(k == "Previous match", w, cx),
             "Find file" => self.list(
                 "Find file",

@@ -25,6 +25,8 @@ impl Entry {
 }
 #[derive(Default)]
 pub struct Explorer {
+    pub ref_input: Option<Entity<InputState>>,
+    pub ref_query: String,
     pub selected_files: HashSet<usize>,
     pub anchor: Option<usize>,
     pub rows: Vec<Entry>,
@@ -230,6 +232,10 @@ impl Tab {
     }
 
     pub fn rebuild_nav(&mut self) {
+        if !self.explorer.ref_query.is_empty() {
+            self.filtered_refs();
+            return;
+        }
         let selected = self
             .explorer
             .rows
@@ -373,6 +379,52 @@ impl Tab {
             .fold((0, 0), |(visible, total), row| {
                 (visible + row.visible, total + row.count)
             });
+        self.explorer.rows = rows;
+    }
+
+    // The local filter is a projection only. Keep the hierarchy's disclosure
+    // state and the independent history roots unchanged, even for zero results.
+    fn filtered_refs(&mut self) {
+        let selected = self.explorer.rows.get(self.explorer.row).map(|e| &e.key);
+        let words: Vec<_> = self.explorer.ref_query.split_whitespace().collect();
+        let mut rows = Vec::new();
+        let mut total = 0;
+        let mut visible = 0;
+        for (i, r) in self
+            .refs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.symbolic.is_none())
+        {
+            let key = navigation::ref_key(r);
+            let shown = usize::from(self.nav_visible(&key));
+            visible += shown;
+            total += 1;
+            let name = r.name.to_lowercase();
+            if words.iter().all(|word| name.contains(word)) {
+                rows.push(Entry {
+                    key,
+                    label: r.name.clone(),
+                    kind: Kind::Ref(i),
+                    depth: 1,
+                    visible: shown,
+                    count: 1,
+                });
+            }
+        }
+        rows.sort_by_key(|row| match row.kind {
+            Kind::Ref(i) => match self.refs[i].kind {
+                RefKind::Local => 0,
+                RefKind::Remote => 1,
+                RefKind::Tag => 2,
+            },
+            _ => unreachable!(),
+        });
+        self.explorer.row = rows
+            .iter()
+            .position(|e| Some(&e.key) == selected)
+            .unwrap_or(0);
+        self.explorer.refs = (visible, total);
         self.explorer.rows = rows;
     }
     pub fn nav_action(&self, pos: usize) -> Option<Action> {

@@ -239,6 +239,9 @@ impl Vetvi {
             w.prevent_default();
             return;
         }
+        if self.menu.is_none() && self.ref_filter_key(e, w, cx) {
+            return;
+        }
         if self.menu.is_none() && (self.special_key(e, w, cx) || self.column_key(e, w, cx)) {
             return;
         }

@@ -180,6 +180,8 @@ impl Vetvi {
                 }
                 if r.kind == RefKind::Tag {
                     "tag"
+                } else if r.kind == RefKind::Remote && !self.t.explorer.ref_query.is_empty() {
+                    "cloud"
                 } else if !ref_active && r.worktree.is_some() {
                     "network"
                 } else {
@@ -496,15 +498,37 @@ impl Vetvi {
                                 )
                             }),
                     )
-                    .child(
-                        tool("list-filter", "Filter branches", "Find branch", c, cx)
+                    .child(if let Some(input) = &self.t.explorer.ref_input {
+                        line()
+                            .w_full()
+                            .gap_1()
+                            .child(div().flex_1().min_w_0().child(Input::new(input)))
+                            .child(
+                                line()
+                                    .id("clear-ref-filter")
+                                    .role(Role::Button)
+                                    .aria_label("Clear branch filter")
+                                    .p_1()
+                                    .cursor_pointer()
+                                    .rounded_sm()
+                                    .hover(move |el| el.bg(rgb(c.hover)))
+                                    .child(icon("x"))
+                                    .on_click(cx.listener(|s, _, w, cx| s.clear_ref_filter(w, cx)))
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new("Clear branch filter    Esc").build(w, cx)
+                                    }),
+                            )
+                            .into_any_element()
+                    } else {
+                        tool("list-filter", "Filter branches", "Filter branches", c, cx)
                             .w_full()
                             .text_color(rgb(c.muted))
                             .bg(rgb(c.bg))
                             .border_1()
                             .border_color(rgb(c.edge))
-                            .child(fill()),
-                    ),
+                            .child(fill())
+                            .into_any_element()
+                    }),
             )
             .when(!self.t.bare(), |bar| {
                 bar.child(
@@ -517,6 +541,17 @@ impl Vetvi {
             .child(
                 tool("git-graph", "Commit graph", "Commit graph", c, cx)
                     .when(!self.t.working, |v| v.bg(rgb(c.select))),
+            )
+            .when(
+                !self.t.explorer.ref_query.is_empty() && self.t.explorer.rows.is_empty(),
+                |v| {
+                    v.child(
+                        txt("No matching branches or tags")
+                            .text_color(rgb(c.muted))
+                            .p_2()
+                            .text_size(px(12.)),
+                    )
+                },
             )
             .child(controls::list_viewport(
                 "nav-scroll",

@@ -94,6 +94,94 @@ impl Tab {
 }
 
 impl Vetvi {
+    pub fn start_ref_filter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.nav_visible = true;
+        self.t.focus = Focus::Refs;
+        let input = self.t.explorer.ref_input.get_or_insert_with(|| {
+            let input = field("Filter branches and tags", String::new(), w, cx);
+            cx.subscribe_in(&input, w, |s, input, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change)
+                    && s.t.explorer.ref_input.as_ref() == Some(input)
+                    && !input.read(cx).is_composing()
+                {
+                    s.t.explorer.ref_query = input.read(cx).value().trim().to_lowercase();
+                    s.t.rebuild_nav();
+                    let ex = &mut s.t.explorer;
+                    if !ex.ref_query.is_empty() {
+                        ex.row = 0;
+                    }
+                    ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        });
+        input.update(cx, |f, cx| {
+            f.focus(w, cx);
+            f.select_all(w, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn clear_ref_filter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.t.explorer.ref_input = None;
+        self.t.explorer.ref_query.clear();
+        self.t.rebuild_nav();
+        let ex = &self.t.explorer;
+        ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
+        self.focus.focus(w, cx);
+        self.t.focus = Focus::Refs;
+        cx.notify();
+    }
+
+    pub fn ref_filter_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(input) = &self.t.explorer.ref_input else {
+            return false;
+        };
+        if !input.read(cx).focus_handle(cx).is_focused(w) {
+            return false;
+        }
+        if input.read(cx).is_composing() {
+            return true;
+        }
+        let ex = &mut self.t.explorer;
+        match e.keystroke.key.as_str() {
+            "escape" => self.clear_ref_filter(w, cx),
+            "down" | "up" if !ex.ref_query.is_empty() => {
+                let step = if e.keystroke.key == "up" { -1 } else { 1 };
+                ex.row = ex
+                    .row
+                    .saturating_add_signed(step)
+                    .min(ex.rows.len().saturating_sub(1));
+                ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
+            }
+            "enter" if !ex.ref_query.is_empty() => {
+                let pos = ex.row;
+                if !e.is_held
+                    && let Some(Action::Ref(i)) = self.t.nav_action(pos)
+                {
+                    self.focus.focus(w, cx);
+                    self.action(Action::Ref(i), w, cx);
+                }
+            }
+            "enter" | "tab" | "down" => self.focus.focus(w, cx),
+            _ if self.in_search_shortcut(e) == Some("Find branch") => {
+                self.run("Find branch", w, cx)
+            }
+            _ => return true,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
     pub fn choose_branch(
         &mut self,
         choice: BranchChoice,
@@ -422,10 +510,24 @@ impl Tab {
     }
     pub fn reveal_reference(&mut self, i: usize) {
         let Some(r) = self.refs.get(i) else { return };
+        let filtered = !self.explorer.ref_query.is_empty();
+        if filtered {
+            if self
+                .explorer
+                .rows
+                .iter()
+                .any(|row| row.kind == Kind::Ref(i))
+            {
+                return;
+            }
+            // A global jump to an excluded item needs to reveal its path.
+            self.explorer.ref_input = None;
+            self.explorer.ref_query.clear();
+        }
         let key = ref_key(r);
         let n = self.collapsed.len();
         self.collapsed.retain(|prefix| !inside(&key, prefix));
-        if n != self.collapsed.len() {
+        if filtered || n != self.collapsed.len() {
             self.rebuild_nav()
         }
     }
@@ -1176,17 +1278,17 @@ impl Vetvi {
                     if r.kind == RefKind::Remote
                         && let Some((remote, branch)) = r.name.split_once('/')
                     {
-                        add("Check out tracking branch…", Action::Checkout(i));
+                        add(&format!("Check out {}…", r.name), Action::Checkout(i));
                         add(
                             &format!("Fetch {remote}"),
                             Action::Plan(Op::Fetch(remote.into())),
                         );
                         add(
-                            "Edit remote…",
+                            &format!("Edit remote {remote}…"),
                             Action::Nav(Command::EditRemote(remote.into())),
                         );
                         add(
-                            "Create local branch…",
+                            &format!("Create local branch from {}…", r.name),
                             Action::Prompt(
                                 "Create branch",
                                 vec![
@@ -1261,7 +1363,7 @@ impl Vetvi {
                     RefKind::Remote => "Delete remote branch",
                 };
                 if let Some(op) = commands::ref_operation(delete, r) {
-                    add(delete, Action::Plan(op));
+                    add(&format!("{delete} {}", r.name), Action::Plan(op));
                 }
                 add("Copy name", Action::Copy(r.name.clone()));
                 add("Copy object ID", Action::Copy(r.oid.clone()));
@@ -1341,6 +1443,51 @@ mod tests {
     }
     fn index(t: &Tab, key: &str) -> usize {
         t.explorer.rows.iter().position(|r| r.key == key).unwrap()
+    }
+    #[test]
+    fn sidebar_filter_preserves_folders_history_roots_and_full_remote_names() {
+        let mut t = fixture();
+        t.collapsed.insert("Remote".into());
+        t.hidden.insert("Local/feature/b".into());
+        t.rebuild_nav();
+        let visible = t.explorer.refs;
+        let roots = t.history_roots();
+        t.explorer.ref_query = "feature/a".into();
+        t.rebuild_nav();
+        let labels = t
+            .explorer
+            .rows
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["feature/a", "origin/feature/a"]);
+        t.reveal_reference(3);
+        assert!(t.collapsed.contains("Remote"));
+        assert_eq!(t.explorer.refs, visible);
+        assert_eq!(t.history_roots(), roots);
+        t.explorer.ref_query = "origin feature".into();
+        t.rebuild_nav();
+        assert_eq!(t.explorer.rows.len(), 1);
+        assert!(matches!(t.nav_action(0), Some(super::Action::Ref(3))));
+        t.explorer.ref_query = "unknown".into();
+        t.rebuild_nav();
+        assert!(t.explorer.rows.is_empty());
+        assert!(t.nav_action(0).is_none());
+        t.explorer.ref_query.clear();
+        t.rebuild_nav();
+        assert!(t.collapsed.contains("Remote"));
+        assert_eq!(t.history_roots(), roots);
+        t.explorer.ref_query = "does not match".into();
+        t.rebuild_nav();
+        t.reveal_reference(3);
+        assert!(t.explorer.ref_query.is_empty());
+        assert!(!t.collapsed.contains("Remote"));
+        assert!(
+            t.explorer
+                .rows
+                .iter()
+                .any(|r| r.kind == super::Kind::Ref(3))
+        );
     }
     #[test]
     fn branch_picker_opens_busy_branches_and_never_checks_out_a_remote_or_preview() {
