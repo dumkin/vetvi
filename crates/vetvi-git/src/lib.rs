@@ -39,6 +39,25 @@ fn local_git() -> &'static Path {
     git_path()
 }
 
+/// Read-only builtins used without pagers, transports or external programs.
+fn metadata_builtin(program: &str) -> bool {
+    matches!(
+        program,
+        "rev-parse"
+            | "symbolic-ref"
+            | "config"
+            | "ls-files"
+            | "ls-tree"
+            | "check-ref-format"
+            | "for-each-ref"
+            | "cat-file"
+            | "merge-base"
+            | "check-attr"
+            | "rev-list"
+            | "show-ref"
+    )
+}
+
 #[cfg(windows)]
 fn local_git() -> &'static Path {
     static BUILTIN: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -53,6 +72,19 @@ fn local_git() -> &'static Path {
 #[cfg(windows)]
 pub fn prepare_local_git() {
     let _ = local_git();
+}
+
+/// A console-less builtin has only redirected streams. Avoid creating a
+/// hidden console host per child on Windows. Keep the normal hidden console
+/// for custom launchers and commands that can start hooks or helpers.
+#[cfg(windows)]
+fn local_creation_flags(builtin: bool) -> u32 {
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+    if builtin && local_git() != git_path() {
+        DETACHED_PROCESS
+    } else {
+        CREATE_NO_WINDOW
+    }
 }
 
 /// The standard Git for Windows PATH entry is a launcher. It forks a second

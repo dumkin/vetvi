@@ -40,6 +40,119 @@ fn working_patch(root: &Path, mode: WorktreeMode, file: &read::StatusFile) -> Re
     Ok(())
 }
 
+/// From a loaded working tree through a reversible write to the next file list.
+/// Keep independent disk checks outside the timed region.
+#[test]
+#[ignore = "serial staging benchmark, run separately"]
+fn index_timings() -> Result<()> {
+    if !isolated(Some("index_timings")) {
+        return Ok(());
+    }
+    let repetitions = std::env::var("VETVI_REPETITIONS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
+    let fx = Fixture::new();
+    let root = fx.root();
+    let path = Path::new("tracked.txt");
+    let original = "first\nsecond\n";
+    let working = "first\nsecond\nthird\nfourth\n";
+    fx.commit("tracked.txt", original, "Initial");
+    if let Ok(input) = std::env::var("VETVI_INDEX_FILES") {
+        let count = input.parse::<usize>()?;
+        ensure!((1..=100_000).contains(&count));
+        for i in 0..count {
+            let dir = root.join(format!("src/group{:04}/items", i / 100));
+            if i % 100 == 0 {
+                fs::create_dir_all(&dir)?;
+            }
+            fs::write(dir.join(format!("item{i:05}.txt")), "unchanged\n")?;
+        }
+        fx.git(&["add", "--", "src"]);
+        fx.git(&["commit", "-m", "Add unchanged files"]);
+        ensure!(fx.git(&["ls-files"]).lines().count() == count + 1);
+        println!("fixture,index_files,{}", count + 1);
+    }
+    let location = read::locate(root)?;
+    fs::write(root.join(path), working)?;
+    let mut status = read::status(root)?;
+    let batch_size = std::env::var("VETVI_INDEX_BATCH_SIZE")
+        .ok()
+        .map(|size| size.parse::<usize>())
+        .transpose()?
+        .unwrap_or(100);
+    ensure!((2..=10_000).contains(&batch_size));
+    for count in [1, batch_size] {
+        let mut paths = vec![path.to_owned()];
+        if count > 1 {
+            fs::create_dir(root.join("new files"))?;
+            for i in 0..count - 1 {
+                let name = format!("new files/item {i}.txt");
+                fs::write(root.join(&name), format!("addition {i}\n"))?;
+                paths.push(name.into());
+            }
+            status = read::status(root)?;
+        }
+        ensure!(status.files.len() == count);
+        for i in 0..repetitions {
+            let mut run = |label: &str, op: Operation, staged: usize| -> Result<()> {
+                status = sample(i, label, || {
+                    let request = ops::Direct::new(&op, &status).unwrap();
+                    let ops::Attempt::Applied(_, update) = request.run(&location, || Ok(()))?
+                    else {
+                        anyhow::bail!("Unexpected preview");
+                    };
+                    let update = update.unwrap();
+                    ensure!(update.undo.undo.is_some());
+                    Ok(update.status)
+                })?;
+                ensure!(status.same_changes(&read::status(root)?));
+                ensure!(status.files.iter().filter(|f| f.staged()).count() == staged);
+                ensure!(fx.git(&["diff", "--cached", "--name-only"]).lines().count() == staged);
+                ensure!(fs::read_to_string(root.join(path))? == working);
+                Ok(())
+            };
+            run(&format!("stage_{count}"), Stage(paths.clone()), count)?;
+            if count > 1 {
+                let last = count - 2;
+                ensure!(
+                    fx.git(&["show", &format!(":new files/item {last}.txt")])
+                        == format!("addition {last}")
+                );
+            }
+            run(&format!("unstage_{count}"), Unstage(paths.clone()), 0)?;
+            if count == 1 {
+                let chunk = ops::change_chunks(root, path, ChangeKind::Stage)?.remove(0);
+                let row = chunk.text.lines().position(|s| s == "+third").unwrap();
+                run(
+                    "stage_line",
+                    Partial {
+                        chunk,
+                        lines: vec![row],
+                    },
+                    1,
+                )?;
+                ensure!(fx.git(&["show", ":tracked.txt"]) == "first\nsecond\nthird");
+                let chunk = ops::change_chunks(root, path, ChangeKind::Unstage)?.remove(0);
+                run(
+                    "unstage_hunk",
+                    Partial {
+                        chunk,
+                        lines: vec![],
+                    },
+                    0,
+                )?;
+                ensure!(fx.git(&["show", ":tracked.txt"]) == original.trim_end());
+            }
+        }
+        ensure!(status.files.len() == count);
+        for (i, added) in paths.iter().skip(1).enumerate() {
+            ensure!(fs::read_to_string(root.join(added))? == format!("addition {i}\n"));
+        }
+    }
+    Ok(())
+}
+
 /// Compare the targeted operation with a fresh full listing on the same data.
 /// Each pair must return identical metadata and bytes, in either launch order.
 #[test]

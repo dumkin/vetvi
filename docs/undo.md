@@ -20,6 +20,8 @@ Redo restores the recorded result, including the exact commit IDs. It does not r
 
 The preview and execution both check the repository state. Vetvi refuses a stale step, an unresolved conflict, a busy branch in another worktree or missing recovery objects. If an outside edit blocks recovery, preserve the edit first. For published history prefer **Revert**.
 
+If a hook or another Git client stages an unrelated file during an immediate Stage or Unstage, Vetvi may report **Undo unavailable**. Review the staged files before continuing. Restoring the entire previous index could remove the other change.
+
 Server changes, push, stash management, repository settings, worktree management and incomplete operations have no general inverse. Unsupported writes end the current sequence. Special index entries, complex branch configuration and dirty history rewrites can also prevent recording. A failed restore may have completed individual Git commands. Inspect the working tree and references before taking another action.
 
 ## Storage and privacy

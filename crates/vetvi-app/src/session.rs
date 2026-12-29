@@ -395,6 +395,15 @@ impl Vetvi {
                                         if s.seq != generation {
                                             return false;
                                         }
+                                        if changes.index
+                                            && !changes.worktree
+                                            && !changes.refs
+                                            && s.watcher
+                                                .as_ref()
+                                                .is_some_and(watch::Watch::index_covered)
+                                        {
+                                            return true;
+                                        }
                                         s.pending_changes.merge(changes);
                                         cx.notify();
                                         true
@@ -644,76 +653,7 @@ impl Vetvi {
             move |s, r, w, cx| {
                 if s.status_seq == tick {
                     match r {
-                        Ok(status) => {
-                            s.t.health.status = None;
-                            s.projects.update(&s.t.path, &status);
-                            s.t.work.insert(
-                                s.t.path.clone(),
-                                wip::Work::new(&s.t.path, &s.t.path, &s.t.key, &status),
-                            );
-                            s.t.sync_work_lane(&[]);
-                            let old = s.t.item().cloned();
-                            if s.t.working && s.t.viewing {
-                                s.reconcile_file(status, w, cx);
-                                return;
-                            }
-                            s.t.stale = false;
-                            s.t.status = Some(status);
-                            if s.t.working && !s.t.viewing {
-                                let resume = s.t.after_index.take();
-                                let focused = s.draft.read(cx).focus_handle(cx).is_focused(w);
-                                s.t.files =
-                                    s.t.status
-                                        .as_ref()
-                                        .map(Tab::working_files)
-                                        .unwrap_or_default();
-                                s.t.file = old
-                                    .as_ref()
-                                    .and_then(|old| {
-                                        s.t.files
-                                            .iter()
-                                            .position(|i| i.mode == old.mode && i.path == old.path)
-                                    })
-                                    .unwrap_or_else(|| {
-                                        s.t.file.min(s.t.files.len().saturating_sub(1))
-                                    });
-                                s.t.build_files(s.tree);
-                                s.restore_visit(w, cx);
-                                if focused
-                                    || s.t.focus != Focus::Files
-                                    || s.t.viewing
-                                    || resume.is_some()
-                                {
-                                    s.t.work_resume = None;
-                                }
-                                if s.t.work_resume.is_some() {
-                                    s.resume_working_position(w, cx);
-                                } else if let Some(resume) = resume
-                                    && !focused
-                                    && let Some(index) =
-                                        s.t.files
-                                            .iter()
-                                            .position(|i| {
-                                                i.mode == resume.mode && i.path == resume.path
-                                            })
-                                            .or_else(|| {
-                                                s.t.files.iter().position(|i| i.path == resume.path)
-                                            })
-                                {
-                                    let same_side = s.t.files[index].mode == resume.mode;
-                                    s.open_file(index, w, cx);
-                                    s.t.restore_cursor =
-                                        Some((resume.cursor, same_side.then_some(resume.right)));
-                                    if same_side {
-                                        s.t.reader.restore_offset = Some(resume.scroll);
-                                        s.t.pan = resume.pan;
-                                    }
-                                } else if focused {
-                                    s.draft.update(cx, |d, cx| d.focus(w, cx));
-                                }
-                                s.activate_when_ready(w, cx);
-                            }
-                        }
+                        Ok(status) => s.accept_status(status, w, cx),
                         Err(e) => {
                             s.t.stale = true;
                             s.t.health.status = Some(format!("{e:#}"));
@@ -723,6 +663,69 @@ impl Vetvi {
             },
         )
     }
+    pub fn accept_status(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
+        self.t.health.status = None;
+        self.projects.update(&self.t.path, &status);
+        self.t.work.insert(
+            self.t.path.clone(),
+            wip::Work::new(&self.t.path, &self.t.path, &self.t.key, &status),
+        );
+        self.t.sync_work_lane(&[]);
+        let old = self.t.item().cloned();
+        if self.t.working && self.t.viewing {
+            self.reconcile_file(status, w, cx);
+            return;
+        }
+        self.t.stale = false;
+        self.t.status = Some(status);
+        if self.t.working && !self.t.viewing {
+            let resume = self.t.after_index.take();
+            let focused = self.draft.read(cx).focus_handle(cx).is_focused(w);
+            self.t.files = self
+                .t
+                .status
+                .as_ref()
+                .map(Tab::working_files)
+                .unwrap_or_default();
+            self.t.file = old
+                .as_ref()
+                .and_then(|old| {
+                    self.t
+                        .files
+                        .iter()
+                        .position(|i| i.mode == old.mode && i.path == old.path)
+                })
+                .unwrap_or_else(|| self.t.file.min(self.t.files.len().saturating_sub(1)));
+            self.t.build_files(self.tree);
+            self.restore_visit(w, cx);
+            if focused || self.t.focus != Focus::Files || self.t.viewing || resume.is_some() {
+                self.t.work_resume = None;
+            }
+            if self.t.work_resume.is_some() {
+                self.resume_working_position(w, cx);
+            } else if let Some(resume) = resume
+                && !focused
+                && let Some(index) = self
+                    .t
+                    .files
+                    .iter()
+                    .position(|i| i.mode == resume.mode && i.path == resume.path)
+                    .or_else(|| self.t.files.iter().position(|i| i.path == resume.path))
+            {
+                let same_side = self.t.files[index].mode == resume.mode;
+                self.open_file(index, w, cx);
+                self.t.restore_cursor = Some((resume.cursor, same_side.then_some(resume.right)));
+                if same_side {
+                    self.t.reader.restore_offset = Some(resume.scroll);
+                    self.t.pan = resume.pan;
+                }
+            } else if focused {
+                self.draft.update(cx, |d, cx| d.focus(w, cx));
+            }
+            self.activate_when_ready(w, cx);
+        }
+    }
+
     pub fn start_graph(&mut self, w: &Window, cx: &mut Context<Self>) {
         trace_load("history");
         self.t.history.search = None;

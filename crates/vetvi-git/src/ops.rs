@@ -5,8 +5,10 @@ mod clone;
 pub use clone::{CloneControl, ClonePhase};
 mod command;
 mod conflict;
+mod direct;
 use branches::{branches, stash_oid};
 pub use conflict::{ConflictFile, ConflictToken, conflict_file};
+pub use direct::{Attempt, Direct, IndexUpdate};
 mod history;
 mod index;
 mod init;
@@ -243,6 +245,14 @@ pub enum Operation {
 }
 
 impl Operation {
+    pub fn index_only(&self) -> bool {
+        match self {
+            Self::Stage(_) | Self::Unstage(_) => true,
+            Self::Partial { chunk, .. } => chunk.kind != ChangeKind::Discard,
+            _ => false,
+        }
+    }
+
     /// A user-visible History label. Never include arguments, paths or diagnostics.
     pub fn kind(&self) -> &'static str {
         use Operation::*;
@@ -667,25 +677,37 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
         current == plan.prepared,
         "The operation changed since preview. Refresh and review again."
     );
+    apply_checked(&plan, control, false).map(|(message, _)| message)
+}
+
+// The caller owns both writer locks and has just prepared these commands
+// from a fresh snapshot. A plan returned to a user always goes through
+// execute_inner first, including the second snapshot and command comparison.
+fn apply_checked(
+    plan: &Plan,
+    control: &CloneControl,
+    display: bool,
+) -> Result<(String, Option<Box<IndexUpdate>>)> {
+    let git = &plan.git;
     if let Some(snapshot) = &plan.before {
         snapshot.check_index_lock(&plan.op)?;
     }
     if matches!(plan.op, Operation::Undo | Operation::Redo) {
-        return undo::restore(&plan);
+        return undo::restore(plan).map(|message| (message, None));
     }
     if matches!(plan.op, Operation::Clone { .. }) {
-        return clone::run(&plan, control);
+        return clone::run(plan, control).map(|message| (message, None));
     }
     if matches!(plan.op, Operation::Fetch(_) | Operation::FetchAll) {
         // Restricted to remote-tracking refs. Local Undo validates its own
         // evidence again, so neither a worktree scan nor a barrier is needed.
-        return network::run_fetches(git, &current.commands);
+        return network::run_fetches(git, &plan.prepared.commands).map(|message| (message, None));
     }
     let capture = plan
         .before
         .as_ref()
         .and_then(|s| undo::begin(git, &plan.op, s));
-    let result = run_steps(&plan);
+    let result = run_steps(plan);
     if let Some(before) = &plan.before {
         if let Err(error) = result {
             if matches!(
@@ -707,13 +729,27 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
             return Err(error);
         }
         let mut note = String::new();
-        let tip = if let Some(start) = capture {
-            let now = Snapshot::read(git, &Operation::Undo).context(
+        let mut update = None;
+        let tip = if let Some(mut start) = capture {
+            if display {
+                start.save_index(git, before, &plan.op);
+            }
+            let observed_at = std::time::Instant::now();
+            let observed = if display { &plan.op } else { &Operation::Undo };
+            let (now, status) = Snapshot::capture(git, observed, display).context(
                 "Git reported success, but verification failed. Refresh before retrying.",
             )?;
             if undo::finish(git, &plan.op, before, start, &now).is_err() {
                 let _ = undo::barrier(&before.git_dir);
                 note.push_str("\nUndo unavailable. The final state could not be recorded safely.");
+            } else if let Some(status) = status
+                && let Ok(undo) = undo::labels(&now.git_dir)
+            {
+                update = Some(Box::new(IndexUpdate {
+                    status,
+                    undo,
+                    observed_at,
+                }));
             }
             now.head.unwrap_or_else(|| "unborn".into())
         } else {
@@ -752,13 +788,14 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
                     | Operation::Skip
             )
         {
-            return Ok(format!(
-                "{active} paused. Review this step before continuing.\nHEAD {tip}"
+            return Ok((
+                format!("{active} paused. Review this step before continuing.\nHEAD {tip}"),
+                None,
             ));
         }
-        return Ok(format!("{}\nHEAD {tip}{note}", result?));
+        return Ok((format!("{}\nHEAD {tip}{note}", result?), update));
     }
-    result
+    result.map(|message| (message, None))
 }
 
 fn run_steps(plan: &Plan) -> Result<String> {

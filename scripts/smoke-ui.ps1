@@ -28,6 +28,10 @@ param(
     [switch]$Recovery,
     # Only writes in a new 13-pair case-insensitive checkout.
     [switch]$Aliases,
+    # Measure S/U in a fresh checkout, with one modified tracked file.
+    [ValidateRange(0, 500)][int]$IndexCycles = 0,
+    [ValidateRange(1, 100000)][int]$IndexFiles = 1,
+    [ValidateSet('Minimal', 'FsCacheLfs')][string]$IndexConfig = 'Minimal',
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -132,10 +136,11 @@ public static class VetviSmoke {
 '@
 }
 if ($CheckOnly) { Write-Output 'Windows capture helper compiled. No application launched.'; return }
+if (!$IndexCycles -and $IndexConfig -ne 'Minimal') { throw 'IndexConfig requires IndexCycles.' }
 
 $root = Split-Path -Parent $PSScriptRoot
 $repo = Join-Path $root 'target\fixtures\demo'
-if (!$Images) {
+if (!$Images -and !$IndexCycles) {
     $manifest = Get-Content -LiteralPath "$repo.json" -Raw | ConvertFrom-Json
     if ($manifest.preset -ne 'demo' -or (Get-Item -LiteralPath $repo).LinkType -or
         (Get-Item -LiteralPath "$repo\.git" -Force).LinkType -or
@@ -149,12 +154,16 @@ $out = (New-Item -ItemType Directory -Path $Output).FullName
 $profileDir = Join-Path $out 'profile'
 $isolated = (New-Item -ItemType Directory -Path (Join-Path $out 'home')).FullName
 $helper = Join-Path $PSScriptRoot 'ui_fixture.py'
-if ([int]$Aliases.IsPresent + [int]$Recovery.IsPresent + [int]$Accessibility.IsPresent + [int]$Images.IsPresent -gt 1) {
+if ([int]$Aliases.IsPresent + [int]$Recovery.IsPresent + [int]$Accessibility.IsPresent + [int]$Images.IsPresent + [int]($IndexCycles -gt 0) -gt 1) {
     throw 'Select one disposable scenario at a time.'
 }
 $fixtureArgs = @()
 if ($Images) {
     $fixtureArgs += '--images'
+    $repo = Join-Path $out 'sweep'
+}
+if ($IndexCycles) {
+    $fixtureArgs += @('--staging', "$IndexFiles")
     $repo = Join-Path $out 'sweep'
 }
 python -B $helper before $out --theme $Theme.ToLowerInvariant() @fixtureArgs
@@ -180,6 +189,21 @@ foreach ($key in @($start.Environment.Keys)) {
 }
 foreach ($key in @('HOME','USERPROFILE','XDG_CONFIG_HOME')) { $start.Environment[$key] = $isolated }
 $start.Environment['GIT_CONFIG_GLOBAL'] = Join-Path $isolated 'no-config'
+if ($IndexCycles -and $IndexConfig -eq 'FsCacheLfs') {
+    # Exercise the common Git for Windows settings without loading a user's
+    # config. The generated tree has no LFS attributes or remote transfers.
+    $config = Join-Path $isolated 'staging.gitconfig'
+    @'
+[core]
+    fscache = true
+[filter "lfs"]
+    clean = git-lfs clean -- %f
+    smudge = git-lfs smudge -- %f
+    process = git-lfs filter-process
+    required = true
+'@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+    $start.Environment['GIT_CONFIG_GLOBAL'] = $config
+}
 $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
 $start.Environment['GIT_ATTR_NOSYSTEM'] = '1'
 $start.Environment['GIT_ALLOW_PROTOCOL'] = 'file'
@@ -225,6 +249,48 @@ function Read-VetviAccessibility([string]$Phase, [string]$Expected, [string]$Con
         $focused[0].name -notlike $Content)) { throw "Wrong UIA focus or label at $Phase" }
     if ($Phase -eq 'last' -and !($items | Where-Object { $_.id -eq 'workspace.branch' -and
         $_.name -eq 'Current branch: feat/review' })) { throw 'Missing current branch for UIA' }
+}
+
+function Measure-VetviIndex {
+    Add-Type -AssemblyName UIAutomationClient
+    $view = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $branch = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'workspace.branch')
+    $file = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'inspector.file.0')
+    function Wait-VetviIndexElement($Condition, [string]$Name) {
+        $timeout = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            [void][VetviSmoke]::Check($window, $app.Id)
+            $row = $view.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $Condition)
+            if ($row -and $row.Current.ProcessId -eq $app.Id -and $row.Current.Name.StartsWith($Name)) { return }
+            Start-Sleep -Milliseconds 12
+        } while ($timeout.Elapsed.TotalSeconds -lt 30)
+        throw "Timed out waiting for $Name in the staging fixture"
+    }
+    # Wait for the generated repository before sending any file shortcuts.
+    Wait-VetviIndexElement $branch 'Current branch: main'
+    Invoke-VetviKey 87
+    Wait-VetviIndexElement $file 'Unstaged'
+    Save-VetviFrame '01-unstaged'
+    $csv = Join-Path $out 'staging.csv'
+    for ($i = 1; $i -le $IndexCycles; $i++) {
+        foreach ($group in @('Staged', 'Unstaged')) {
+            $key = if ($group -eq 'Staged') { 83 } else { 85 }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            [VetviSmoke]::Press($window, $app.Id, $key, 0)
+            Wait-VetviIndexElement $file $group
+            $timer.Stop()
+            python -B $helper $group.ToLowerInvariant() $out
+            if ($LASTEXITCODE) { throw "Index mismatch after $group in cycle $i" }
+            [pscustomobject]@{ cycle = $i; group = $group; ms = $timer.Elapsed.TotalMilliseconds
+                files = $IndexFiles; config = $IndexConfig } |
+                Export-Csv -NoTypeInformation -Append -LiteralPath $csv
+            if ($i -eq 1) { Save-VetviFrame "02-$group" }
+            Start-Sleep -Milliseconds $Delay
+        }
+    }
+    Write-Output $csv
 }
 
 function Save-VetviFrame([string]$Name) {
@@ -288,6 +354,7 @@ function Write-VetviClientArea([string]$Name) {
 
 $app = [Diagnostics.Process]::Start($start)
 $diagnostics = $app.StandardError.ReadToEndAsync()
+$routeFailed = $false
 try {
     do {
         Start-Sleep -Milliseconds 100
@@ -303,6 +370,10 @@ try {
     Save-VetviFrame '00-trust'
     Invoke-VetviKey 13 -Ctrl
     Start-Sleep -Milliseconds $OpenDelay
+    if ($IndexCycles) {
+        Measure-VetviIndex
+        return
+    }
     if ($Images) {
         Add-Type -AssemblyName UIAutomationClient
         Read-VetviAccessibility 'initial'
@@ -511,6 +582,9 @@ try {
     Save-VetviFrame '06-commands'
     Invoke-VetviKey 27
     if (@($events.sha256 | Sort-Object -Unique).Count -lt 5) { throw 'Unexpectedly few distinct frames' }
+} catch {
+    $routeFailed = $true
+    throw
 } finally {
     if (-not $app.HasExited) {
         [void]$app.CloseMainWindow()
@@ -526,5 +600,8 @@ try {
         Set-Content -LiteralPath (Join-Path $out 'capture.json') -Encoding utf8
     $app.Dispose()
     python -B $helper after $out @fixtureArgs
-    if ($LASTEXITCODE -ne 0) { throw 'The fixture changed during the preview-only session' }
+    if ($LASTEXITCODE -ne 0) {
+        if ($routeFailed) { Write-Warning 'The final checkout or profile check also failed.' }
+        else { throw 'The final checkout or profile check failed.' }
+    }
 }

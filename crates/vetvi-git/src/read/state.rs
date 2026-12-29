@@ -566,7 +566,7 @@ pub(crate) fn staged_proof(bytes: &[u8]) -> Option<[u8; 32]> {
     Some(hash.finalize().into())
 }
 
-fn parse_status(bytes: &[u8]) -> Result<Status> {
+pub(crate) fn parse_status(bytes: &[u8]) -> Result<Status> {
     let mut status = Status {
         staged_proof: staged_proof(bytes),
         ..Default::default()
@@ -637,7 +637,18 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
 }
 
 pub fn status(root: &Path) -> Result<Status> {
-    let (mut cmd, filters_disabled) = worktree_command(root)?;
+    let mut result = read_status(worktree_command(root)?)?;
+    if !result.files.is_empty() {
+        result.collisions = collisions(root)?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn status_from_config(root: &Path, config: &[u8]) -> Result<Status> {
+    read_status(super::process::from_config(root, config)?)
+}
+
+fn read_status((mut cmd, filters_disabled): (std::process::Command, bool)) -> Result<Status> {
     let data = checked(cmd.args([
         "status",
         "--porcelain=v2",
@@ -650,9 +661,6 @@ pub fn status(root: &Path) -> Result<Status> {
     ]))?;
     let mut result = parse_status(&data)?;
     result.filters_disabled = filters_disabled;
-    if !result.files.is_empty() {
-        result.collisions = collisions(root)?;
-    }
     Ok(result)
 }
 

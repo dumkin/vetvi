@@ -1,0 +1,362 @@
+//! The desktop's immediate operation path, including fallbacks to review.
+mod ops_support;
+use anyhow::{Context, Result, ensure};
+use ops_support::*;
+use std::{fs, path::Path};
+use vetvi_git::{
+    activity,
+    ops::{self, Attempt, Direct, Operation::*, *},
+    read::{self, Status},
+};
+
+fn request(r: &Fixture, op: Operation) -> Result<Direct> {
+    Direct::new(&op, &read::status(r.root())?).context("Expected an immediate action")
+}
+
+fn apply(r: &Fixture, op: Operation) -> Result<Status> {
+    let root = r.root();
+    let directories = match &op {
+        Stage(paths) | Unstage(paths) => paths.iter().filter(|p| root.join(p).is_dir()).count(),
+        _ => 0,
+    };
+    let request = request(r, op)?;
+    let loc = read::locate(root)?;
+    activity::clear(None);
+    let Attempt::Applied(report, Some(update)) = request.run(&loc, || Ok(()))? else {
+        anyhow::bail!("Expected a verified file list");
+    };
+    ensure!(!report.contains("unavailable"), "{report}");
+    let events = activity::events(None);
+    // One planning snapshot, one verification. Count actual commands rather
+    // than relying on wall-clock thresholds on shared CI machines.
+    for command in ["ls-files", "config", "for-each-ref"] {
+        assert_eq!(
+            events.iter().filter(|e| e.command == command).count(),
+            if command == "ls-files" {
+                2 + directories
+            } else {
+                2
+            },
+            "{command}"
+        );
+    }
+    let status = read::status(root)?;
+    assert!(update.status.same_changes(&status));
+    assert_eq!(update.status.collisions, status.collisions);
+    assert_eq!(update.status.filters_disabled, status.filters_disabled);
+    assert_eq!(update.status.upstream, status.upstream);
+    assert_eq!(update.status.counts_known, status.counts_known);
+    assert_eq!(update.status.ahead, status.ahead);
+    assert_eq!(update.status.behind, status.behind);
+    assert_eq!(update.undo, ops::undo_status(root)?);
+    assert!(update.undo.undo.is_some());
+    Ok(update.status)
+}
+
+#[test]
+fn immediate_files_lines_commit_and_recovery() -> Result<()> {
+    if !isolated(Some("immediate_files_lines_commit_and_recovery")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    let file = root.join("a [1].txt");
+    let stage = || Stage(vec!["a [1].txt".into()]);
+    let unstage = || Unstage(vec!["a [1].txt".into()]);
+    fs::write(&file, "one\n")?;
+    assert!(apply(&r, stage())?.files[0].staged());
+    assert!(apply(&r, unstage())?.files[0].untracked());
+    apply(&r, stage())?;
+    let commit = Commit {
+        message: "first".into(),
+        sign: false,
+        amend: false,
+    };
+    let Attempt::Applied(_, None) = request(&r, commit)?.run(&read::locate(root)?, || Ok(()))?
+    else {
+        anyhow::bail!("Commit failed");
+    };
+    r.git(&["branch", "base"]);
+    r.git(&["branch", "--set-upstream-to=base"]);
+    r.commit("other", "feature", "one ahead");
+    let body = "one\ntwo\nthree\n";
+    fs::write(&file, body)?;
+    let status = apply(&r, stage())?;
+    assert!(status.counts_known);
+    assert_eq!(status.ahead, 1);
+    apply(&r, unstage())?;
+    let chunk = change_chunks(root, Path::new("a [1].txt"), ChangeKind::Stage)?.remove(0);
+    let line = chunk.text.lines().position(|s| s == "+two").unwrap();
+    let partial = apply(
+        &r,
+        Partial {
+            chunk,
+            lines: vec![line],
+        },
+    )?;
+    assert!(partial.files[0].staged() && partial.files[0].unstaged());
+    assert_eq!(r.git(&["show", ":a [1].txt"]), "one\ntwo");
+    let Attempt::Review(plan) = request(&r, stage())?.run(&read::locate(root)?, || Ok(()))? else {
+        anyhow::bail!("Partial staging was silently replaced");
+    };
+    assert!(plan.summary.contains("staged version"));
+    fs::write(&file, "one\ntwo\nTHREE\n")?;
+    assert!(ops::execute_confirmed(*plan).is_err());
+    fs::write(&file, body)?;
+    for (op, expected) in [(Undo, "one"), (Redo, "one\ntwo")] {
+        ops::execute(ops::plan(root, op)?)?;
+        assert_eq!(r.git(&["show", ":a [1].txt"]), expected);
+        assert_eq!(fs::read_to_string(&file)?, body);
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_inputs_and_invalidations_block_direct_writes() -> Result<()> {
+    if !isolated(Some("changed_inputs_and_invalidations_block_direct_writes")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "base", "initial");
+    r.commit("other", "more", "second");
+    let loc = read::locate(root)?;
+    let file = root.join("file");
+    fs::write(&file, "edit")?;
+    let stage = || request(&r, Stage(vec!["file".into()]));
+    let first = stage()?;
+    assert!(first.run(&loc, || anyhow::bail!("Trust revoked")).is_err());
+    assert!(
+        stage()?
+            .run(&loc, || Ok(fs::write(&file, "more")?))
+            .is_err()
+    );
+    let lock = loc.git_dir.join("index.lock");
+    assert!(
+        stage()?
+            .run(&loc, || Ok(fs::write(&lock, "foreign")?))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&lock)?, "foreign");
+    fs::remove_file(&lock)?;
+    let marker = loc.git_dir.join("MERGE_HEAD");
+    let oid = r.git(&["rev-parse", "HEAD^"]);
+    assert!(stage()?.run(&loc, || Ok(fs::write(&marker, oid)?)).is_err());
+    fs::remove_file(marker)?;
+    assert!(
+        stage()?
+            .run(&loc, || {
+                r.git(&["update-ref", "refs/heads/main", "HEAD^"]);
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(r.git(&["show", ":file"]), "base");
+    assert_eq!(fs::read_to_string(file)?, "more");
+    assert!(ops::undo_status(root)?.undo.is_none());
+    let stale = stage()?;
+    r.git(&["add", "file"]);
+    assert!(stale.run(&loc, || Ok(())).is_err());
+    assert!(Direct::new(&Discard(vec!["file".into()]), &read::status(root)?).is_none());
+    Ok(())
+}
+
+#[test]
+fn large_selections_check_the_last_file() -> Result<()> {
+    if !isolated(Some("large_selections_check_the_last_file")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("base", "base", "initial");
+    let paths: Vec<_> = (0..131)
+        .map(|i| std::path::PathBuf::from(format!("item {i}")))
+        .collect();
+    for path in &paths {
+        fs::write(root.join(path), "first")?;
+    }
+    let stage = || Stage(paths.clone());
+    let last = root.join(paths.last().unwrap());
+    let request = request(&r, stage())?;
+    assert!(
+        request
+            .run(&read::locate(root)?, || Ok(fs::write(&last, "other")?))
+            .is_err()
+    );
+    assert!(r.git(&["diff", "--cached", "--name-only"]).is_empty());
+    let status = apply(&r, stage())?;
+    assert_eq!(status.files.len(), paths.len());
+    assert!(status.files.iter().all(|file| file.staged()));
+    assert_eq!(r.git(&["show", ":item 130"]), "other");
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert!(r.git(&["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(fs::read_to_string(last)?, "other");
+    Ok(())
+}
+
+#[test]
+fn renamed_files_and_filters_match_a_fresh_read() -> Result<()> {
+    if !isolated(Some("renamed_files_and_filters_match_a_fresh_read")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("old", "contents\n", "initial");
+    fs::rename(root.join("old"), root.join("new"))?;
+    let after_move = apply(&r, Stage(vec!["old".into(), "new".into()]))?;
+    assert_eq!(after_move.files.len(), 1);
+    assert_eq!(after_move.files[0].original_path.as_deref(), Some("old"));
+    assert!(Direct::new(&Unstage(vec!["old".into(), "new".into()]), &after_move).is_none());
+    r.git(&["commit", "-m", "move"]);
+    r.git(&["config", "filter.demo.clean", "sed s/before/after/g"]);
+    r.git(&["config", "filter.demo.required", "true"]);
+    fs::write(root.join(".gitattributes"), "new filter=demo\n")?;
+    fs::write(root.join("new"), "before\n")?;
+    let status = apply(&r, Stage(vec!["new".into()]))?;
+    assert!(status.filters_disabled);
+    assert_eq!(r.git(&["show", ":new"]), "after");
+    assert_eq!(fs::read_to_string(root.join("new"))?, "before\n");
+    Ok(())
+}
+
+#[test]
+fn replacing_a_file_with_a_directory_respects_the_exact_selection() -> Result<()> {
+    if !isolated(Some(
+        "replacing_a_file_with_a_directory_respects_the_exact_selection",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("guide", "original", "initial");
+    let folder = root.join("guide");
+    fs::remove_file(&folder)?;
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("private"), "keep out")?;
+    fs::write(folder.join("public"), "new")?;
+    let file = || vec!["guide".into()];
+    let both = || vec!["guide".into(), "guide/public".into()];
+    let child = || vec!["guide/public".into()];
+    assert!(ops::plan(root, Stage(child())).is_err());
+    assert_eq!(r.git(&["show", ":guide"]), "original");
+    apply(&r, Stage(file()))?;
+    assert_eq!(r.git(&["diff", "--cached", "--name-status"]), "D\tguide");
+    apply(&r, Stage(child()))?;
+    apply(&r, Unstage(child()))?;
+    assert_eq!(r.git(&["diff", "--cached", "--name-status"]), "D\tguide");
+    apply(&r, Unstage(file()))?;
+    assert_eq!(r.git(&["show", ":guide"]), "original");
+    apply(&r, Stage(both()))?;
+    assert_eq!(r.git(&["ls-files"]), "guide/public");
+    assert!(ops::plan(root, Unstage(file())).is_err());
+    apply(&r, Unstage(both()))?;
+    assert_eq!(r.git(&["ls-files"]), "guide");
+    for (op, expected) in [(Undo, "guide/public"), (Redo, "guide")] {
+        ops::execute(ops::plan(root, op)?)?;
+        assert_eq!(r.git(&["ls-files"]), expected);
+        assert_eq!(fs::read_to_string(folder.join("private"))?, "keep out");
+        assert_eq!(fs::read_to_string(folder.join("public"))?, "new");
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_a_directory_cannot_drop_a_staged_child() -> Result<()> {
+    if !isolated(Some("replacing_a_directory_cannot_drop_a_staged_child")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    let dir = root.join("guide");
+    fs::create_dir(&dir)?;
+    r.commit("guide/notes", "original", "initial");
+    fs::write(dir.join("notes"), "staged")?;
+    r.git(&["add", "--", "guide/notes"]);
+    fs::rename(&dir, root.join("saved"))?;
+    fs::write(&dir, "replacement")?;
+    let error = ops::plan(root, Stage(vec!["guide".into()])).unwrap_err();
+    assert!(error.to_string().contains("notes"), "{error}");
+    assert_eq!(r.git(&["show", ":guide/notes"]), "staged");
+    assert_eq!(fs::read_to_string(dir)?, "replacement");
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_index_write_is_never_owned_by_undo() -> Result<()> {
+    if !isolated(Some("an_unrelated_index_write_is_never_owned_by_undo")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "base", "initial");
+    fs::write(root.join("other"), "external")?;
+    fs::write(root.join("file"), "edit")?;
+    let hook = root.join(".git/hooks/post-index-change");
+    fs::create_dir_all(hook.parent().unwrap())?;
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif ! test -f .git/ran; then\n  touch .git/ran\n  git add -- other\nfi\n",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    }
+    let req = request(&r, Stage(vec!["file".into()]))?;
+    let Attempt::Applied(report, None) = req.run(&read::locate(root)?, || Ok(()))? else {
+        anyhow::bail!("A change outside the selection must force a fresh read");
+    };
+    assert!(report.contains("Undo unavailable"));
+    assert_eq!(r.git(&["show", ":file"]), "edit");
+    assert_eq!(r.git(&["show", ":other"]), "external");
+    assert!(ops::undo_status(root)?.undo.is_none());
+    Ok(())
+}
+
+#[test]
+fn index_and_reference_hooks_keep_their_git_environment() -> Result<()> {
+    if !isolated(Some("index_and_reference_hooks_keep_their_git_environment")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "base", "initial");
+    for dir in [".git/hooks", ".git/custom-hooks"] {
+        if dir == ".git/custom-hooks" {
+            r.git(&["config", "core.hooksPath", dir]);
+        }
+        fs::create_dir_all(root.join(dir))?;
+        for hook in ["post-index-change", "reference-transaction"] {
+            let path = root.join(dir).join(hook);
+            fs::write(
+                &path,
+                format!("#!/bin/sh\nprintf 'ok\\n' | sed s/ok/done/ > '{dir}/{hook}.ran'\n"),
+            )?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        fs::write(root.join("file"), dir)?;
+        let loc = read::locate(root)?;
+        let with_hook = |op| -> Result<()> {
+            let Attempt::Applied(report, None) = request(&r, op)?.run(&loc, || Ok(()))? else {
+                anyhow::bail!("Refresh after recovery hooks instead of returning an old status");
+            };
+            ensure!(!report.contains("unavailable"), "{report}");
+            Ok(())
+        };
+        with_hook(Stage(vec!["file".into()]))?;
+        assert_eq!(r.git(&["show", ":file"]), dir);
+        for hook in ["post-index-change", "reference-transaction"] {
+            assert_eq!(
+                fs::read_to_string(root.join(dir).join(format!("{hook}.ran")))?.trim(),
+                "done"
+            );
+        }
+        with_hook(Unstage(vec!["file".into()]))?;
+        assert_eq!(r.git(&["show", ":file"]), "base");
+    }
+    Ok(())
+}

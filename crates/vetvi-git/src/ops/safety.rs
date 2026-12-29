@@ -49,10 +49,12 @@ pub(super) struct Snapshot {
     pub upstream: Option<String>,
     pub staged: Vec<PathBuf>,
     pub staged_proof: Option<[u8; 32]>,
+    pub other_staged: Option<[u8; 32]>,
     pub dirty: Vec<PathBuf>,
     pub untracked: Vec<PathBuf>,
     pub unmerged: bool,
     pub evidence: Option<undo::Evidence>,
+    pub builtin_index: bool,
     digest: [u8; 32],
 }
 fn feed(h: &mut Sha256, b: &[u8]) {
@@ -91,6 +93,49 @@ pub(super) fn hash_file(h: &mut Sha256, path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Large selections spend most of their validation time opening individual
+/// files. Bind the same bytes in selection order with at most four readers.
+/// Only transient plans and direct requests use this digest. The persistent
+/// recovery format still uses the original file stream.
+pub(super) fn hash_selection(h: &mut Sha256, root: &Path, paths: &[&Path]) -> Result<()> {
+    use std::thread;
+    let read = |hash: &mut Sha256, files: &[&Path]| -> Result<()> {
+        for path in files {
+            validate_path(root, path)?;
+            hash_file(hash, &root.join(path))?;
+        }
+        Ok(())
+    };
+    if paths.len() < 128 {
+        return read(h, paths);
+    }
+    // Fixed partitions keep the result independent of scheduling and CPU count.
+    let block = |files: &[&Path]| -> Result<[u8; 32]> {
+        let mut hash = Sha256::new();
+        read(&mut hash, files)?;
+        Ok(hash.finalize().into())
+    };
+    let size = paths.len().div_ceil(4);
+    let (first, rest) = paths.split_at(size);
+    thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(3);
+        for part in rest.chunks(size) {
+            workers.push(thread::Builder::new().spawn_scoped(scope, move || block(part))?);
+        }
+        h.update(paths.len().to_le_bytes());
+        h.update(block(first)?);
+        for worker in workers {
+            h.update(
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("File check interrupted"))??,
+            );
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn paths(op: &Operation) -> Vec<&Path> {
     use Operation::*;
     match op {
@@ -164,7 +209,33 @@ impl Snapshot {
     }
 
     pub fn read(git: &Git, op: &Operation) -> Result<Self> {
-        let (git_dir, common) = git.git_dirs()?;
+        Self::capture(git, op, false).map(|(snapshot, _)| snapshot)
+    }
+
+    /// A write already needs a fresh logical index and porcelain status for
+    /// recovery. Hand the same observation to the file list when equivalent.
+    pub(super) fn capture(
+        git: &Git,
+        op: &Operation,
+        display: bool,
+    ) -> Result<(Self, Option<crate::read::Status>)> {
+        const REFS: &[&str] = &[
+            "for-each-ref",
+            "--exclude=refs/vetvi/undo",
+            "--format=%(refname)%00%(objectname)%00%(worktreepath)%00",
+        ];
+        const CONFIG: &[&str] = &["config", "--null", "--list"];
+        const INDEX: &[&str] = &["ls-files", "--stage", "-v", "-z"];
+        let fetch = matches!(op, Operation::Fetch(_) | Operation::FetchAll);
+        // On standard Git for Windows start the four self-contained reads
+        // together. Their output determines how to launch status. No filters
+        // run until rev-parse has confirmed the exact worktree root.
+        let ((git_dir, common), metadata) = if !fetch && crate::local_git() != crate::git_path() {
+            let [dirs, refs, config, index] = git.read_batch([Git::DIRS, REFS, CONFIG, INDEX])?;
+            (git.parse_dirs(&dirs)?, Some([refs, config, index]))
+        } else {
+            (git.git_dirs()?, None)
+        };
         let mut h = Sha256::new();
         let mut s = Self {
             git_dir,
@@ -174,23 +245,25 @@ impl Snapshot {
             upstream: None,
             staged: Vec::new(),
             staged_proof: None,
+            other_staged: None,
             dirty: Vec::new(),
             untracked: Vec::new(),
             unmerged: false,
             evidence: None,
+            builtin_index: false,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
         // binding HEAD, refs, settings and index, but don't run content filters
         // or walk the untracked/ignored worktree on large repositories.
-        if matches!(op, Operation::Fetch(_) | Operation::FetchAll) {
+        if fetch {
             let [refs, config, index, head] = git.read_batch([
                 &[
                     "for-each-ref",
                     "--format=%(HEAD)%(refname)%00%(objectname)%00",
                 ],
-                &["config", "--null", "--list"],
-                &["ls-files", "--stage", "-v", "-z"],
+                CONFIG,
+                INDEX,
                 &["rev-parse", "--revs-only", "HEAD"],
             ])?;
             hash_file(&mut h, &s.git_dir.join("HEAD"))?;
@@ -205,29 +278,45 @@ impl Snapshot {
                     !mode.ends_with(b" 0")
                 });
             s.digest = h.finalize().into();
-            return Ok(s);
+            return Ok((s, None));
         }
-        let [raw, refs, config, index] = git.read_batch([
-            &[
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "--no-ahead-behind",
-                "--no-renames",
-                "-z",
-                "--untracked-files=all",
-                "--ignore-submodules=none",
-            ],
-            &[
-                "for-each-ref",
-                "--exclude=refs/vetvi/undo",
-                "--format=%(refname)%00%(objectname)%00%(worktreepath)%00",
-            ],
-            &["config", "--null", "--list"],
-            &["ls-files", "--stage", "-v", "-z"],
-        ])?;
+        let status = &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            if display {
+                "--ahead-behind"
+            } else {
+                "--no-ahead-behind"
+            },
+            "--no-renames",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ];
+        let [raw, refs, config, index] = if let Some([refs, config, index]) = metadata {
+            // These hooks may need sh.exe and the full Git for Windows PATH.
+            // Unknown or custom hook locations always retain the launcher.
+            s.builtin_index = !has_gitlinks(&index)
+                && !may_run_hook(&s.common, &config, "reference-transaction")
+                && !may_run_hook(&s.common, &config, "post-index-change");
+            let local = s.builtin_index && !has_filters(&config);
+            let raw = git.read_cmd(&Cmd::new(status).builtin_if(local))?;
+            [raw, refs, config, index]
+        } else {
+            git.read_batch([status, REFS, CONFIG, INDEX])?
+        };
         feed(&mut h, &raw);
         s.staged_proof = crate::read::staged_proof(&raw);
+        let selected = paths(op);
+        // A hook or another client can stage unrelated files alongside us.
+        // Never offer an index-wide Undo for their changes.
+        let mut others = op.index_only().then(|| {
+            (
+                selected.iter().copied().collect::<HashSet<_>>(),
+                Sha256::new(),
+            )
+        });
         for record in raw.split(|&c| c == 0).filter(|r| !r.is_empty()) {
             if let Some(name) = record.strip_prefix(b"# branch.head ") {
                 if name != b"(detached)" {
@@ -251,6 +340,11 @@ impl Snapshot {
                         .context("Invalid status record")?,
                 )?;
                 if record[2] != b'.' {
+                    if let Some((targets, digest)) = &mut others
+                        && !targets.contains(path.as_path())
+                    {
+                        feed(digest, record);
+                    }
                     s.staged.push(path.clone())
                 }
                 if record[3] != b'.' {
@@ -261,8 +355,21 @@ impl Snapshot {
                 ensure!(record[0] == b'#', "Unsupported Git status record.");
             }
         }
+        s.other_staged = others.map(|(_, digest)| digest.finalize().into());
         if undo::tracked(op) {
             s.evidence = undo::evidence(git, &s, &raw, &refs, &config, &index).ok();
+        }
+        if display {
+            // A post-write observation only feeds the journal and file list.
+            // It can never serve as a new plan or authorize another write.
+            debug_assert!(op.index_only());
+            // Pinning recovery objects after this scan can run a hook that
+            // changes the worktree. Refresh after it returns, even if file
+            // watching is unavailable.
+            if may_run_hook(&s.common, &config, "reference-transaction") {
+                return Ok((s, None));
+            }
+            return Ok((s, display_status(&git.root, &raw, &config, &index).ok()));
         }
         drop(raw);
         for bytes in [refs, config] {
@@ -286,11 +393,7 @@ impl Snapshot {
         }
         // Hash the logical index. Stat cache refreshes must not invalidate a plan.
         feed(&mut h, &index);
-        let selected = paths(op);
-        for path in &selected {
-            validate_path(&git.root, path)?;
-            hash_file(&mut h, &git.root.join(path))?
-        }
+        hash_selection(&mut h, &git.root, &selected)?;
         let touches_files = matches!(
             op,
             Operation::Stash { .. }
@@ -334,18 +437,20 @@ impl Snapshot {
             }
         }
         if touches_files || !selected.is_empty() {
-            let mut indexed = Vec::new();
-            for entry in index.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-                let bytes = entry
-                    .splitn(2, |&b| b == b'\t')
-                    .nth(1)
-                    .context("Malformed index record")?;
-                indexed.push(native_path(bytes)?);
-            }
+            let indexed = index_paths(&index)?;
             check_names(&git.root, &indexed, &selected)?;
+            match op {
+                Operation::Stage(_) if !s.untracked.is_empty() => {
+                    check_replacements(&selected, &indexed, &s.dirty)?;
+                }
+                Operation::Unstage(_) if s.staged.len() > 1 => {
+                    check_replacements(&selected, &indexed, &s.staged)?;
+                }
+                _ => {}
+            }
         }
         s.digest = h.finalize().into();
-        Ok(s)
+        Ok((s, None))
     }
     pub fn clean(&self) -> Result<()> {
         ensure!(
@@ -364,6 +469,99 @@ impl Snapshot {
             .as_deref()
             .context("Create the first commit before this operation.")
     }
+}
+
+// Adding "a/b" can silently remove an indexed "a". Restoring "a" can
+// affect a whole subtree. Conversely, unstaging just "a/b" is fine if "a"
+// is already absent from the index and stays deleted.
+fn check_replacements(selected: &[&Path], indexed: &[PathBuf], changes: &[PathBuf]) -> Result<()> {
+    let chosen: HashSet<_> = selected.iter().copied().collect();
+    for path in changes {
+        if !chosen.contains(path.as_path()) {
+            ensure!(
+                !path.ancestors().skip(1).any(|p| chosen.contains(p)),
+                "Select {} too. Git would also change it.",
+                path.display()
+            );
+        }
+    }
+    let ancestors: HashSet<_> = selected
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    if !ancestors.is_empty() {
+        for entry in indexed {
+            ensure!(
+                !ancestors.contains(entry.as_path()) || chosen.contains(entry.as_path()),
+                "Select {} too. Git would replace it with a directory.",
+                entry.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn index_paths(index: &[u8]) -> Result<Vec<PathBuf>> {
+    index
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|entry| {
+            let bytes = entry
+                .splitn(2, |&b| b == b'\t')
+                .nth(1)
+                .context("Malformed index record")?;
+            native_path(bytes)
+        })
+        .collect()
+}
+
+fn has_gitlinks(index: &[u8]) -> bool {
+    index
+        .split(|&b| b == 0)
+        .any(|row| row.get(2..9) == Some(b"160000 "))
+}
+
+fn has_filters(config: &[u8]) -> bool {
+    config
+        .split(|&b| b == 0)
+        .any(|row| row.starts_with(b"filter."))
+}
+
+fn may_run_hook(common: &Path, config: &[u8], hook: &str) -> bool {
+    config.split(|&b| b == 0).any(|row| {
+        row.starts_with(b"hook.") || row.split(|&b| b == b'\n').next() == Some(b"core.hookspath")
+    }) || !matches!(
+        fs::symlink_metadata(common.join("hooks").join(hook)),
+        Err(e) if e.kind() == ErrorKind::NotFound
+    )
+}
+
+fn display_status(
+    root: &Path,
+    raw: &[u8],
+    config: &[u8],
+    index: &[u8],
+) -> Result<crate::read::Status> {
+    // The read-only UI disables external filters, detects renames and ignores
+    // dirty submodules. Reuse the config and index even when a dedicated
+    // display status is necessary.
+    let mut result = crate::read::parse_status(raw)?;
+    let rename = result
+        .files
+        .iter()
+        .any(|f| f.index == 'D' || f.worktree == 'D')
+        && result
+            .files
+            .iter()
+            .any(|f| f.index == 'A' || f.worktree == 'A');
+    if rename || has_filters(config) || has_gitlinks(index) {
+        result = crate::read::status_from_config(root, config)?;
+    }
+    if !result.files.is_empty() {
+        result.collisions = indexed_collisions(root, index_paths(index)?)?;
+    }
+    Ok(result)
 }
 
 pub(super) fn validate_path(root: &Path, path: &Path) -> Result<()> {
@@ -419,6 +617,24 @@ fn name_key(path: &Path) -> Cow<'_, str> {
 }
 
 fn groups(root: &Path, paths: &[PathBuf]) -> Result<Vec<Vec<PathBuf>>> {
+    // A content edit usually leaves every index path unchanged. Reuse only
+    // the fact that no two prefixes had different spellings for the same key.
+    // This is independent of the worktree. Never cache directory lookups,
+    // even when all candidate aliases happened to be distinct on disk.
+    use std::collections::VecDeque;
+    static UNIQUE: Mutex<VecDeque<[u8; 32]>> = Mutex::new(VecDeque::new());
+    let signature = (paths.len() >= 1024).then(|| {
+        let mut hash = Sha256::new();
+        for path in paths {
+            feed(&mut hash, path.as_os_str().as_encoded_bytes());
+        }
+        <[u8; 32]>::from(hash.finalize())
+    });
+    if let Some(key) = signature
+        && UNIQUE.lock().is_ok_and(|keys| keys.contains(&key))
+    {
+        return Ok(Vec::new());
+    }
     // Each component is checked against actual directory entries. Equal inodes alone
     // would also match two explicitly present hard links.
     // Most keys have exactly one spelling. Allocate a set only after a
@@ -447,6 +663,15 @@ fn groups(root: &Path, paths: &[PathBuf]) -> Result<Vec<Vec<PathBuf>>> {
         }
     }
     drop(names);
+    if candidates.is_empty() {
+        if let Some(key) = signature
+            && let Ok(mut keys) = UNIQUE.lock()
+        {
+            keys.push_front(key);
+            keys.truncate(8);
+        }
+        return Ok(Vec::new());
+    }
     let mut result = Vec::new();
     for group in candidates.into_values() {
         let mut distinct = true;
@@ -516,8 +741,11 @@ fn affected<'a>(indexed: &'a [PathBuf], prefix: &Path) -> impl Iterator<Item = &
 /// end in '/' and have no index blob of their own.
 pub fn path_collisions(root: &Path) -> Result<Vec<Vec<String>>> {
     let git = Git::new(root)?;
-    let mut indexed = list_paths(&git.read(&["ls-files", "-z"])?)?;
-    let conflicts = groups(&git.root, &indexed)?;
+    indexed_collisions(&git.root, list_paths(&git.read(&["ls-files", "-z"])?)?)
+}
+
+fn indexed_collisions(root: &Path, mut indexed: Vec<PathBuf>) -> Result<Vec<Vec<String>>> {
+    let conflicts = groups(root, &indexed)?;
     if conflicts.is_empty() {
         return Ok(Vec::new());
     }
@@ -675,6 +903,26 @@ pub(super) fn switching(git: &Git, s: &Snapshot, target: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_identical_alias_free_path_lists_can_skip_directory_checks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut paths: Vec<_> = (0..1024)
+            .map(|i| PathBuf::from(format!("src/file{i}")))
+            .collect();
+        assert!(groups(root, &paths)?.is_empty());
+        assert!(groups(root, &paths)?.is_empty());
+        // Change the spelling without changing the number of paths.
+        paths[1] = "src/FILE0".into();
+        groups(root, &paths)?;
+        fs::write(root.join("src"), "no longer a directory")?;
+        assert!(groups(root, &paths).is_err());
+        paths[0] = "src/café".into();
+        paths[1] = "src/cafe\u{301}".into();
+        assert!(groups(root, &paths).is_err());
+        Ok(())
+    }
 
     #[test]
     fn conflicting_prefix_does_not_pick_neighboring_names() {

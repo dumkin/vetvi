@@ -55,8 +55,8 @@ pub struct ChangeChunk {
 
 impl ChangeChunk {
     /// Bind the action to the complete patch already shown by the reader.
-    /// This is an expectation only. Both plan and execution independently
-    /// load Git's patch and compare every byte before constructing the input.
+    /// The writer reloads Git's patch and compares every byte before building
+    /// the input. A plan sent to a review dialog is also checked on return.
     pub fn from_preview(
         preview: &crate::read::Patch,
         path: PathBuf,
@@ -130,7 +130,8 @@ pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<C
     if kind == ChangeKind::Unstage {
         cmd = cmd.arg("--cached")
     }
-    let bytes = git.read_cmd(&cmd.arg("--").arg(path))?;
+    // A single regular file, no filter, no textconv or external diff.
+    let bytes = git.read_cmd(&cmd.arg("--").arg(path).builtin_if(true))?;
     ensure!(
         bytes.len() <= 16 * 1024 * 1024,
         "This patch is too large for line selection."
@@ -150,7 +151,7 @@ pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<C
         })
         .collect())
 }
-fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize]) -> Result<Prepared> {
+fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Result<Prepared> {
     let current = change_chunks(&git.root, &chunk.path, chunk.kind)?;
     let selected = current
         .get(chunk.number)
@@ -201,7 +202,7 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize]) -> Result<Prepared> 
         cmd = cmd.arg("--reverse")
     }
     if chunk.kind != ChangeKind::Discard {
-        cmd = cmd.arg("--cached")
+        cmd = cmd.arg("--cached").builtin_if(s.builtin_index)
     }
     cmd = cmd.input(patch.as_bytes());
     git.read_cmd(&cmd.clone().arg("--check"))?;
@@ -233,7 +234,7 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize]) -> Result<Prepared> 
 pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     use Operation::*;
     Ok(match op {
-        Partial { chunk, lines } => partial(git, chunk, lines)?,
+        Partial { chunk, lines } => partial(git, chunk, lines, s)?,
         Stage(paths) | Unstage(paths) | Discard(paths) => {
             ensure!(!paths.is_empty(), "Select at least one file.");
             let (action, mut cmd) = match op {
@@ -249,6 +250,8 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             let dirty: HashSet<_> = s.dirty.iter().collect();
             let staged: HashSet<_> = s.staged.iter().collect();
             let untracked: HashSet<_> = s.untracked.iter().collect();
+            let mut omit = HashSet::new();
+            let mut selection = None;
             for path in paths {
                 let tracked = dirty.contains(path) || staged.contains(path);
                 ensure!(
@@ -263,21 +266,79 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 if let Ok(meta) = fs::symlink_metadata(git.root.join(path))
                     && meta.is_dir()
                 {
+                    ensure!(!safety::is_link(&meta), "Select individual files.");
                     let mode =
                         git.read_cmd(&Cmd::new(&["ls-files", "--stage", "-z", "--"]).arg(path))?;
+                    if matches!(op, Unstage(_)) && s.head.is_some() {
+                        // Restoring a deletion can remove any newly staged
+                        // descendants. Require them all in this selection.
+                        let selection =
+                            selection.get_or_insert_with(|| paths.iter().collect::<HashSet<_>>());
+                        let children = mode.split(|&b| b == 0).filter(|entry| !entry.is_empty());
+                        for entry in children {
+                            let name = entry
+                                .splitn(2, |&b| b == b'\t')
+                                .nth(1)
+                                .context("Malformed index entry")?;
+                            let name = command::native_path(name)?;
+                            ensure!(
+                                selection.contains(&name),
+                                "Select all staged files in this directory to unstage the deletion."
+                            );
+                            if name != *path {
+                                // The parent restores the whole entry. Git
+                                // cannot also match its children in HEAD.
+                                omit.insert(name);
+                            }
+                        }
+                        continue;
+                    }
+                    let single = mode.iter().filter(|&&b| b == 0).count() == 1;
+                    if matches!(op, Stage(_))
+                        && dirty.contains(path)
+                        && single
+                        && let Some(entry) = mode.strip_suffix(&[0])
+                        && let Some(tab) = entry.iter().position(|&b| b == b'\t')
+                        && entry[..tab].ends_with(b" 0")
+                        && (entry.starts_with(b"100644 ") || entry.starts_with(b"100755 "))
+                        && command::native_path(&entry[tab + 1..])? == *path
+                    {
+                        omit.insert(path.clone());
+                        continue;
+                    }
                     ensure!(
-                        mode.starts_with(b"160000 ")
-                            && mode.iter().filter(|&&b| b == 0).count() == 1
-                            && !matches!(op, Discard(_)),
+                        mode.starts_with(b"160000 ") && single && !matches!(op, Discard(_)),
                         "Select individual files."
                     );
                 }
             }
-            cmd = cmd.pathspecs(paths)?;
+            if matches!(op, Stage(_)) && !omit.is_empty() {
+                // Passing a replaced file to add --all would also stage
+                // unselected children. Adding an explicit child already
+                // stages the parent's deletion. Keep one atomic Git write.
+                if paths.iter().all(|p| !untracked.contains(p)) {
+                    cmd = Cmd::new(&["add", "--update"]);
+                    omit.clear();
+                } else {
+                    let parents: HashSet<_> =
+                        paths.iter().flat_map(|p| p.ancestors().skip(1)).collect();
+                    ensure!(
+                        omit.iter().all(|p| parents.contains(p.as_path())),
+                        "Stage the deleted file separately before adding unrelated files."
+                    );
+                }
+            }
+            cmd = cmd.pathspecs(paths.iter().filter(|p| !omit.contains(*p)))?;
             if matches!(op, Stage(_)) {
                 let attrs = git.read_cmd(
                     &Cmd::new(&["check-attr", "--stdin", "-z", "filter"]).input(&cmd.input),
                 )?;
+                let plain = attrs
+                    .split(|&b| b == 0)
+                    .skip(2)
+                    .step_by(3)
+                    .all(|filter| matches!(filter, b"unspecified" | b"unset"));
+                cmd = cmd.builtin_if(s.builtin_index && plain);
                 if attrs
                     .split(|&b| b == 0)
                     .skip(2)
@@ -295,6 +356,8 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                     git.read(&["lfs", "version"])
                         .context("Git LFS is required to stage these files.")?;
                 }
+            } else if matches!(op, Unstage(_)) && s.head.is_some() {
+                cmd = cmd.builtin_if(s.builtin_index);
             }
             let mut msg = format!(
                 "{action} {} {}\n{}",

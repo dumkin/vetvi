@@ -130,3 +130,13 @@ Use isolated profiles and repositories under the [test plan](quality.md). Inject
 | ARC-10 | Open offline with test filters and a partial clone. Prevent hidden fetch, unapproved handlers and claims of cleanliness on incomplete evidence. |
 | ARC-11 | Launch a second instance, interrupt profile save and migration and encounter a newer schema. Preserve working files and the last consistent profile. Indicate lost persistence. |
 | ARC-12 | Keep fake authentication, URL and stderr secrets out of app arguments, profile and exported diagnostics. Revocation prevents new access until reconfirmed. |
+
+## Immediate writes in the desktop client
+
+For Stage, Unstage, partial index changes and ordinary unsigned commits, a worker can build the plan while holding both writer locks. The request carries the HEAD, branch and staged state displayed when the user acted. The worker checks the worktree location, Git state, selected bytes and trust again before writing. If the operation needs review, it returns a single-use plan and releases both locks. Review still requires a fresh snapshot and command comparison on confirmation.
+
+For an index change, the same post-write observation can supply the recovery record and the file list. A possible rename, submodule or filter needs a separate display status with the same options as a normal refresh. A failed verification or a newer event triggers a fresh read. Only index notifications received before the final scan can be acknowledged by that scan. Ref and working file changes still invalidate their own views.
+
+For selections of 128 paths or more, up to four readers validate and hash the selected files in fixed partitions. The results are combined in selection order. This only affects in-memory comparisons. The on-disk Undo format stays unchanged. Git still receives one explicit list of literal paths, so a new file outside that selection cannot be included by a directory-wide add.
+
+On Windows, a verified standard Git installation can run local builtins directly with redirected streams. Keep the launcher for external drivers, hooks and other helpers. Set `VETVI_USE_GIT_LAUNCHER=1` before starting Vetvi to compare launcher behavior. See the [staging measurements](testing.md#staging-latency-on-windows) for the desktop and service benchmarks.

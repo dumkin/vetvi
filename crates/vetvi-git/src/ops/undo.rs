@@ -22,10 +22,14 @@ pub struct UndoStatus {
 /// Labels are hints. Only a validated, single-use Plan can perform a restore.
 pub fn undo_status(root: &Path) -> Result<UndoStatus> {
     let dir = Git::new(root)?.git_dirs()?.0;
-    if !dir.join(JOURNAL).try_exists()? || history::detect(&dir)?.is_some() {
+    labels(&dir)
+}
+
+pub(super) fn labels(dir: &Path) -> Result<UndoStatus> {
+    if !dir.join(JOURNAL).try_exists()? || history::detect(dir)?.is_some() {
         return Ok(UndoStatus::default());
     }
-    let db = open(&dir, false)?;
+    let db = open(dir, false)?;
     Ok(UndoStatus {
         undo: top(&db, false)?.map(|s| s.label),
         redo: top(&db, true)?.map(|s| s.label),
@@ -345,7 +349,17 @@ fn regular_bytes(git: &Git, path: &Path) -> Result<Vec<u8>> {
     Ok(content)
 }
 
-fn endpoint(git: &Git, s: &Snapshot, kind: Mode, file: Option<&str>) -> Result<End> {
+fn write_tree(git: &Git, s: &Snapshot) -> Result<String> {
+    command::text(git.read_cmd(&Cmd::new(&["write-tree"]).builtin_if(s.builtin_index))?)
+}
+
+fn endpoint(
+    git: &Git,
+    s: &Snapshot,
+    kind: Mode,
+    file: Option<&str>,
+    index_tree: Option<Result<String>>,
+) -> Result<End> {
     ensure!(
         !s.unmerged && history::detect(&s.git_dir)?.is_none(),
         "Operation still in progress."
@@ -364,7 +378,11 @@ fn endpoint(git: &Git, s: &Snapshot, kind: Mode, file: Option<&str>) -> Result<E
             s.oid()?;
             None
         }
-        Mode::Index => Some(git.text(&["write-tree"])?),
+        // Both ls-tree and read-tree accept a commit as a tree-ish. For a
+        // plain index equal to HEAD the journal already pins that commit.
+        // Never use the symbolic name here: the branch may move later.
+        Mode::Index if s.staged.is_empty() && s.head.is_some() => s.head.clone(),
+        Mode::Index => Some(index_tree.unwrap_or_else(|| write_tree(git, s))?),
         Mode::File => {
             let path = Path::new(file.context("Missing discarded path")?);
             let bytes = regular_bytes(git, path)?;
@@ -385,6 +403,29 @@ pub(super) struct Start {
     kind: Mode,
     before: End,
     file: Option<String>,
+    index_tree: Option<Result<String>>,
+    index_read: Option<Result<Digest32>>,
+}
+
+fn index_digest(s: &Snapshot) -> Result<Digest32> {
+    s.require_free_index()?;
+    let mut h = Sha256::new();
+    safety::hash_file(&mut h, &s.git_dir.join("index"))?;
+    Ok(h.finalize().into())
+}
+
+impl Start {
+    /// write-tree can refresh the index cache. Do that before the final
+    /// status, so its file notification is covered by the same observation.
+    /// An unstage of all files will normally reuse HEAD in endpoint().
+    pub(super) fn save_index(&mut self, git: &Git, s: &Snapshot, op: &Operation) {
+        if self.kind == Mode::Index
+            && !matches!(op, Operation::Unstage(paths) if s.head.is_some() && paths.len() == s.staged.len())
+        {
+            self.index_tree = Some(write_tree(git, s));
+        }
+        self.index_read = Some(index_digest(s));
+    }
 }
 
 pub(super) fn begin(git: &Git, op: &Operation, s: &Snapshot) -> Option<Start> {
@@ -394,8 +435,14 @@ pub(super) fn begin(git: &Git, op: &Operation, s: &Snapshot) -> Option<Start> {
     } else {
         None
     };
-    let before = endpoint(git, s, kind, file.as_deref()).ok()?;
-    Some(Start { kind, before, file })
+    let before = endpoint(git, s, kind, file.as_deref(), None).ok()?;
+    Some(Start {
+        kind,
+        before,
+        file,
+        index_tree: None,
+        index_read: None,
+    })
 }
 
 fn changes(op: &Operation, before: &Snapshot, after: &Snapshot) -> Result<Vec<Delta>> {
@@ -540,7 +587,7 @@ fn pins(step: &Step, create: bool, commands: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn update(git: &Git, script: &str) -> Result<()> {
+fn update(git: &Git, script: &str, builtin: bool) -> Result<()> {
     if !script.is_empty() {
         git.write(
             &Cmd::new(&[
@@ -550,14 +597,15 @@ fn update(git: &Git, script: &str) -> Result<()> {
                 "Vetvi local recovery",
                 "--stdin",
             ])
-            .input(script.as_bytes()),
+            .input(script.as_bytes())
+            .builtin_if(builtin),
         )?;
     }
     Ok(())
 }
 
-fn record(git: &Git, dir: &Path, mut step: Step) -> Result<()> {
-    let mut db = open(dir, true)?;
+fn record(git: &Git, snapshot: &Snapshot, mut step: Step) -> Result<()> {
+    let mut db = open(&snapshot.git_dir, true)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     step.token = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
     let mut script = String::new();
@@ -575,7 +623,7 @@ fn record(git: &Git, dir: &Path, mut step: Step) -> Result<()> {
         }
     }
     tx.execute("DELETE FROM history WHERE id IN (SELECT id FROM history ORDER BY id DESC LIMIT -1 OFFSET ?1)", [KEEP])?;
-    update(git, &script)?;
+    update(git, &script, snapshot.builtin_index)?;
     tx.commit()?;
     Ok(())
 }
@@ -604,6 +652,15 @@ pub(super) fn finish(
     let a = proof(old)?;
     let b = proof(now)?;
     let kind = start.kind;
+    if let Some(index) = start.index_read {
+        ensure!(
+            old.head == now.head
+                && old.branch == now.branch
+                && old.other_staged == now.other_staged
+                && index? == index_digest(now)?,
+            "The index or HEAD changed during verification."
+        );
+    }
     ensure!(
         kind == Mode::Rename || a.config == b.config,
         "Repository configuration changed."
@@ -618,7 +675,7 @@ pub(super) fn finish(
     if matches!(kind, Mode::Pointer | Mode::Rename | Mode::File) {
         ensure!(a.index == b.index, "The operation also changed the index.");
     }
-    let after = endpoint(git, now, kind, start.file.as_deref())?;
+    let after = endpoint(git, now, kind, start.file.as_deref(), start.index_tree)?;
     if a.state == b.state {
         return Ok(());
     }
@@ -671,7 +728,11 @@ pub(super) fn finish(
         tracking,
         additions,
     };
-    record(git, &old.git_dir, step)
+    ensure!(
+        old.git_dir == now.git_dir && old.common == now.common,
+        "Working tree changed."
+    );
+    record(git, now, step)
 }
 
 /// Serializes separate Vetvi profiles sharing a common Git directory. Git's

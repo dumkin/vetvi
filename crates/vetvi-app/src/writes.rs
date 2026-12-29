@@ -91,12 +91,12 @@ impl Vetvi {
     pub fn write_task(
         &mut self,
         operation: Op,
-        plan: Plan,
-        run: fn(Plan) -> Result<String>,
+        run: impl FnOnce(Option<read::Location>) -> Result<ops::Attempt> + Send + 'static,
         w: &Window,
         cx: &mut Context<Self>,
     ) {
         let generation = self.seq;
+        let ui = self.ui_seq;
         let log = self.db.log_start(&self.t.key, operation.kind()).ok();
         let target = (!matches!(operation, Op::Init { .. }))
             .then(|| (self.t.path.clone(), self.t.key.clone()));
@@ -130,10 +130,10 @@ impl Vetvi {
             draft,
         });
         let work = cx.background_spawn(async move {
-            if let Some((path, key)) = target {
-                profile::verified(&path, &key)?;
-            }
-            run(plan)
+            let location = target
+                .map(|(path, key)| profile::verified(&path, &key))
+                .transpose()?;
+            run(location)
         });
         cx.spawn_in(w, async move |this, cx| {
             let result = work.await;
@@ -147,9 +147,31 @@ impl Vetvi {
                     return;
                 };
                 let job = s.writes.running.swap_remove(i);
+                let (result, update) = match result {
+                    Ok(ops::Attempt::Applied(message, update)) => (Ok(message), update),
+                    Ok(ops::Attempt::Review(plan)) => {
+                        if let Some(id) = log {
+                            let _ = s.db.log_preview(id);
+                        }
+                        if s.seq == generation && s.t.key == job.key {
+                            if ui == s.ui_seq {
+                                s.pending = Some(operation);
+                                s.plan = Some(*plan);
+                                s.message.clear();
+                                s.dialog(Menu::Confirm { details: false }, w, cx);
+                            } else {
+                                s.message = "Review canceled. No changes made.".into();
+                            }
+                        }
+                        s.start_fetches(w, cx);
+                        cx.notify();
+                        return;
+                    }
+                    Err(e) => (Err(e), None),
+                };
                 let logged = log.is_some_and(|id| s.db.log_end(id, result.is_ok()).is_ok());
                 if s.seq == generation && s.t.key == job.key {
-                    s.finish_write(operation, result, logged, w, cx);
+                    s.finish_write(operation, result, update, logged, w, cx);
                 } else {
                     s.detached_result(job, result, logged, w, cx);
                 }

@@ -44,7 +44,9 @@ pub fn command(root: &Path) -> Result<Command> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000);
+        // All reads here use the validated local binary, redirected pipes,
+        // no pager or transport, and no interactive input.
+        c.creation_flags(crate::local_creation_flags(true));
     }
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
@@ -105,10 +107,34 @@ pub(super) fn worktree_command(root: &Path) -> Result<(Command, bool)> {
     ]);
     let out = capture(&mut query, None, MAX_OUTPUT, &[0, 1])?;
     ensure!(!out.truncated, "Cannot verify configured Git filters");
-    let names = out.bytes;
+    filtered_command(root, out.bytes.split(|&b| b == 0))
+}
+
+/// Use the complete config read for the just-finished write, never an older
+/// list of drivers. The same overrides apply as for a standalone status.
+pub(super) fn from_config(root: &Path, config: &[u8]) -> Result<(Command, bool)> {
+    filtered_command(
+        root,
+        config
+            .split(|&b| b == 0)
+            .filter_map(|row| row.split(|&b| b == b'\n').next())
+            .filter(|key| {
+                key.starts_with(b"filter.")
+                    && matches!(
+                        key.rsplit(|&b| b == b'.').next(),
+                        Some(b"clean" | b"process" | b"required")
+                    )
+            }),
+    )
+}
+
+fn filtered_command<'a>(
+    root: &Path,
+    names: impl Iterator<Item = &'a [u8]>,
+) -> Result<(Command, bool)> {
     let mut c = command(root)?;
     let mut drivers = std::collections::BTreeSet::new();
-    for name in names.split(|&b| b == 0).filter(|n| !n.is_empty()) {
+    for name in names.filter(|n| !n.is_empty()) {
         let name = std::str::from_utf8(name)?;
         let (driver, _) = name.rsplit_once('.').context("Invalid Git filter name")?;
         ensure!(

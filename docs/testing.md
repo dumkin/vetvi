@@ -111,13 +111,36 @@ On the same desktop, run the following separately. The default route uses the ge
 
 Inspect the frames for false matches. Keep input-to-window-capture latency, GPUI update timing and sample intervals separate. The optional `VETVI_FRAME_TRACE=1` diagnostics report operations and timings without command arguments. They cannot establish presentation time on the monitor. Run with diagnostics disabled for baseline resource measurements.
 
-For Git service timings, use a release build with no concurrent builds or GUI tests. The ignored tests create separate repositories and use only local file remotes. The workflow test covers reads, editing the index, Undo, commit and synchronization. The single-file test alternates two ways of reading a patch among 1,000 untracked files and checks that the metadata, bytes and index match. The integration test covers cloning, branching, stashes, conflicts and worktrees.
+### Staging latency on Windows
+
+Use a release build on an otherwise idle desktop. Each run creates a private profile and checkout under a new output directory. One tracked file has an unstaged edit. You can vary the number of clean files around it.
+
+```powershell
+./scripts/smoke-ui.ps1 -IndexCycles 50 -IndexFiles 1 -Output target/qa/index-small
+./scripts/smoke-ui.ps1 -IndexCycles 50 -IndexFiles 10001 -Output target/qa/index-large
+./scripts/smoke-ui.ps1 -IndexCycles 50 -IndexFiles 10001 -IndexConfig FsCacheLfs -Output target/qa/index-windows
+```
+
+Each cycle sends **S** and **U** to the test window. The timer stops when Windows UI Automation reports the file in the requested group. This includes polling overhead and cannot measure physical display time. After each sample the script checks staged paths, indexed bytes and working bytes through an independent read. The final check compares HEAD, branch, non-recovery refs, index and working changes with the initial state.
+
+Keep `staging.csv`, `capture.json` and any failures together. Alternate build order and compare each direction separately. The file counts include the edited file. System and user Git configuration are disabled for this test.
+
+The default `Minimal` profile leaves optional settings unset. `FsCacheLfs` gives the app an isolated config with `core.fscache=true` and the Git LFS clean, smudge and process settings. This measures ordinary files on a system with LFS configured. No files are attributed to LFS and no server is involved.
+
+### Git service timings
+
+Use a release build with no concurrent builds or GUI tests. The ignored tests create separate repositories and use only local file remotes. The workflow test covers reads, editing the index, Undo, commit and synchronization. The single-file test alternates two ways of reading a patch among 1,000 untracked files and checks that the metadata, bytes and index match. The integration test covers cloning, branching, stashes, conflicts and worktrees.
 
 ```sh
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact workflow_timings --nocapture
+cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact index_timings --nocapture
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact single_file_timings --nocapture
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact integration_timings --nocapture
 ```
+
+The index test starts with a loaded status and times the desktop's immediate write through recovery recording and the next file list. It covers a single file, a selected line, an entire hunk and a 100-file batch. Set `VETVI_INDEX_FILES` to add up to 100,000 unchanged tracked files. Set `VETVI_INDEX_BATCH_SIZE` to change how many files are staged at once (2 to 10,000, including one modified file). Each independent Git check runs outside the timer.
+
+Report the first bulk Stage separately from later cycles. The first run writes new Git objects. Unstage restores the index but leaves the objects available, so a repeated Stage measures a different workload. Run each build in a fresh checkout of the fixture and keep its first sample.
 
 Set `VETVI_REPETITIONS` for repeated runs. Retain all `timing,run,operation,milliseconds` rows, failures and build identifiers. Set `VETVI_WORKFLOW_TRACE` for extra per-command diagnostics. Compare revisions by alternating their order. Separate planning from execution and local file transfer from real network latency. These samples exclude UI rendering.
 

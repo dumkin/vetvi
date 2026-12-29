@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
     thread,
@@ -58,6 +58,8 @@ impl Changes {
 #[derive(Default)]
 struct Pending {
     bits: AtomicU8,
+    revision: AtomicU64,
+    last_index: Mutex<Option<Instant>>,
     stopped: AtomicBool,
     limited: AtomicBool,
     added: Mutex<Vec<PathBuf>>,
@@ -65,17 +67,43 @@ struct Pending {
 
 pub struct Watch {
     pending: Arc<Pending>,
+    index_read: Option<Instant>,
     wake: SyncSender<()>,
     tx: Sender<Changes>,
 }
 
 impl Watch {
+    /// Debouncing often delivers the app's own index rename after the
+    /// write's final status. Never acknowledge events during or after that
+    /// scan, or any worktree, ref or rescan notification.
+    pub fn observed_index(&mut self, started: Instant) {
+        self.index_read = Some(started);
+    }
+
+    pub fn index_covered(&self) -> bool {
+        let last = self
+            .pending
+            .last_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        matches!((*last, self.index_read), (Some(event), Some(read)) if event < read)
+    }
+
+    /// Observe changes immediately, including the quiet period before the
+    /// batched event reaches the UI. This can veto a write, never authorize it.
+    pub fn checkpoint(&self) -> impl FnOnce() -> bool + Send + 'static {
+        let pending = self.pending.clone();
+        let revision = pending.revision.load(Ordering::Acquire);
+        move || pending.revision.load(Ordering::Acquire) == revision
+    }
+
     pub fn start(repo: &Repo) -> Result<(Self, Receiver<Changes>)> {
         let (tx, rx) = async_channel::bounded(1);
         let (wake, signals) = mpsc::sync_channel(1);
         let pending = Arc::new(Pending::default());
         let owner = Self {
             pending: pending.clone(),
+            index_read: None,
             wake: wake.clone(),
             tx: tx.clone(),
         };
@@ -88,6 +116,11 @@ impl Watch {
                 }
                 let bits = classify(&scope, &events, event);
                 if bits != 0 {
+                    events.revision.fetch_add(1, Ordering::Release);
+                    if bits & INDEX != 0 {
+                        *events.last_index.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(Instant::now());
+                    }
                     events.bits.fetch_or(bits, Ordering::AcqRel);
                     let _ = wake.try_send(());
                 }
@@ -208,6 +241,25 @@ fn classify(repo: &Repo, pending: &Pending, event: notify::Result<Event>) -> u8 
     }
     let mut bits = 0;
     for path in event.paths {
+        // ReadDirectoryChangesW also reports a last-write notification for
+        // the *parent directory* on creation of index.lock, the writer lock
+        // and recovery refs. Their own events below carry the precise scope.
+        // Keep moves/removals, a .git file and any rescan authoritative.
+        #[cfg(windows)]
+        if matches!(event.kind, EventKind::Modify(ModifyKind::Any))
+            && (path == repo.git_dir
+                || path == repo.common_dir
+                || path.starts_with(repo.common_dir.join("refs")))
+            && path.is_dir()
+        {
+            continue;
+        }
+        if matches!(event.kind, EventKind::Create(_))
+            && path == repo.common_dir.join("refs/vetvi")
+            && path.is_dir()
+        {
+            continue;
+        }
         let scope = path_scope(repo, &path);
         if scope == 0 {
             continue;
@@ -422,6 +474,44 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn recovery_writes_do_not_invalidate_the_graph_or_their_own_preflight() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = info(&temp.path().canonicalize().unwrap());
+        fs::create_dir_all(repo.git_dir.join("refs/heads")).unwrap();
+        let (mut watch, events) = Watch::start(&repo).unwrap();
+        let unchanged = watch.checkpoint();
+        let lock = fs::File::create(repo.git_dir.join("vetvi-writer.lock")).unwrap();
+        lock.try_lock().unwrap();
+        fs::create_dir_all(repo.git_dir.join("refs/vetvi/undo/step")).unwrap();
+        fs::write(repo.git_dir.join("refs/vetvi/undo/step/0"), "saved").unwrap();
+        fs::write(repo.git_dir.join("vetvi-undo-v1.sqlite3"), "saved").unwrap();
+        let deadline = Instant::now() + Duration::from_millis(230);
+        while Instant::now() < deadline {
+            assert!(events.try_recv().is_err());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(unchanged());
+        let check = watch.checkpoint();
+        let started = Instant::now();
+        fs::write(&repo.index, "changed").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(change) = events.try_recv() {
+                assert!(change.index);
+                assert!(!change.refs);
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing index event");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!check());
+        watch.observed_index(started);
+        assert!(!watch.index_covered(), "index changed during a scan");
+        watch.observed_index(Instant::now());
+        assert!(watch.index_covered(), "the next scan covers this change");
+    }
+
     #[test]
     fn real_edit_reaches_owner_and_drop_closes_channel() {
         let temp = tempfile::tempdir().unwrap();

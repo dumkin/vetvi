@@ -281,6 +281,11 @@ impl Profile {
         )?;
         Ok(())
     }
+    pub fn log_preview(&self, id: i64) -> Result<()> {
+        // The worker handed back a preview without running a command.
+        self.db.execute("DELETE FROM events WHERE id=?", [id])?;
+        Ok(())
+    }
     pub fn clear_history(&self, key: &str) -> Result<()> {
         self.db.execute("DELETE FROM events WHERE repo=?", [key])?;
         Ok(())

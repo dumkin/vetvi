@@ -7,6 +7,7 @@ use std::thread;
 #[derive(PartialEq, Eq, Clone)]
 pub(super) struct Cmd {
     args: Vec<OsString>,
+    builtin: bool,
     pub input: Vec<u8>,
     pub env: Vec<(String, OsString)>,
     pub online: bool,
@@ -24,6 +25,7 @@ impl Cmd {
     pub fn new(args: &[&str]) -> Self {
         Self {
             args: args.iter().map(Into::into).collect(),
+            builtin: false,
             input: Vec::new(),
             env: Vec::new(),
             online: false,
@@ -81,6 +83,12 @@ impl Cmd {
         self.online = true;
         self
     }
+    /// Only for local index plumbing with no external driver, hook or
+    /// submodule work. Custom installations still use their own launcher.
+    pub fn builtin_if(mut self, safe: bool) -> Self {
+        self.builtin = safe;
+        self
+    }
     pub fn program(&self) -> &str {
         self.args.first().and_then(|s| s.to_str()).unwrap_or("Git")
     }
@@ -129,27 +137,9 @@ impl Git {
         reading: bool,
         control: Option<&CloneControl>,
     ) -> Result<Output> {
-        // Keep the original launcher for writes, hooks, filters, transports
-        // and helpers. Only these self-contained metadata queries can skip it.
-        let local = reading
-            && !cmd.online
-            && matches!(
-                cmd.args.first().and_then(|s| s.to_str()),
-                Some(
-                    "rev-parse"
-                        | "symbolic-ref"
-                        | "config"
-                        | "ls-files"
-                        | "ls-tree"
-                        | "check-ref-format"
-                        | "for-each-ref"
-                        | "cat-file"
-                        | "merge-base"
-                        | "check-attr"
-                        | "rev-list"
-                        | "show-ref"
-                )
-            );
+        // Hooks, filters, transports and helpers need the launcher's environment.
+        let local =
+            !cmd.online && (cmd.builtin || reading && crate::metadata_builtin(cmd.program()));
         let mut process = Command::new(if local {
             crate::local_git()
         } else {
@@ -158,7 +148,7 @@ impl Git {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            process.creation_flags(0x08000000);
+            process.creation_flags(crate::local_creation_flags(local));
         }
         for (key, _) in std::env::vars_os() {
             let name = key.to_string_lossy().to_ascii_uppercase();
@@ -247,14 +237,13 @@ impl Git {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let mut trace = crate::activity::Span::begin(&process);
         if let Some(control) = control {
-            let mut trace = crate::activity::Span::begin(&process);
             let result = clone::transfer(process, control)?;
             trace.finish(result.status.code());
             return Ok(result);
         }
         let mut child = process.spawn().context("Could not launch Git")?;
-        let mut trace = crate::activity::Span::begin(&process);
         let writer = child.stdin.take();
         let stdout = child.stdout.take().context("Missing Git output")?;
         let stderr = child
@@ -379,14 +368,17 @@ impl Git {
         self.read(&["check-ref-format", &format!("refs/heads/{name}")])?;
         Ok(())
     }
+    pub(super) const DIRS: &[&str] = &[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-dir",
+        "--git-common-dir",
+        "--show-toplevel",
+    ];
     pub fn git_dirs(&self) -> Result<(PathBuf, PathBuf)> {
-        let data = self.read(&[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-common-dir",
-            "--show-toplevel",
-        ])?;
+        self.parse_dirs(&self.read(Self::DIRS)?)
+    }
+    pub(super) fn parse_dirs(&self, data: &[u8]) -> Result<(PathBuf, PathBuf)> {
         let paths = data.split(|&c| c == b'\n').collect::<Vec<_>>();
         ensure!(paths.len() == 4, "Unsafe repository path.");
         let dir = fs::canonicalize(native_path(paths[0])?)?;

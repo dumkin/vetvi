@@ -775,6 +775,45 @@ impl Vetvi {
                     .patch
                     .as_ref()
                     .is_none_or(|p| p.truncated || p.binary || p.invalid_utf8));
+        if !limited_file
+            && !self.t.stale
+            && self.t.ongoing.is_none()
+            && self.pending_changes == watch::Changes::default()
+            && let Some(request) = self
+                .t
+                .status
+                .as_ref()
+                .and_then(|status| ops::Direct::new(&op, status))
+        {
+            self.busy = false;
+            if self.writes.full() {
+                self.message = "Two Git operations are running. Wait for one to finish.".into();
+                cx.notify();
+                return;
+            }
+            let check = self.watcher.as_ref().map(watch::Watch::checkpoint);
+            let key = self.t.key.clone();
+            self.dismiss(w, cx);
+            self.message = "Running Git…".into();
+            self.write_task(
+                op,
+                move |location| {
+                    let location =
+                        location.ok_or_else(|| anyhow::anyhow!("Missing working tree."))?;
+                    request.run(&location, || {
+                        profile::verified(&location.root, &key)?;
+                        anyhow::ensure!(
+                            check.is_none_or(|unchanged| unchanged()),
+                            "The selection may have changed. Review the latest files and retry."
+                        );
+                        Ok(())
+                    })
+                },
+                w,
+                cx,
+            );
+            return;
+        }
         let pending = op.clone();
         let trusted = existing.then(|| self.t.key.clone());
         let rebase_checkout = matches!(op, Op::InteractiveRebase { .. })
@@ -900,23 +939,24 @@ impl Vetvi {
             return;
         }
         self.message = "Running Git…".into();
-        self.write_task(op, plan, run, w, cx);
+        self.write_task(
+            op,
+            move |_| run(plan).map(|message| ops::Attempt::Applied(message, None)),
+            w,
+            cx,
+        );
     }
 
     pub fn finish_write(
         &mut self,
         op: Op,
         r: Result<String>,
+        update: Option<Box<ops::IndexUpdate>>,
         log_ok: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let index_only = r.is_ok()
-            && match &op {
-                Op::Stage(_) | Op::Unstage(_) => true,
-                Op::Partial { chunk, .. } => chunk.kind != ChangeKind::Discard,
-                _ => false,
-            };
+        let index_only = r.is_ok() && op.index_only();
         match r {
             Ok(output) => {
                 let undoable = !output.contains("Undo unavailable")
@@ -1045,6 +1085,23 @@ impl Vetvi {
                 .push_str(" · Operation history could not be saved.");
         }
         if index_only && self.t.ongoing.is_none() && !self.pending_changes.refs {
+            if let (Some(watcher), Some(update)) = (&mut self.watcher, &update) {
+                watcher.observed_index(update.observed_at);
+                if watcher.index_covered() {
+                    self.pending_changes.index = false;
+                }
+            }
+            if !self.pending_changes.worktree
+                && !self.pending_changes.index
+                && let Some(update) = update
+            {
+                self.pending_changes = Default::default();
+                self.t.undo_status = Some(update.undo);
+                // A poll started before the write must not replace this list.
+                self.status_seq += 1;
+                self.accept_status(update.status, w, cx);
+                return;
+            }
             self.pending_changes = Default::default();
             self.t.undo_status = None;
             let p = self.t.path.clone();

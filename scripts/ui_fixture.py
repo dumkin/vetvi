@@ -12,7 +12,7 @@ import zlib
 import fixtures
 
 
-def snapshot(repo, demo=True):
+def snapshot(repo, demo=True, staging=False):
     def digest(*args):
         return hashlib.sha256(fixtures.run(repo, "--no-optional-locks", *args)).hexdigest()
 
@@ -20,7 +20,8 @@ def snapshot(repo, demo=True):
     return {
         "head": fixtures.git(repo, "rev-parse", "HEAD"),
         "branch": fixtures.git(repo, "symbolic-ref", "HEAD"),
-        "refs": digest("show-ref"),
+        # Each successful stage/unstage pins recovery objects in this one namespace.
+        "refs": digest("for-each-ref", "--exclude=refs/vetvi/undo") if staging else digest("show-ref"),
         "index": digest("ls-files", "--stage", "-z"),
         "status": digest("status", "--porcelain=v2", "-z"),
         "tracked_edits": digest("diff", "--no-ext-diff", "--no-textconv", "--binary"),
@@ -53,6 +54,29 @@ def image_review(repo):
     fixtures.run(repo, "commit", "-am", "Change one pixel and move the guide")
     # An accidental read from disk would fail to decode the committed PNG.
     fixtures.write(repo / "board.png", b"\x89PNG\r\n\x1a\ntruncated")
+
+
+def staging_sample(repo, count):
+    """One modified file among a known number of tracked files."""
+    fixtures.check(1 <= count <= 100_000, "Invalid index size")
+    fixtures.init(repo)
+    contents = fixtures.inline("src/index.rs", "pub const VERSION: usize = 1;\n")
+    contents += b"".join(fixtures.inline(f"tree/{i // 100:04}/item{i:05}.txt", "unchanged\n")
+                         for i in range(count - 1))
+    fixtures.import_objects(repo, [fixtures.commit(1, [], "Add tracked files", files=contents)])
+    fixtures.git(repo, "restore", "--source=HEAD", "--staged", "--worktree", "--", ".")
+    fixtures.check(len(fixtures.git(repo, "ls-files").splitlines()) == count, "Unexpected index size")
+    fixtures.write(repo / "src/index.rs", "pub const VERSION: usize = 2;\n")
+
+
+def check_staging(repo, staged):
+    """Verify the actual Git state independently after the UI reports a transition."""
+    file = "src/index.rs"
+    cached = fixtures.git(repo, "--no-optional-locks", "diff", "--cached", "--name-only")
+    fixtures.check(cached == (file if staged else ""), "Unexpected staged paths")
+    expected = f"pub const VERSION: usize = {2 if staged else 1};\n".encode()
+    fixtures.check(fixtures.run(repo, "show", ":" + file) == expected, "Wrong indexed content")
+    fixtures.check((repo / file).read_bytes() == b"pub const VERSION: usize = 2;\n", "Working file changed")
 
 
 def file_sweep(repo):
@@ -162,24 +186,31 @@ def case_fixture(output, phase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("before", "after", "recovery", "created", "undone", "redone",
-                                          "aliases", "protected", "independent"))
+                                          "aliases", "protected", "independent", "staged", "unstaged"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--theme", choices=("auto", "dark", "light"), default="auto")
     generated = parser.add_mutually_exclusive_group()
     generated.add_argument("--files", action="store_true")
     generated.add_argument("--scroll", action="store_true")
     generated.add_argument("--images", action="store_true")
+    generated.add_argument("--staging", type=int, metavar="TRACKED_FILES")
     args = parser.parse_args()
     repo = fixtures.ROOT / "target/fixtures/demo"
     output = args.output.resolve(strict=True)
     fixtures.ENV.update(fixtures.isolated(output / "home"))
-    demo = not (args.files or args.scroll or args.images)
+    if args.phase in ("staged", "unstaged"):
+        check_staging(output / "sweep", args.phase == "staged")
+        return
+    staging = args.staging is not None
+    demo = not (args.files or args.scroll or args.images or staging)
     if not demo:
         if args.phase not in ("before", "after"):
-            parser.error("--files, --scroll and --images require before or after")
+            parser.error("Generated checkouts require before or after")
         repo = output / "sweep"
         if args.phase == "before":
-            if args.images:
+            if staging:
+                staging_sample(repo, args.staging)
+            elif args.images:
                 image_review(repo)
             elif args.scroll:
                 scroll_sample(repo)
@@ -204,7 +235,7 @@ def main():
         fixtures.check(fixtures.git(repo, "rev-parse", "HEAD") == fixtures.git(repo, "rev-parse", "main"), "Commit moved")
         fixtures.check(not fixtures.git(repo, "--no-optional-locks", "status", "--porcelain"), "Dirty recovery tree")
         return
-    state = snapshot(repo, demo=demo)
+    state = snapshot(repo, demo=demo, staging=staging)
     record = output / f"{args.phase}.json"
     if record.exists():
         parser.error("Choose a fresh test directory")
@@ -218,7 +249,7 @@ def main():
     else:
         baseline = json.loads((output / "before.json").read_text(encoding="utf-8"))
         if state != baseline:
-            parser.error("Fixture changed during a preview-only keyboard route")
+            parser.error("The test checkout did not return to its initial state")
         check_profile(output / "profile")
 
 
