@@ -16,8 +16,26 @@ pub(crate) struct AfterIndex {
     pub hold: bool,
 }
 impl AfterIndex {
-    pub(super) fn capture(t: &Tab, ignore: bool) -> Option<Self> {
+    pub(crate) fn capture(t: &Tab, ignore: bool, tree: bool) -> Option<Self> {
         let item = t.item()?;
+        if t.follows_file_list()
+            && let Some(next) = t.preview_item(tree)
+            && next.path != item.path
+        {
+            // Never attach the old file's text, cursor, or scroll position
+            // to the next file, even if it happens to occupy the same row.
+            return Some(Self {
+                path: next.path.clone(),
+                mode: next.mode,
+                cursor: 0,
+                right: true,
+                scroll: Default::default(),
+                pan: 0,
+                focus: Focus::Files,
+                text: false,
+                hold: false,
+            });
+        }
         Some(Self {
             path: item.path.clone(),
             mode: item.mode,

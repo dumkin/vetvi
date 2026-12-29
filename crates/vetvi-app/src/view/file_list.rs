@@ -115,7 +115,8 @@ impl Vetvi {
             button_base(SharedString::from(format!("{title}:{path}")), action, c, cx)
                 .aria_label(title)
                 .when(c.reader, |v| {
-                    v.accessibility_id(format!("inspector.index.{pos}"))
+                    v.aria_description(path.to_owned())
+                        .accessibility_id(format!("inspector.index.{pos}"))
                 })
                 .w(px(70.))
                 .px_1()

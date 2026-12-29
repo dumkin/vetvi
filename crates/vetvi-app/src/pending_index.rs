@@ -253,10 +253,12 @@ impl Projection {
     }
 
     fn rebuild(&mut self, tab: &Tab) {
-        // Keep the open diff or an unrelated selection still. When moving
-        // the current file, prefer its next visible sibling on the same side.
+        // Keep an actively read diff or an unrelated selection still. A
+        // passive preview follows the next visible sibling on the same side.
         let origin = self.current;
-        if !tab.viewing && self.items.get(origin) != tab.files.get(origin) {
+        if (!tab.viewing || tab.follows_file_list())
+            && self.items.get(origin) != tab.files.get(origin)
+        {
             let previous = if self.explorer.files.is_empty() {
                 &tab.explorer
             } else {
@@ -408,13 +410,30 @@ impl Tab {
                 .is_none_or(|p| !p.truncated && !p.binary && !p.invalid_utf8)
     }
 
+    /// A preview launched by the file list is a reader, not an input to a
+    /// whole-file write. Its asynchronous load must not decide which clicks
+    /// are accepted. The index projection still checks every path and side.
+    pub(crate) fn follows_file_list(&self) -> bool {
+        self.working
+            && self.viewing
+            && self.focus == Focus::Files
+            && self.linked.is_none()
+            && !self.collision
+            && self.reader.full.is_none()
+            && self.reader.compact.is_none()
+            && self.explorer.selected_files.is_empty()
+            && self.item().is_some_and(|f| !f.conflict && !f.collision)
+    }
+
     fn queue_target(&self, i: usize, tree: bool, revision: Option<u64>) -> Option<(Mode, char)> {
         let pending = self.pending_index.as_ref()?;
         let p = pending.projection.as_ref()?;
         if revision.is_none()
             || revision != pending.input_revision
             || self.stale
-            || self.viewing && (!self.text_index_preview(false) || i == self.file)
+            || self.viewing
+                && !self.follows_file_list()
+                && (!self.text_index_preview(false) || i == self.file)
             || !p.visible(self, tree)
             || p.items.get(i) != self.files.get(i)
         {
@@ -761,6 +780,84 @@ mod tests {
         assert!(!t.pick_pending(false, usize::MAX, 0, true));
         assert!(t.pick_pending(false, 2, 1, false));
         assert_eq!(t.preview_item(false).unwrap().mode, Some(Mode::Staged));
+    }
+
+    #[test]
+    fn a_five_click_burst_advances_the_passive_preview_even_while_it_loads() {
+        for tree in [false, true] {
+            for stage in [false, true] {
+                let names = ["dir/a", "dir/b", "dir/c", "dir/d", "dir/e"];
+                let mut t =
+                    working(&names.map(|n| if stage { ('.', 'M', n) } else { ('M', '.', n) }));
+                t.focus = super::Focus::Files;
+                t.viewing = true;
+                t.cursor = 10;
+                t.pan = 30;
+                t.build_files(tree);
+                // The two panes scroll independently. Inserting an unstaged
+                // file shifts the absolute IDs in the lower pane.
+                let pos = t.explorer.pos - t.explorer.pane(!stage).body.start;
+                let paths = vec![names[0].into()];
+                let op = if stage {
+                    Op::Stage(paths)
+                } else {
+                    Op::Unstage(paths)
+                };
+                let mut p = PendingIndex::new(&t, &op, tree).unwrap();
+                p.input_revision = Some(9);
+                t.pending_index = Some(p);
+                for (i, path) in names.iter().enumerate().skip(1) {
+                    let (ex, _) = t.displayed_files(tree);
+                    assert_eq!(ex.pos - ex.pane(!stage).body.start, pos);
+                    assert_eq!(t.preview_item(tree).unwrap().path, *path);
+                    assert_eq!(t.item().unwrap().path, names[0]);
+                    assert!(t.enqueue(i - 1, tree, Some(9)).is_none());
+                    assert!(t.enqueue(i, tree, Some(10)).is_none());
+                    t.enqueue(i, tree, Some(9)).unwrap();
+                }
+                let next = super::commands::AfterIndex::capture(&t, false, tree).unwrap();
+                assert_eq!(next.path, names[4]);
+                assert_eq!(
+                    next.mode,
+                    Some(if stage { Mode::Staged } else { Mode::Unstaged })
+                );
+                assert_eq!((next.cursor, next.pan, next.text), (0, 0, false));
+                let before = t.status.as_ref().unwrap();
+                let mut after = before.clone();
+                let first = &mut after.files[0];
+                std::mem::swap(&mut first.index, &mut first.worktree);
+                let follow = t
+                    .pending_index
+                    .as_ref()
+                    .unwrap()
+                    .follow_up(before, &after, Some(9))
+                    .unwrap();
+                let paths = match (stage, follow) {
+                    (true, Op::Stage(paths)) | (false, Op::Unstage(paths)) => paths,
+                    _ => panic!("wrong direction"),
+                };
+                assert_eq!(paths, names[1..].iter().map(Path::new).collect::<Vec<_>>());
+                t.pending_index = None;
+                assert_eq!(t.preview_item(tree).unwrap().path, names[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn active_diff_stays_on_its_file_and_never_shows_its_text_on_a_sibling() {
+        let mut t = working(&[('.', 'M', "a"), ('.', 'M', "b")]);
+        t.focus = super::Focus::Diff;
+        t.viewing = true;
+        t.diff = Diff::parse("@@ -1 +1 @@\n-old\n+new\n").into();
+        t.pending_index = PendingIndex::new(&t, &Op::Stage(vec!["a".into()]), false);
+        let resume = super::commands::AfterIndex::capture(&t, false, false).unwrap();
+        assert_eq!(resume.path, "a");
+        assert!(resume.text);
+        t.focus = super::Focus::Files;
+        t.pending_index = PendingIndex::new(&t, &Op::Stage(vec!["a".into()]), false);
+        let resume = super::commands::AfterIndex::capture(&t, false, false).unwrap();
+        assert_eq!(resume.path, "b");
+        assert!(!resume.text);
     }
 
     #[test]

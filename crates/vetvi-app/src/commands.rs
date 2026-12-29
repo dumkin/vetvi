@@ -1084,7 +1084,7 @@ impl Vetvi {
                     && self.t.viewing
                     && matches!(self.t.focus, Focus::Diff | Focus::Files)
                 {
-                    self.t.after_index = AfterIndex::capture(&self.t, self.ignore);
+                    self.t.after_index = AfterIndex::capture(&self.t, self.ignore, self.tree);
                 }
                 if matches!(op, Op::Init { .. }) {
                     self.open(self.destination.clone(), w, cx);
@@ -1189,7 +1189,9 @@ impl Vetvi {
                 if let Some(op) = next {
                     if self.queue_revision() != revision
                         || !self.message.is_empty()
-                        || self.t.viewing && !self.t.text_index_preview(self.ignore)
+                        || self.t.viewing
+                            && !self.t.follows_file_list()
+                            && !self.t.text_index_preview(self.ignore)
                     {
                         trace.decision(Queue::ViewChanged);
                         trace.report_skipped(count, &mut self.message);

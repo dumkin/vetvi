@@ -243,12 +243,26 @@ impl Vetvi {
             .flex_grow(self.staging_split.weight(staged))
             .min_h(px(59.));
         if pane.body.is_empty() {
+            let ready = !staged
+                && !updating
+                && !self.preview
+                && !t.stale
+                && ex.staged > 0
+                && ex.staged == t.files.len()
+                && session::Module::notice(&t.modules).is_none();
             area.child(
                 line()
                     .flex_1()
                     .justify_center()
                     .text_color(rgb(c.muted))
-                    .child(txt(t.pending_files(self.preview).unwrap_or(empty))),
+                    .when(ready, |v| {
+                        v.gap_1().text_color(rgb(c.green)).child(icon("check"))
+                    })
+                    .child(txt(if ready {
+                        "All changes staged"
+                    } else {
+                        t.pending_files(self.preview).unwrap_or(empty)
+                    })),
             )
         } else {
             area.child(self.file_list(pane.body, staged, width, c, cx))
