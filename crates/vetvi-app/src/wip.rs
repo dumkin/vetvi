@@ -83,6 +83,19 @@ impl WorkRows {
     }
 }
 impl Tab {
+    pub fn retain_linked_work(&mut self) {
+        self.work.retain(|path, work| {
+            work.root == self.path
+                || self.worktrees.iter().any(|t| {
+                    !t.bare
+                        && !t.prunable
+                        && &t.path == path
+                        && t.head.as_ref() == Some(&work.head)
+                        && t.branch.as_deref().unwrap_or("Detached HEAD") == work.branch
+                })
+        });
+    }
+
     pub fn current_work(&self) -> Option<&Work> {
         self.work.get(&self.path).filter(|work| work.count > 0)
     }

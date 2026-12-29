@@ -149,6 +149,16 @@ impl TabStrip {
         self.groups.iter().find(|g| g.current == path)
     }
 
+    /// History is scoped to one Git directory, including intentionally split
+    /// tabs. Sites are stored in visit order, independent of pin or drag order.
+    pub fn previous(&self, path: &Path) -> Option<&Path> {
+        let current = self.sites.iter().find(|s| s.root == path)?;
+        self.sites
+            .iter()
+            .find(|s| s.root != path && s.common == current.common)
+            .map(|s| s.root.as_path())
+    }
+
     pub fn visible(&self) -> impl Iterator<Item = &PathBuf> {
         self.groups.iter().map(|g| &g.current)
     }
@@ -211,6 +221,23 @@ mod tests {
         assert!(!db.trusted(&paths[1], "b"));
         db.set("tabs/worktrees", "invalid").unwrap();
         assert_eq!(TabStrip::load(&db, &paths, true).groups.len(), 3);
+    }
+
+    #[test]
+    fn quick_switch_skips_other_repositories_and_closed_worktrees() {
+        let a = loc("atlas", "atlas/.git");
+        let b = loc("linked", "atlas/.git");
+        let c = loc("other", "other/.git");
+        let mut strip = TabStrip::default();
+        strip.record(&a, "a", OpenMode::Normal);
+        strip.record(&c, "c", OpenMode::Normal);
+        assert!(strip.previous(&a.root).is_none());
+        strip.record(&b, "b", OpenMode::Separate);
+        assert_eq!(strip.previous(&b.root), Some(a.root.as_path()));
+        strip.record(&a, "a", OpenMode::Normal);
+        assert_eq!(strip.previous(&a.root), Some(b.root.as_path()));
+        strip.rebuild(&[a.root.clone(), c.root], true);
+        assert!(strip.previous(&a.root).is_none());
     }
 
     #[test]

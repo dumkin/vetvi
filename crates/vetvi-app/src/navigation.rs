@@ -445,6 +445,14 @@ pub(crate) fn summary(status: &read::Status) -> String {
 }
 
 impl Vetvi {
+    pub fn previous_worktree(&self) -> Option<&read::Worktree> {
+        let path = self.strip.previous(&self.t.path)?;
+        self.t
+            .worktrees
+            .iter()
+            .find(|tree| !tree.bare && !tree.prunable && same_path(&tree.path, path))
+    }
+
     fn persist_navigation(&mut self) {
         if !self.t.key.is_empty() {
             self.save(
@@ -709,7 +717,6 @@ impl Vetvi {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = queue.pop() else { return };
-        self.t.work.remove(&path);
         let Some(repo) = &self.t.repo else { return };
         let common = repo.common_dir.clone();
         self.t.nav.status.insert(path.clone(), "Checking…".into());
@@ -738,6 +745,7 @@ impl Vetvi {
                         } else {
                             "Unavailable"
                         };
+                        s.t.work.remove(&path);
                         s.t.nav.status.insert(path, label.into());
                         s.scan_next(scan, queue, w, cx);
                         return;
@@ -777,8 +785,14 @@ impl Vetvi {
                                 s.projects.update(&root, &status);
                                 summary(&status)
                             }
-                            Ok(_) => "Changed · Refresh".into(),
-                            Err(_) => "Unavailable".into(),
+                            other => {
+                                s.t.work.remove(&path);
+                                if other.is_ok() {
+                                    "Changed · Refresh".into()
+                                } else {
+                                    "Unavailable".into()
+                                }
+                            }
                         };
                         s.t.nav.status.insert(path, text);
                         s.scan_next(scan, queue, w, cx);
@@ -1315,6 +1329,8 @@ mod tests {
         let mut work = crate::wip::Work::new(&path, &path, "agent", &status);
         work.count = 2;
         t.work.insert(path.clone(), work);
+        t.retain_linked_work();
+        assert!(t.work.contains_key(&path));
         tree.locked = true;
         t.nav.status.insert(path.clone(), "1 conflict".into());
         let label = t.tree_description(&tree);
@@ -1325,6 +1341,9 @@ mod tests {
         tree.prunable = false;
         tree.head = Some("new".into());
         assert!(t.preview_tree(&tree).is_none());
+        t.worktrees[0].head.clone_from(&tree.head);
+        t.retain_linked_work();
+        assert!(!t.work.contains_key(&path));
         assert_eq!(super::conflict_count(2), "2 conflicts");
     }
 

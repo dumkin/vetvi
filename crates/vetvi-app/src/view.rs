@@ -261,6 +261,17 @@ impl Vetvi {
                     .child(txt(self.t.branch()))
                     .child(icon("chevron-down")),
             )
+            .when_some(self.previous_worktree(), |v, tree| {
+                let title = format!(
+                    "Previous worktree · {} · {}",
+                    tree.branch.as_deref().unwrap_or("Detached HEAD"),
+                    display_path(&tree.path)
+                );
+                v.child(
+                    tool_help("network", "", "Previous worktree", title.clone(), c, cx)
+                        .aria_label(title),
+                )
+            })
             .child(fill());
         if self.t.bare() {
             bar = bar

@@ -75,6 +75,7 @@ Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It
 | Switch, create a branch, create a tag | Ctrl+Shift+S, Ctrl+Shift+B, Alt+Shift+T |
 | Pull, choose the pull policy | Ctrl+Shift+D, Alt+Shift+D |
 | List, preview or add a worktree | Ctrl+Shift+W, Alt+W, Alt+Shift+W |
+| Return to the previous worktree in the same repository | Alt+Q or the worktree button next to the branch name |
 | Stash, stash selected files, browse stashes, restore a file | Alt+S, Ctrl+S, Alt+Shift+S, Ctrl+Shift+U |
 | Merge, rebase, open interactive rebase | Ctrl+Shift+M, Ctrl+Shift+R, Ctrl+Shift+I |
 | Open the plan at a selection, squash, fix up | Shift+I, Shift+Q, Shift+X in the graph |

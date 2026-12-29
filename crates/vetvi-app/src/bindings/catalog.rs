@@ -396,6 +396,7 @@ pub const CATALOG: &[Command] = &[
 
     // worktree
     command("worktree.all", "Worktrees", REPO, "mod+shift+w"),
+    command("worktree.previous", "Previous worktree", REPO, "alt+q"),
     command("worktree.changes", "Worktree changes", REPO, "alt+w"),
     command("worktree.open_preview", "Open previewed worktree", FILE, "alt+o"),
     command("worktree.add", "Add worktree", REPO, "alt+shift+w"),

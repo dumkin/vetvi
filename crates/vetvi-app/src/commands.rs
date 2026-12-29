@@ -2610,6 +2610,13 @@ impl Vetvi {
                 self.worktree_picker(k, w, cx)
             }
             "Worktrees" => self.tree_overview(w, cx),
+            "Previous worktree" => {
+                if let Some(tree) = self.previous_worktree() {
+                    self.open(tree.path.clone(), w, cx);
+                } else {
+                    self.tree_overview(w, cx);
+                }
+            }
             "Refresh worktrees" => self.scan_trees(None, w, cx),
             "Worktree from existing branch" => self.existing_worktree(w, cx),
             "Stash" | "Stash including untracked" | "Stash keeping index" => {

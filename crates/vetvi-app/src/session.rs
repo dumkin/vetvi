@@ -301,7 +301,11 @@ impl Vetvi {
         self.t.nav.loaded = 0;
         self.t.nav.status.clear();
         self.t.history.anchor = self.t.graph_anchor();
-        self.t.work.clear();
+        // Keep the last verified row at its current height while revisiting
+        // a warm tab. Only fresh, identity-checked reads can authorize writes.
+        self.t
+            .work
+            .retain(|_, work| self.db.trusted(&work.root, &work.key));
         self.busy = false;
         self.t.retire = None;
         self.t.stream = None;
@@ -374,6 +378,7 @@ impl Vetvi {
                     }
                     Err(e) => {
                         s.t.loading = false;
+                        s.t.work.clear();
                         s.t.health.fail_open(&e);
                         return;
                     }
@@ -382,6 +387,7 @@ impl Vetvi {
                 if bare {
                     s.t.working = false;
                     s.t.status = None;
+                    s.t.work.clear();
                 }
                 trace_load("discovered");
                 if s.t
@@ -389,6 +395,7 @@ impl Vetvi {
                     .as_ref()
                     .is_some_and(|old| old.branch != repo.branch || old.head != repo.head)
                 {
+                    s.t.work.remove(&s.t.path);
                     s.amend = false;
                     if s.t.working && s.t.viewing {
                         s.t.viewing = false;
@@ -476,6 +483,7 @@ impl Vetvi {
                             s.message = format!("Worktrees: {e}");
                             vec![]
                         });
+                        s.t.retain_linked_work();
                         s.nav_loaded(2, w, cx);
                     },
                 );
@@ -682,6 +690,7 @@ impl Vetvi {
                         Ok(status) => s.accept_status(status, w, cx),
                         Err(e) => {
                             s.t.pending_index = None;
+                            s.t.work.remove(&s.t.path);
                             s.t.stale = true;
                             s.t.health.status = Some(format!("{e:#}"));
                         }
