@@ -484,11 +484,22 @@ impl Vetvi {
                     .border_r_1()
                     .border_color(rgb(c.edge));
                 let mut pair_tools = None;
-                if origins.is_some() {
+                if let Some(map) = origins {
+                    // Keep long runs quiet, even after scrolling into their middle.
+                    // Hovering anywhere on a line reveals its full annotation.
+                    let repeated = i != t.cursor
+                        && !i.is_multiple_of(10)
+                        && map.credit(i).map(|v| &v.oid) == credit.map(|v| &v.oid);
+                    let reveal = (repeated && !continuation)
+                        .then(|| SharedString::from(format!("author-row-{id}")));
+                    if let Some(group) = &reveal {
+                        cell = cell.group(group.clone());
+                    }
                     numbers = numbers.child(authors::column(
                         id,
                         credit,
                         continuation,
+                        reveal,
                         authors::width(t.reader.full.as_ref(), width),
                         c,
                         cx,

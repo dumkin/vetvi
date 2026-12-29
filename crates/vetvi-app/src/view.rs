@@ -1476,20 +1476,33 @@ impl Vetvi {
             return container.child(pictures::view(t, image, (from, to), width, c, cx));
         }
         if let Some(a) = t.attribution(self.split) {
+            let location = format!("{} · L{}", if a.old { from } else { to }, a.line);
+            let description = a.commit.as_ref().map_or_else(
+                || format!("{location} · Uncommitted change"),
+                |commit| {
+                    format!(
+                        "{location} · {} · {} · {}",
+                        commit.author,
+                        short(&commit.oid),
+                        commit.subject
+                    )
+                },
+            );
             let mut strip = line()
+                .id("line-attribution")
+                .role(Role::Status)
+                .aria_label(description)
                 .h(px(30.))
                 .flex_shrink_0()
                 .px_2()
                 .gap_2()
                 .bg(rgb(c.select))
-                .child(
-                    mono(format!("{} · L{}", if a.old { from } else { to }, a.line))
-                        .text_color(rgb(c.muted)),
-                );
+                .child(mono(location).text_color(rgb(c.muted)));
             if let Some(commit) = &a.commit {
                 strip = strip
                     .child(
                         button("line-origin", Action::Go(commit.oid.clone()), c, cx)
+                            .aria_label(format!("Open commit {}", short(&commit.oid)))
                             .child(icon("git-commit-horizontal"))
                             .child(mono(short(&commit.oid).to_string()))
                             .text_color(rgb(c.link))
@@ -1505,6 +1518,8 @@ impl Vetvi {
                 strip.child(
                     line()
                         .id("close-origin")
+                        .role(Role::Button)
+                        .aria_label("Close line details")
                         .cursor_pointer()
                         .p_1()
                         .child(icon("x"))
