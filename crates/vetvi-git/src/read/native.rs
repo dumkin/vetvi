@@ -3,6 +3,7 @@
 //! useful when Git needs to compute status (e.g. submodules or renames).
 //! Only immutable HEAD trees are cached. Always reopen the live
 //! index and compare it with the filesystem, including on a cache hit.
+mod gitlinks;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -51,7 +52,7 @@ fn base(repo: &Repository, id: ObjectId) -> Option<Arc<State>> {
     }
     let state: Arc<State> = Arc::new(repo.index_from_tree(&id).ok()?.into());
     state.verify_entries().ok()?;
-    if state.entries().iter().any(|e| !plain(e)) {
+    if state.entries().iter().any(|e| !supported(e)) {
         return None;
     }
     if std::mem::size_of_val(state.entries()) + state.path_backing().len() <= 16 * 1024 * 1024 {
@@ -118,7 +119,13 @@ struct Changes {
 impl Changes {
     // Both indices are already sorted by Git path bytes. Walk once and
     // allocate only for paths that differ. Never infer a rename.
-    fn staged(&mut self, base: &State, index: &State, cancel: &Cancellation) -> Option<()> {
+    fn staged(
+        &mut self,
+        base: &State,
+        index: &State,
+        cancel: &Cancellation,
+        detect_renames: bool,
+    ) -> Option<()> {
         let mut old = base.entries().iter().peekable();
         let mut new = index.entries().iter().peekable();
         let (mut added, mut deleted) = (false, false);
@@ -135,21 +142,30 @@ impl Changes {
                     if a_entry.id == b_entry.id && a_entry.mode == b_entry.mode {
                         continue;
                     }
+                    if !plain(a_entry) || !plain(b_entry) {
+                        return None;
+                    }
                     (a, 'M')
                 }
                 (Some(a), b) if b.is_none_or(|b| a < b) => {
-                    old.next()?;
+                    if !plain(old.next()?) {
+                        return None;
+                    }
                     deleted = true;
                     (a, 'D')
                 }
                 (_, Some(b)) => {
-                    new.next()?;
+                    if !plain(new.next()?) {
+                        return None;
+                    }
                     added = true;
                     (b, 'A')
                 }
                 _ => return None,
             };
-            if added && deleted {
+            // Planning uses --no-renames. Only the display must ask Git
+            // to pair additions with deletions and compute similarity.
+            if detect_renames && added && deleted {
                 return None;
             }
             self.tracked.insert(path.to_vec(), (code, '.'));
@@ -264,6 +280,27 @@ fn executable_mode(_: &Path, _: &[u8]) -> Option<&'static str> {
 }
 
 pub(crate) fn observe(root: &Path, config: &[u8], display: bool) -> Option<Observation> {
+    collect(root, config, display, true, |_| false)
+}
+
+/// The journal compares raw additions and deletions even after a write.
+/// The inspector pairs them independently in display_status.
+pub(crate) fn observe_index(
+    root: &Path,
+    config: &[u8],
+    display: bool,
+    parent_only: impl FnOnce(&[u8]) -> bool,
+) -> Option<Observation> {
+    collect(root, config, display, false, parent_only)
+}
+
+fn collect(
+    root: &Path,
+    config: &[u8],
+    display: bool,
+    detect_renames: bool,
+    parent_only: impl FnOnce(&[u8]) -> bool,
+) -> Option<Observation> {
     let cancel = Cancellation::current().unwrap_or_default();
     cancel.check().ok()?;
     let settings = settings::Settings::parse(root, config)?;
@@ -284,33 +321,36 @@ pub(crate) fn observe(root: &Path, config: &[u8], display: bool) -> Option<Obser
         return None;
     }
     let bytes = logical_index(&index, &cancel)?;
-    // A gitlink is just a mode and an object ID in the logical index.
-    // Never infer its worktree state from those fields or enter the nested
-    // repository here. Git handles both populated and inactive submodules.
+    // An independent index operation only checks child commits. The full
+    // status, nonstandard layouts and changed gitlinks stay with Git.
     let scan = (|| {
-        if index.entries().iter().any(|e| !plain(e)) {
+        let linked = index.entries().iter().any(|e| !plain(e));
+        if linked && !parent_only(&bytes) {
             return None;
         }
         let mut head = repo.head().ok()?;
         let id = head.peel_to_commit().ok()?.tree_id().ok()?.detach();
         let tree = base(&repo, id)?;
         let mut changes = Changes::default();
-        changes.staged(&tree, &index, &cancel)?;
+        changes.staged(&tree, &index, &cancel, detect_renames)?;
         let scan = Changes::start_worktree(&repo, index.clone(), &cancel)?;
-        Some((head, tree, changes, scan))
+        Some((head, tree, changes, scan, linked))
     })();
     // Check the cache-tree against this exact index while the scan runs.
     let verified_tree = if !display
         && scan
             .as_ref()
-            .is_none_or(|(_, _, c, _)| !c.tracked.is_empty())
+            .is_none_or(|(_, _, c, _, _)| !c.tracked.is_empty())
     {
         existing_tree(&repo, &index, &bytes, &cancel)
     } else {
         None
     };
-    let raw = scan.and_then(|(head, tree, mut changes, scan)| {
+    let raw = scan.and_then(|(head, tree, mut changes, scan, linked)| {
         changes.worktree(scan, &cancel)?;
+        if linked {
+            gitlinks::unchanged(root, &index, &changes, &cancel)?;
+        }
         // Computing upstream counts may acquire a query slot of its own.
         drop(permit);
         let mut raw = settings.header(&repo, &head, display)?;

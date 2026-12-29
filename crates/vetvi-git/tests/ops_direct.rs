@@ -463,12 +463,16 @@ fn parent_index_recovery_leaves_nested_edits_alone_but_checks_the_gitlink() -> R
     let root = r.root();
     let token = root.join("module/token");
     let linked = r.git(&["rev-parse", ":module"]);
+    r.git(&["-C", "module", "switch", "--detach"]);
     fs::write(root.join("tracked"), "new\n")?;
     fs::write(&token, "nested change\n")?;
     let req = request(&r, Stage(vec!["tracked".into()]))?;
+    activity::clear(None);
     let Attempt::Applied(_, Some(update)) = req.run(&read::locate(root)?, || Ok(()))? else {
         anyhow::bail!("Unexpected review or missing status");
     };
+    assert!(update.native_verification);
+    assert!(!activity::events(None).iter().any(|e| e.command == "status"));
     assert_eq!(update.status.files.len(), 1);
     // Only the parent index belongs to this action. The linked project
     // may have independent edits before and after it.
@@ -577,6 +581,15 @@ fn unrelated_move_allows_direct_files_and_hunks_but_keeps_the_index_guard() -> R
     let stage = || Stage(vec!["settings".into()]);
     let unstage = || Unstage(vec!["settings".into()]);
     let status = apply(&r, stage())?;
+    // One display read to pair the rename and one independent parity
+    // check in apply(). No status subprocess is needed for either journal snapshot.
+    assert_eq!(
+        activity::events(None)
+            .iter()
+            .filter(|e| e.command == "status")
+            .count(),
+        2
+    );
     assert_eq!(r.git(&["show", ":settings"]), "new");
     assert!(
         status.files.iter().any(

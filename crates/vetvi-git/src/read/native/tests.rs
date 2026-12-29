@@ -38,6 +38,74 @@ fn parity(fx: &Fixture) {
 }
 
 #[test]
+fn parent_status_matches_git_for_detached_and_empty_submodules() {
+    if !isolated(Some(
+        "read::native::tests::parent_status_matches_git_for_detached_and_empty_submodules",
+    )) {
+        return;
+    }
+    let child = Fixture::new();
+    child.commit("inside", "first", "base");
+    child.commit("inside", "second", "next");
+    let fx = Fixture::new();
+    let root = fx.root().canonicalize().unwrap();
+    fx.git(&[
+        "submodule",
+        "add",
+        child.root().to_str().unwrap(),
+        "vendor/live",
+    ]);
+    fx.git(&[
+        "submodule",
+        "add",
+        child.root().to_str().unwrap(),
+        "vendor/idle",
+    ]);
+    fx.commit("outside", "parent", "base");
+    fx.git(&["submodule", "deinit", "-f", "--", "vendor/idle"]);
+    let config = git(&root, ["config", "--null", "--list"]).unwrap();
+    let raw = |counts| observe_index(&root, &config, counts, |_| true).unwrap().raw;
+    assert!(raw(false).is_none(), "attached submodule needs Git");
+    fx.git(&["-C", "vendor/live", "switch", "--detach"]);
+    let check = |counts| {
+        let expected = git(
+            &root,
+            [
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                if counts {
+                    "--ahead-behind"
+                } else {
+                    "--no-ahead-behind"
+                },
+                "--no-renames",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ],
+        )
+        .unwrap();
+        assert_eq!(raw(counts).unwrap().as_bstr(), expected.as_bstr());
+        assert!(observe(&root, &config, counts).unwrap().raw.is_none());
+    };
+    check(false);
+    fs::write(root.join("vendor/live/inside"), "nested").unwrap();
+    fs::write(root.join("outside"), "parent change").unwrap();
+    check(true);
+    fx.git(&["add", "outside"]);
+    check(true);
+    fx.git(&["mv", "outside", "moved"]);
+    check(false);
+    check(true);
+    fx.git(&["-C", "vendor/live", "restore", "inside"]);
+    fx.git(&["-C", "vendor/live", "switch", "--detach", "HEAD^"]);
+    assert!(raw(false).is_none(), "the checkout moved");
+    fx.git(&["add", "vendor/live"]);
+    assert!(raw(false).is_none(), "the gitlink moved");
+}
+
+#[test]
 fn porcelain_and_logical_index_are_identical_to_git() {
     if !isolated(Some(
         "read::native::tests::porcelain_and_logical_index_are_identical_to_git",

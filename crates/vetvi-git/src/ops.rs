@@ -22,7 +22,7 @@ pub use rebase_plan::{RebaseFrom, RebasePlan, rebase_plan, validate_rebase};
 mod remote_settings;
 pub use remote_settings::remote_settings;
 mod safety;
-pub(crate) use safety::{collisions_from_index, is_link, regular_file};
+pub(crate) use safety::{collisions_from_index, is_link, regular_file, validate_path};
 mod stash;
 pub use stash::{StashFile, StashVersion, stash_files};
 pub(crate) fn worktree_file(root: &Path, relative: &Path) -> Result<std::fs::File> {

@@ -315,14 +315,18 @@ impl Snapshot {
             // write-tree may have refreshed the stat cache. The observation
             // starts after it exits and before reading the resulting index.
             observed_at = Some(std::time::Instant::now());
-            let index =
-                if let Some(result) = crate::read::native::observe(&git.root, &config, display) {
-                    native = result.raw;
-                    verified_tree = result.verified_tree;
-                    result.index
-                } else {
-                    git.read(INDEX)?
-                };
+            let index = if let Some(result) =
+                crate::read::native::observe_index(&git.root, &config, display, |index| {
+                    !may_run_hook(&dirs.1, &config, "reference-transaction")
+                        && !may_run_hook(&dirs.1, &config, "post-index-change")
+                        && unrelated_files(&git.root, op, index)
+                }) {
+                native = result.raw;
+                verified_tree = result.verified_tree;
+                result.index
+            } else {
+                git.read(INDEX)?
+            };
             (dirs, Some([refs, config, index]))
         } else if !fetch && crate::local_git() != crate::git_path() {
             let [dirs, refs, config, index] = git.read_batch([Git::DIRS, REFS, CONFIG, INDEX])?;
@@ -392,6 +396,9 @@ impl Snapshot {
             // and the checked-out child commit. Record this exact scope for
             // recovery instead of tying Undo to unselected child edits.
             s.parent_only = links && s.builtin_index && op.index_only();
+            if links && !s.parent_only {
+                native = None;
+            }
             local = s.builtin_index && !has_filters(config) && (!links || s.parent_only);
         }
         if let Some(before) = before
@@ -747,7 +754,7 @@ fn display_status(
             .files
             .iter()
             .any(|f| f.index == 'A' || f.worktree == 'A');
-    if native {
+    if native && !rename {
         result.filters_disabled = crate::read::filter_settings(root, config)?.1;
     } else if rename
         || has_filters(config)
@@ -765,7 +772,7 @@ fn display_status(
     Ok(result)
 }
 
-pub(super) fn validate_path(root: &Path, path: &Path) -> Result<()> {
+pub(crate) fn validate_path(root: &Path, path: &Path) -> Result<()> {
     ensure!(
         !path.as_os_str().is_empty()
             && path
