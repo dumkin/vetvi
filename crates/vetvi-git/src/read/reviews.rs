@@ -881,19 +881,22 @@ pub(super) fn read_patch(
     length: usize,
 ) -> Result<Patch> {
     use std::io::Read;
-    let _query = super::process::Query::acquire();
+    let _query = super::process::Query::acquire()?;
     let mut pipe = super::process::Pipe::start(cmd, None)?;
-    if offset > 0 {
-        std::io::copy(
-            &mut pipe.output()?.by_ref().take(offset as u64),
-            &mut std::io::sink(),
-        )?;
-    }
     let mut bytes = vec![];
-    pipe.output()?
-        .by_ref()
-        .take((length + 1) as u64)
-        .read_to_end(&mut bytes)?;
+    pipe.read(|output| {
+        if offset > 0 {
+            std::io::copy(
+                &mut output.by_ref().take(offset as u64),
+                &mut std::io::sink(),
+            )?;
+        }
+        output
+            .by_ref()
+            .take((length + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        Ok(())
+    })?;
     let truncated = bytes.len() > length;
     if truncated {
         bytes.truncate(length)

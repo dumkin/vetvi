@@ -22,7 +22,7 @@ pub use rebase_plan::{RebaseFrom, RebasePlan, rebase_plan, validate_rebase};
 mod remote_settings;
 pub use remote_settings::remote_settings;
 mod safety;
-pub(crate) use safety::regular_file;
+pub(crate) use safety::{collisions_from_index, is_link, regular_file};
 mod stash;
 pub use stash::{StashFile, StashVersion, stash_files};
 pub(crate) fn worktree_file(root: &Path, relative: &Path) -> Result<std::fs::File> {
@@ -731,18 +731,15 @@ fn apply_checked(
         let mut note = String::new();
         let mut update = None;
         let tip = if let Some(mut start) = capture {
-            if display {
-                start.save_index(git, before, &plan.op);
-            }
-            let observed_at = std::time::Instant::now();
             let observed = if display { &plan.op } else { &Operation::Undo };
-            let (now, status) = Snapshot::capture(git, observed, display).context(
-                "Git reported success, but verification failed. Refresh before retrying.",
-            )?;
+            let (now, status) =
+                Snapshot::capture(git, observed, display.then_some((before, &mut start))).context(
+                    "Git reported success, but verification failed. Refresh before retrying.",
+                )?;
             if undo::finish(git, &plan.op, before, start, &now).is_err() {
                 let _ = undo::barrier(&before.git_dir);
                 note.push_str("\nUndo unavailable. The final state could not be recorded safely.");
-            } else if let Some(status) = status
+            } else if let Some((observed_at, status)) = status
                 && let Ok(undo) = undo::labels(&now.git_dir)
             {
                 update = Some(Box::new(IndexUpdate {

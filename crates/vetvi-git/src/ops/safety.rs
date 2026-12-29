@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Read};
 use std::path::Component;
 use unicode_normalization::UnicodeNormalization;
 
-pub(super) fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -49,13 +49,59 @@ pub(super) struct Snapshot {
     pub upstream: Option<String>,
     pub staged: Vec<PathBuf>,
     pub staged_proof: Option<[u8; 32]>,
+    pub verified_tree: Option<String>,
     pub other_staged: Option<[u8; 32]>,
     pub dirty: Vec<PathBuf>,
     pub untracked: Vec<PathBuf>,
     pub unmerged: bool,
     pub evidence: Option<undo::Evidence>,
     pub builtin_index: bool,
+    pub stage_filters: Option<Vec<u8>>,
     digest: [u8; 32],
+}
+
+type DisplayStatus = (std::time::Instant, crate::read::Status);
+type IndexMetadata = ([Vec<u8>; 3], Option<Vec<u8>>);
+
+// Run at most one extra task alongside the three independent metadata
+// queries. A hook can change refs or configuration, so never overlap it.
+fn index_metadata(
+    git: &Git,
+    queries: [&[&str]; 3],
+    op: &Operation,
+    after: Option<(&Snapshot, &mut undo::Start)>,
+) -> Result<IndexMetadata> {
+    let serial = after
+        .as_ref()
+        .map_or(!matches!(op, Operation::Stage(_)), |(old, _)| {
+            !old.builtin_index
+        });
+    let extra = || {
+        if let Some((old, start)) = after {
+            start.save_index(git, old, op);
+        } else if let Operation::Stage(paths) = op {
+            // check-attr only reads settings. Never run filters or add
+            // anything until we have validated the snapshot and selection.
+            for p in paths {
+                validate_path(&git.root, p)?;
+            }
+            let spec = Cmd::new(&["add"]).pathspecs(paths)?;
+            return index::filters(git, &spec.input).map(Some);
+        }
+        Ok(None)
+    };
+    if serial {
+        let filters = extra()?;
+        return Ok((git.read_batch(queries)?, filters));
+    }
+    std::thread::scope(|scope| {
+        let task = std::thread::Builder::new().spawn_scoped(scope, extra)?;
+        let metadata = git.read_batch(queries)?;
+        let filters = task
+            .join()
+            .map_err(|_| anyhow::anyhow!("Index check interrupted"))??;
+        Ok((metadata, filters))
+    })
 }
 fn feed(h: &mut Sha256, b: &[u8]) {
     h.update(b.len().to_le_bytes());
@@ -209,7 +255,7 @@ impl Snapshot {
     }
 
     pub fn read(git: &Git, op: &Operation) -> Result<Self> {
-        Self::capture(git, op, false).map(|(snapshot, _)| snapshot)
+        Self::capture(git, op, None).map(|(snapshot, _)| snapshot)
     }
 
     /// A write already needs a fresh logical index and porcelain status for
@@ -217,8 +263,9 @@ impl Snapshot {
     pub(super) fn capture(
         git: &Git,
         op: &Operation,
-        display: bool,
-    ) -> Result<(Self, Option<crate::read::Status>)> {
+        after: Option<(&Snapshot, &mut undo::Start)>,
+    ) -> Result<(Self, Option<DisplayStatus>)> {
+        let display = after.is_some();
         const REFS: &[&str] = &[
             "for-each-ref",
             "--exclude=refs/vetvi/undo",
@@ -227,10 +274,31 @@ impl Snapshot {
         const CONFIG: &[&str] = &["config", "--null", "--list"];
         const INDEX: &[&str] = &["ls-files", "--stage", "-v", "-z"];
         let fetch = matches!(op, Operation::Fetch(_) | Operation::FetchAll);
-        // On standard Git for Windows start the four self-contained reads
-        // together. Their output determines how to launch status. No filters
-        // run until rev-parse has confirmed the exact worktree root.
-        let ((git_dir, common), metadata) = if !fetch && crate::local_git() != crate::git_path() {
+        // Keep Git authoritative for the root, effective config, hooks and
+        // references. Only use the native status for index-only operations.
+        // No filter can run before rev-parse confirms the exact worktree.
+        let mut native = None;
+        let mut verified_tree = None;
+        let mut stage_filters = None;
+        let mut observed_at = None;
+        let ((git_dir, common), metadata) = if op.index_only() {
+            let ([dirs, refs, config], filters) =
+                index_metadata(git, [Git::DIRS, REFS, CONFIG], op, after)?;
+            stage_filters = filters;
+            let dirs = git.parse_dirs(&dirs)?;
+            // write-tree may have refreshed the stat cache. The observation
+            // starts after it exits and before reading the resulting index.
+            observed_at = Some(std::time::Instant::now());
+            let index =
+                if let Some(result) = crate::read::native::observe(&git.root, &config, display) {
+                    native = Some(result.raw);
+                    verified_tree = result.verified_tree;
+                    result.index
+                } else {
+                    git.read(INDEX)?
+                };
+            (dirs, Some([refs, config, index]))
+        } else if !fetch && crate::local_git() != crate::git_path() {
             let [dirs, refs, config, index] = git.read_batch([Git::DIRS, REFS, CONFIG, INDEX])?;
             (git.parse_dirs(&dirs)?, Some([refs, config, index]))
         } else {
@@ -245,12 +313,14 @@ impl Snapshot {
             upstream: None,
             staged: Vec::new(),
             staged_proof: None,
+            verified_tree,
             other_staged: None,
             dirty: Vec::new(),
             untracked: Vec::new(),
             unmerged: false,
             evidence: None,
             builtin_index: false,
+            stage_filters,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
@@ -294,6 +364,7 @@ impl Snapshot {
             "--untracked-files=all",
             "--ignore-submodules=none",
         ];
+        let native_status = native.is_some();
         let [raw, refs, config, index] = if let Some([refs, config, index]) = metadata {
             // These hooks may need sh.exe and the full Git for Windows PATH.
             // Unknown or custom hook locations always retain the launcher.
@@ -301,7 +372,10 @@ impl Snapshot {
                 && !may_run_hook(&s.common, &config, "reference-transaction")
                 && !may_run_hook(&s.common, &config, "post-index-change");
             let local = s.builtin_index && !has_filters(&config);
-            let raw = git.read_cmd(&Cmd::new(status).builtin_if(local))?;
+            let raw = match native {
+                Some(raw) => raw,
+                None => git.read_cmd(&Cmd::new(status).builtin_if(local))?,
+            };
             [raw, refs, config, index]
         } else {
             git.read_batch([status, REFS, CONFIG, INDEX])?
@@ -369,7 +443,8 @@ impl Snapshot {
             if may_run_hook(&s.common, &config, "reference-transaction") {
                 return Ok((s, None));
             }
-            return Ok((s, display_status(&git.root, &raw, &config, &index).ok()));
+            let status = display_status(&git.root, &raw, &config, &index, native_status).ok();
+            return Ok((s, observed_at.zip(status)));
         }
         drop(raw);
         for bytes in [refs, config] {
@@ -502,6 +577,10 @@ fn check_replacements(selected: &[&Path], indexed: &[PathBuf], changes: &[PathBu
     Ok(())
 }
 
+pub(crate) fn collisions_from_index(root: &Path, index: &[u8]) -> Result<Vec<Vec<String>>> {
+    indexed_collisions(root, index_paths(index)?)
+}
+
 fn index_paths(index: &[u8]) -> Result<Vec<PathBuf>> {
     index
         .split(|&b| b == 0)
@@ -542,6 +621,7 @@ fn display_status(
     raw: &[u8],
     config: &[u8],
     index: &[u8],
+    native: bool,
 ) -> Result<crate::read::Status> {
     // The read-only UI disables external filters, detects renames and ignores
     // dirty submodules. Reuse the config and index even when a dedicated
@@ -555,11 +635,13 @@ fn display_status(
             .files
             .iter()
             .any(|f| f.index == 'A' || f.worktree == 'A');
-    if rename || has_filters(config) || has_gitlinks(index) {
+    if native {
+        result.filters_disabled = crate::read::filter_settings(root, config)?.1;
+    } else if rename || has_filters(config) || has_gitlinks(index) {
         result = crate::read::status_from_config(root, config)?;
     }
     if !result.files.is_empty() {
-        result.collisions = indexed_collisions(root, index_paths(index)?)?;
+        result.collisions = collisions_from_index(root, index)?;
     }
     Ok(result)
 }

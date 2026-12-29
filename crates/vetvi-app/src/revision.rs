@@ -130,7 +130,8 @@ impl Vetvi {
         };
         let path = self.t.path.clone();
         let serial = self.review_seq;
-        self.worker(
+        self.read_worker(
+            &self.reads.review,
             w,
             cx,
             move || old.revision_changes(&path),
@@ -166,7 +167,8 @@ impl Vetvi {
         self.t.updates.refreshing = true;
         let serial = self.review_seq;
         let path = self.t.path.clone();
-        self.worker(
+        self.read_worker(
+            &self.reads.review,
             w,
             cx,
             move || {
@@ -192,8 +194,8 @@ impl Vetvi {
                 }
                 // Capture the latest user position just before replacing the view.
                 let bookmark = s.save_bookmark();
-                s.review_seq += 1;
-                s.patch_seq += 1;
+                s.next_review();
+                s.next_patch();
                 s.leave_file_view();
                 s.t.clear_patch();
                 s.t.viewing = false;

@@ -1,4 +1,4 @@
-use super::process::{capture, checked, git, worktree_command};
+use super::process::{capture, checked, git};
 use super::{clean_path, command, display, oid, os, single_line};
 pub use crate::ops::path_collisions as collisions;
 use anyhow::{Context, Result, bail, ensure};
@@ -637,7 +637,17 @@ pub(crate) fn parse_status(bytes: &[u8]) -> Result<Status> {
 }
 
 pub fn status(root: &Path) -> Result<Status> {
-    let mut result = read_status(worktree_command(root)?)?;
+    let config = git(root, ["config", "--null", "--list"])?;
+    let command = super::process::from_config(root, &config)?;
+    if let Some(native) = super::native::observe(root, &config, true) {
+        let mut result = parse_status(&native.raw)?;
+        result.filters_disabled = command.1;
+        if !result.files.is_empty() {
+            result.collisions = crate::ops::collisions_from_index(root, &native.index)?;
+        }
+        return Ok(result);
+    }
+    let mut result = read_status(command)?;
     if !result.files.is_empty() {
         result.collisions = collisions(root)?;
     }

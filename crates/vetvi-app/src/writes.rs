@@ -97,6 +97,19 @@ impl Vetvi {
     ) {
         let generation = self.seq;
         let ui = self.ui_seq;
+        if operation.index_only() {
+            // Keep earlier polls from reconciling the preview with the old index.
+            self.next_status();
+            self.t.pending_index = pending_index::PendingIndex::new(&self.t, &operation, self.tree);
+        }
+        // The inspector and the status bar already show the pending action.
+        // A second, temporary banner would resize the whole workspace twice.
+        if self.t.pending_index.is_some() {
+            self.message.clear();
+        } else {
+            self.message = "Running Git…".into();
+        }
+        cx.notify();
         let log = self.db.log_start(&self.t.key, operation.kind()).ok();
         let target = (!matches!(operation, Op::Init { .. }))
             .then(|| (self.t.path.clone(), self.t.key.clone()));
@@ -154,6 +167,7 @@ impl Vetvi {
                             let _ = s.db.log_preview(id);
                         }
                         if s.seq == generation && s.t.key == job.key {
+                            s.t.pending_index = None;
                             if ui == s.ui_seq {
                                 s.pending = Some(operation);
                                 s.plan = Some(*plan);

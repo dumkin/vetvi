@@ -386,23 +386,28 @@ impl History {
         let mut rows = Vec::with_capacity(limit.min(1024));
         let mut data = Vec::new();
         let mut used = 0usize;
-        while rows.len() < limit && used < budget {
-            let Some(fields) = log_record(pipe.output()?, &mut data)? else {
-                pipe.finish(&[0])?;
-                self.pipe = None;
-                return Ok(rows);
-            };
-            let mut row = parse_commit(fields)?;
-            row.preview = read_preview(pipe.output()?, &mut data)?;
-            if self.stashes.contains(&row.oid) {
-                self.auxiliary.extend(row.parents.iter().skip(1).cloned());
-                row.parents.truncate(1);
+        let eof = pipe.read(|output| {
+            while rows.len() < limit && used < budget {
+                let Some(fields) = log_record(output, &mut data)? else {
+                    return Ok(true);
+                };
+                let mut row = parse_commit(fields)?;
+                row.preview = read_preview(output, &mut data)?;
+                if self.stashes.contains(&row.oid) {
+                    self.auxiliary.extend(row.parents.iter().skip(1).cloned());
+                    row.parents.truncate(1);
+                }
+                if self.auxiliary.contains(&row.oid) && !self.explicit.contains(&row.oid) {
+                    continue;
+                }
+                used = used.saturating_add(data.len());
+                rows.push(row);
             }
-            if self.auxiliary.contains(&row.oid) && !self.explicit.contains(&row.oid) {
-                continue;
-            }
-            used = used.saturating_add(data.len());
-            rows.push(row);
+            Ok(false)
+        })?;
+        if eof {
+            pipe.finish(&[0])?;
+            self.pipe = None;
         }
         Ok(rows)
     }

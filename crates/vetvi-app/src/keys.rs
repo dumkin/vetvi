@@ -86,7 +86,7 @@ impl Vetvi {
         self.t.file = i;
         self.t.viewing = show;
         self.t.clear_patch();
-        self.patch_seq += 1;
+        self.next_patch();
         if !show {
             return;
         }

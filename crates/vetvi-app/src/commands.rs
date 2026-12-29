@@ -676,7 +676,7 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.writing() {
+        if self.writing() || self.t.pending_index.is_some() {
             self.message =
                 "Git is still working in this repository. You can read another tab.".into();
             return;
@@ -794,7 +794,6 @@ impl Vetvi {
             let check = self.watcher.as_ref().map(watch::Watch::checkpoint);
             let key = self.t.key.clone();
             self.dismiss(w, cx);
-            self.message = "Running Git…".into();
             self.write_task(
                 op,
                 move |location| {
@@ -938,7 +937,6 @@ impl Vetvi {
             self.start_clone(plan, log, w, cx);
             return;
         }
-        self.message = "Running Git…".into();
         self.write_task(
             op,
             move |_| run(plan).map(|message| ops::Attempt::Applied(message, None)),
@@ -957,6 +955,9 @@ impl Vetvi {
         cx: &mut Context<Self>,
     ) {
         let index_only = r.is_ok() && op.index_only();
+        if !index_only {
+            self.t.pending_index = None;
+        }
         match r {
             Ok(output) => {
                 let undoable = !output.contains("Undo unavailable")
@@ -1098,7 +1099,7 @@ impl Vetvi {
                 self.pending_changes = Default::default();
                 self.t.undo_status = Some(update.undo);
                 // A poll started before the write must not replace this list.
-                self.status_seq += 1;
+                self.next_status();
                 self.accept_status(update.status, w, cx);
                 return;
             }
@@ -1113,6 +1114,11 @@ impl Vetvi {
             );
             self.read_status(w, cx);
         } else {
+            // A dialog or a foreground task can postpone the full reload.
+            // Keep the invalidation queued so the projection always settles.
+            if index_only {
+                self.pending_changes.refs = true;
+            }
             self.refresh(w, cx)
         }
     }
@@ -1461,7 +1467,7 @@ impl Vetvi {
                     self.t.file = i;
                     self.t.focus = Focus::Files;
                     self.t.viewing = false;
-                    self.patch_seq += 1;
+                    self.next_patch();
                     self.focus.focus(w, cx);
                     cx.notify();
                 } else {
@@ -1475,7 +1481,7 @@ impl Vetvi {
                     self.t.show_file(self.tree);
                     self.t.viewing = false;
                     self.t.focus = Focus::Files;
-                    self.patch_seq += 1;
+                    self.next_patch();
                     self.file_op(cmd, w, cx);
                 }
             }
@@ -1498,7 +1504,7 @@ impl Vetvi {
                     self.t.explorer.selected_files = ids;
                     self.t.focus = Focus::Files;
                     self.t.viewing = false;
-                    self.patch_seq += 1;
+                    self.next_patch();
                     self.file_op(cmd, w, cx);
                 }
             }
@@ -1576,9 +1582,10 @@ impl Vetvi {
             Action::Indexed(a, b) => {
                 let path = self.t.path.clone();
                 let ignore = self.ignore;
-                self.patch_seq += 1;
+                self.next_patch();
                 let seq = self.patch_seq;
-                self.worker(
+                self.read_worker(
+                    &self.reads.patch,
                     w,
                     cx,
                     move || {
@@ -2184,7 +2191,7 @@ impl Vetvi {
                     return;
                 }
                 self.leave_file_view();
-                self.patch_seq += 1;
+                self.next_patch();
                 self.t.clear_patch();
                 self.t.viewing = false;
                 self.t.focus = if self.t.working || self.t.linked.is_some() {

@@ -1,0 +1,319 @@
+//! Fast path for ordinary worktrees. Keep the byte format consumed by
+//! staged_proof and Undo identical to Git, or fall back to Git for the whole
+//! observation. Only immutable HEAD trees are cached. Always reopen the live
+//! index and compare it with the filesystem, including on a cache hit.
+mod settings;
+#[cfg(test)]
+mod tests;
+
+use super::process::{Cancellation, Query};
+use gix::{
+    ObjectId, Repository,
+    bstr::ByteSlice,
+    index::{
+        Entry, State,
+        entry::{Flags, Mode},
+    },
+    status::{
+        UntrackedFiles,
+        index_worktree::{Item, iter::Summary},
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+pub(crate) struct Observation {
+    pub raw: Vec<u8>,
+    pub index: Vec<u8>,
+    pub verified_tree: Option<String>,
+}
+
+struct CachedTree {
+    root: PathBuf,
+    id: ObjectId,
+    state: Arc<State>,
+}
+
+static LAST_TREE: Mutex<Option<CachedTree>> = Mutex::new(None);
+
+fn base(repo: &Repository, id: ObjectId) -> Option<Arc<State>> {
+    let root = repo.git_dir();
+    if let Some(hit) = LAST_TREE.lock().ok()?.as_ref()
+        && hit.id == id
+        && hit.root == root
+    {
+        return Some(hit.state.clone());
+    }
+    let state: Arc<State> = Arc::new(repo.index_from_tree(&id).ok()?.into());
+    state.verify_entries().ok()?;
+    if state.entries().iter().any(|e| !plain(e)) {
+        return None;
+    }
+    if std::mem::size_of_val(state.entries()) + state.path_backing().len() <= 16 * 1024 * 1024 {
+        *LAST_TREE.lock().ok()? = Some(CachedTree {
+            root: root.into(),
+            id,
+            state: state.clone(),
+        });
+    }
+    Some(state)
+}
+
+fn plain(entry: &Entry) -> bool {
+    matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+        && !entry.flags.intersects(
+            Flags::ASSUME_VALID | Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE | Flags::STAGE_MASK,
+        )
+}
+
+fn mode(entry: Option<&Entry>) -> &'static str {
+    match entry {
+        None => "000000",
+        Some(e) if e.mode == Mode::FILE_EXECUTABLE => "100755",
+        Some(_) => "100644",
+    }
+}
+
+fn logical_index(state: &State, cancel: &Cancellation) -> Option<Vec<u8>> {
+    let size = state.entries().len() * 52 + state.path_backing().len();
+    if size > 64 * 1024 * 1024 || state.is_sparse() || state.link().is_some() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(size);
+    for entry in state.entries() {
+        if !plain(entry) || cancel.canceled() {
+            return None;
+        }
+        let path = entry.path(state).as_bytes();
+        if path.ends_with(b"/.gitattributes") {
+            return None;
+        }
+        bytes.extend_from_slice(b"H ");
+        bytes.extend_from_slice(mode(Some(entry)).as_bytes());
+        bytes.push(b' ');
+        entry.id.write_hex_to(&mut bytes).ok()?;
+        bytes.extend_from_slice(b" 0\t");
+        bytes.extend_from_slice(path);
+        bytes.push(0);
+    }
+    Some(bytes)
+}
+
+#[derive(Default)]
+struct Changes {
+    tracked: BTreeMap<Vec<u8>, (char, char)>,
+    untracked: BTreeSet<Vec<u8>>,
+}
+
+impl Changes {
+    // Both indices are already sorted by Git path bytes. Walk once and
+    // allocate only for paths that differ. Never infer a rename.
+    fn staged(&mut self, base: &State, index: &State, cancel: &Cancellation) -> Option<()> {
+        let mut old = base.entries().iter().peekable();
+        let mut new = index.entries().iter().peekable();
+        let (mut added, mut deleted) = (false, false);
+        loop {
+            if cancel.canceled() {
+                return None;
+            }
+            let a = old.peek().map(|e| e.path(base).as_bytes());
+            let b = new.peek().map(|e| e.path(index).as_bytes());
+            let (path, code) = match (a, b) {
+                (None, None) => break,
+                (Some(a), Some(b)) if a == b => {
+                    let (a_entry, b_entry) = (old.next()?, new.next()?);
+                    if a_entry.id == b_entry.id && a_entry.mode == b_entry.mode {
+                        continue;
+                    }
+                    (a, 'M')
+                }
+                (Some(a), b) if b.is_none_or(|b| a < b) => {
+                    old.next()?;
+                    deleted = true;
+                    (a, 'D')
+                }
+                (_, Some(b)) => {
+                    new.next()?;
+                    added = true;
+                    (b, 'A')
+                }
+                _ => return None,
+            };
+            if added && deleted {
+                return None;
+            }
+            self.tracked.insert(path.to_vec(), (code, '.'));
+        }
+        Some(())
+    }
+
+    fn start_worktree(
+        repo: &Repository,
+        index: gix::worktree::Index,
+        cancel: &Cancellation,
+    ) -> Option<gix::status::index_worktree::Iter> {
+        // Bound the tracked-file scan even on high-core machines and keep
+        // small indexes on one worker.
+        let threads = (index.entries().len() / 2_000).clamp(1, 4);
+        repo.status(gix::progress::Discard)
+            .ok()?
+            .index(index.into())
+            .untracked_files(UntrackedFiles::Files)
+            .index_worktree_options_mut(|opts| opts.thread_limit = Some(threads))
+            .index_worktree_submodules(None)
+            .index_worktree_rewrites(None)
+            .should_interrupt_owned(cancel.interrupt())
+            .into_index_worktree_iter(std::iter::empty())
+            .ok()
+    }
+
+    fn worktree(
+        &mut self,
+        scan: gix::status::index_worktree::Iter,
+        cancel: &Cancellation,
+    ) -> Option<()> {
+        for item in scan {
+            let item = item.ok()?;
+            let path = item.rela_path().as_bytes();
+            let code = match item.summary() {
+                None => continue,
+                Some(Summary::Modified) => 'M',
+                Some(Summary::Removed) => 'D',
+                Some(Summary::Added)
+                    if matches!(&item, Item::DirectoryContents {entry, ..}
+                    if entry.disk_kind == Some(gix::dir::entry::Kind::File)) =>
+                {
+                    if path.ends_with(b"/.gitattributes") {
+                        return None;
+                    }
+                    self.untracked.insert(path.to_vec());
+                    continue;
+                }
+                _ => return None,
+            };
+            self.tracked.entry(path.to_vec()).or_insert(('.', '.')).1 = code;
+        }
+        (!cancel.canceled()).then_some(())
+    }
+
+    fn append(
+        self,
+        raw: &mut Vec<u8>,
+        base: &State,
+        index: &State,
+        root: &Path,
+        filemode: bool,
+    ) -> Option<()> {
+        let null_id = ObjectId::null(gix::hash::Kind::Sha1);
+        for (path, (x, y)) in self.tracked {
+            let a = base.entry_by_path(path.as_bstr());
+            let b = index.entry_by_path(path.as_bstr());
+            let worktree_mode = if y == 'D' || b.is_none() {
+                "000000"
+            } else if filemode && y == 'M' {
+                executable_mode(root, &path)?
+            } else {
+                mode(b)
+            };
+            write!(
+                raw,
+                "1 {x}{y} N... {} {} {worktree_mode} {} {} ",
+                mode(a),
+                mode(b),
+                a.map_or(null_id, |e| e.id),
+                b.map_or(null_id, |e| e.id)
+            )
+            .ok()?;
+            raw.extend_from_slice(&path);
+            raw.push(0);
+        }
+        for path in self.untracked {
+            raw.extend_from_slice(b"? ");
+            raw.extend_from_slice(&path);
+            raw.push(0);
+        }
+        (raw.len() <= 64 * 1024 * 1024).then_some(())
+    }
+}
+
+#[cfg(unix)]
+fn executable_mode(root: &Path, path: &[u8]) -> Option<&'static str> {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let file = root.join(std::ffi::OsStr::from_bytes(path));
+    let meta = file.symlink_metadata().ok()?;
+    meta.is_file()
+        .then_some(if meta.permissions().mode() & 0o100 == 0 {
+            "100644"
+        } else {
+            "100755"
+        })
+}
+#[cfg(not(unix))]
+fn executable_mode(_: &Path, _: &[u8]) -> Option<&'static str> {
+    None
+}
+
+pub(crate) fn observe(root: &Path, config: &[u8], display: bool) -> Option<Observation> {
+    let cancel = Cancellation::current().unwrap_or_default();
+    cancel.check().ok()?;
+    let settings = settings::Settings::parse(root, config)?;
+    let repo = settings.open(root)?;
+    let mut head = repo.head().ok()?;
+    let mut raw = settings.header(&repo, &head, display)?;
+    let _permit = Query::acquire().ok()?;
+    let id = head.peel_to_commit().ok()?.tree_id().ok()?.detach();
+    let index = repo.index().ok()?;
+    // repo.index() verifies the checksum against the opened file. Do not
+    // reopen its path: another client can atomically replace it meanwhile.
+    if index.checksum()?.is_null() {
+        return None;
+    }
+    index.verify_entries().ok()?;
+    // Git can fall back to an attributes blob from the index when there
+    // is no worktree file. We only validated the attributes on disk.
+    if index.entry_by_path(b".gitattributes".as_bstr()).is_some()
+        && !root.join(".gitattributes").is_file()
+    {
+        return None;
+    }
+    let bytes = logical_index(&index, &cancel)?;
+    let tree = base(&repo, id)?;
+    let mut changes = Changes::default();
+    changes.staged(&tree, &index, &cancel)?;
+    // gix starts the worktree producer when creating the iterator. Check
+    // the recovery tree against this exact index while the scan runs.
+    let scan = Changes::start_worktree(&repo, index.clone(), &cancel)?;
+    let verified_tree = if !display && !changes.tracked.is_empty() {
+        existing_tree(&repo, &index, &bytes, &cancel)
+    } else {
+        None
+    };
+    changes.worktree(scan, &cancel)?;
+    changes.append(&mut raw, &tree, &index, root, settings.filemode)?;
+    Some(Observation {
+        raw,
+        index: bytes,
+        verified_tree,
+    })
+}
+
+/// A previous write-tree often left a complete cache-tree in the index.
+/// The extension itself isn't evidence. Load its actual object and require
+/// exactly the paths, modes and object IDs in the verified logical index.
+fn existing_tree(
+    repo: &Repository,
+    index: &gix::worktree::Index,
+    expected: &[u8],
+    cancel: &Cancellation,
+) -> Option<String> {
+    let tree = index.tree()?;
+    if tree.num_entries? as usize != index.entries().len() || tree.id.is_null() {
+        return None;
+    }
+    let stored = repo.index_from_tree(&tree.id).ok()?;
+    (logical_index(&stored, cancel)? == expected).then(|| tree.id.to_string())
+}

@@ -2,7 +2,7 @@
 //! checkout. No existing repository writes share the transfer process group.
 use super::*;
 use std::io::{self, Read};
-use std::process::{Child, Command, Output};
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::{thread, time::Duration};
 
@@ -166,9 +166,9 @@ fn checkout(dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn transfer(process: Command, control: &CloneControl) -> Result<Output> {
+pub(super) fn transfer(mut process: Command, control: &CloneControl) -> Result<Output> {
     let (mut child, group) =
-        platform::start(process).context("Could not start the clone transfer")?;
+        crate::child::start(&mut process, false).context("Could not start the clone transfer")?;
     let stdout = child.stdout.take().context("Missing clone output")?;
     let stderr = child.stderr.take().context("Missing clone progress")?;
     thread::scope(|scope| -> Result<Output> {
@@ -196,86 +196,6 @@ pub(super) fn transfer(process: Command, control: &CloneControl) -> Result<Outpu
             stderr,
         })
     })
-}
-
-#[cfg(unix)]
-mod platform {
-    use super::*;
-    use std::os::unix::process::CommandExt;
-
-    pub(super) struct Group;
-
-    pub(super) fn start(mut cmd: Command) -> io::Result<(Child, Group)> {
-        Ok((cmd.process_group(0).spawn()?, Group))
-    }
-    impl Group {
-        pub(super) fn stop(&self, child: &mut Child) -> io::Result<()> {
-            let id = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-            if id <= 1 {
-                return Err(io::Error::other("Invalid transfer group"));
-            }
-            // SAFETY: this child leads its own group and hasn't been reaped.
-            // The numeric id cannot have been recycled for another process.
-            if unsafe { libc::kill(-id, libc::SIGKILL) } != 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(err);
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
-#[cfg(windows)]
-mod platform {
-    use super::*;
-    use std::os::windows::{
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::{ChildExt, CommandExt},
-    };
-    use windows_sys::Win32::System::{
-        JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject},
-        Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED, ResumeThread},
-    };
-
-    pub(super) struct Group(OwnedHandle);
-
-    pub(super) fn start(mut cmd: Command) -> io::Result<(Child, Group)> {
-        // Assign the launcher before it can start transports or Git helpers.
-        // An unnamed, non-inherited job owns only this one transfer.
-        // SAFETY: null name and attributes request an anonymous job with
-        // default security. The non-null result is owned exactly once.
-        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: successful CreateJobObjectW returns a fresh kernel handle.
-        let job = unsafe { OwnedHandle::from_raw_handle(job) };
-        let mut child = cmd
-            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
-            .spawn()?;
-        // SAFETY: all borrowed handles stay alive for both calls.
-        if unsafe {
-            AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0
-                || ResumeThread(child.main_thread_handle().as_raw_handle()) == u32::MAX
-        } {
-            let error = io::Error::last_os_error();
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
-        Ok((child, Group(job)))
-    }
-    impl Group {
-        pub(super) fn stop(&self, _: &mut Child) -> io::Result<()> {
-            // SAFETY: this is the private job created above, still owned by us.
-            if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        }
-    }
 }
 
 #[cfg(test)]

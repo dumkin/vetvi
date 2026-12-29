@@ -102,7 +102,7 @@ impl Vetvi {
     }
     pub fn toggle_file_view(&mut self, w: &Window, cx: &mut Context<Self>) {
         if self.t.reader.full.is_some() {
-            self.patch_seq += 1;
+            self.next_patch();
             self.leave_file_view();
             self.refresh_text_search(cx);
             self.highlight_patch(w, cx);
@@ -124,9 +124,10 @@ impl Vetvi {
         }
         let (old, _) = self.t.source_position(self.split);
         let cursor = target.line.saturating_sub(1);
-        self.patch_seq += 1;
+        self.next_patch();
         let seq = self.patch_seq;
-        self.worker(
+        self.read_worker(
+            &self.reads.patch,
             w,
             cx,
             move || {
@@ -217,9 +218,10 @@ impl Vetvi {
         let current = t.diff.row(self.split, t.cursor, t.right);
         let hunk = current.map_or(0, |l| l.hunk);
         let header = current.is_some_and(|l| l.kind == '@');
-        self.patch_seq += 1;
+        self.next_patch();
         let seq = self.patch_seq;
-        self.worker(
+        self.read_worker(
+            &self.reads.patch,
             w,
             cx,
             move || {
@@ -364,7 +366,8 @@ impl Vetvi {
                 .unwrap_or(item.path.as_bytes())
                 .to_vec();
             let seq = self.review_seq;
-            self.worker(
+            self.read_worker(
+                &self.reads.review,
                 w,
                 cx,
                 move || read::file_history_bytes(&root, "HEAD", &path, 500),
@@ -392,7 +395,8 @@ impl Vetvi {
             .and_then(|c| if old { c.from.clone() } else { c.to.clone() });
         let seq = self.patch_seq;
         if !annotate {
-            self.worker(
+            self.read_worker(
+                &self.reads.patch,
                 w,
                 cx,
                 move || {
@@ -418,7 +422,8 @@ impl Vetvi {
         let text = text.to_owned();
         let target = t.target_file(self.split);
         let added = matches!(file.status, 'A' | '?') || item.mode == Some(Mode::Untracked);
-        self.worker(
+        self.read_worker(
+            &self.reads.patch,
             w,
             cx,
             move || {

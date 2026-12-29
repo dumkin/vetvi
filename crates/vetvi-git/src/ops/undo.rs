@@ -435,7 +435,12 @@ pub(super) fn begin(git: &Git, op: &Operation, s: &Snapshot) -> Option<Start> {
     } else {
         None
     };
-    let before = endpoint(git, s, kind, file.as_deref(), None).ok()?;
+    let cached = if op.index_only() && !s.staged.is_empty() && s.builtin_index && !s.unmerged {
+        s.verified_tree.clone().map(Ok)
+    } else {
+        None
+    };
+    let before = endpoint(git, s, kind, file.as_deref(), cached).ok()?;
     Some(Start {
         kind,
         before,

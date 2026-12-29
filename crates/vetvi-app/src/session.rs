@@ -68,9 +68,7 @@ impl Vetvi {
         self.undo_notice = None;
         self.pending_changes = Default::default();
         self.locating = false;
-        self.seq += 1;
-        self.review_seq += 1;
-        self.patch_seq += 1;
+        self.next_session();
         self.ui_seq += 1;
         self.busy = false;
         self.preview = false;
@@ -252,6 +250,7 @@ impl Vetvi {
                     }
                     Ok(loc) => s.reload(loc, w, cx),
                     Err(e) => {
+                        s.t.pending_index = None;
                         s.preview = true;
                         s.t.health.fail_open(&e);
                         s.watcher = None;
@@ -264,9 +263,7 @@ impl Vetvi {
         trace_load("reload");
         self.pending_changes = Default::default();
         self.locating = false;
-        self.seq += 1;
-        self.review_seq += 1;
-        self.patch_seq += 1;
+        self.next_session();
         self.t.updates.refreshing = false;
         if self.edit_branch.take().is_some() {
             self.focus.focus(w, cx);
@@ -616,7 +613,8 @@ impl Vetvi {
         };
         let (path, key) = (self.t.path.clone(), self.t.key.clone());
         let (status, patch) = (self.status_seq, self.patch_seq);
-        self.worker(
+        self.read_worker(
+            &self.reads.patch,
             w,
             cx,
             move || {
@@ -639,11 +637,16 @@ impl Vetvi {
         );
     }
     pub fn read_status(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.writing() {
+            self.pending_changes.index = true;
+            return;
+        }
         let p = self.t.path.clone();
         let key = self.t.key.clone();
-        self.status_seq += 1;
+        self.next_status();
         let tick = self.status_seq;
-        self.worker(
+        self.read_worker(
+            &self.reads.status,
             w,
             cx,
             move || {
@@ -655,6 +658,7 @@ impl Vetvi {
                     match r {
                         Ok(status) => s.accept_status(status, w, cx),
                         Err(e) => {
+                            s.t.pending_index = None;
                             s.t.stale = true;
                             s.t.health.status = Some(format!("{e:#}"));
                         }
@@ -664,6 +668,7 @@ impl Vetvi {
         )
     }
     pub fn accept_status(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
+        self.t.pending_index = None;
         self.t.health.status = None;
         self.projects.update(&self.t.path, &status);
         self.t.work.insert(
@@ -728,6 +733,7 @@ impl Vetvi {
 
     pub fn start_graph(&mut self, w: &Window, cx: &mut Context<Self>) {
         trace_load("history");
+        std::mem::take(&mut self.reads.history).cancel();
         self.t.history.search = None;
         self.t.loading = true;
         self.t.nav.generation += 1;
@@ -744,7 +750,8 @@ impl Vetvi {
         }
         let walk = self.t.walk_spec();
         let page_size = self.prefs.page;
-        self.worker(
+        self.read_worker(
+            &self.reads.history,
             w,
             cx,
             move || {
@@ -842,7 +849,8 @@ impl Vetvi {
             None
         };
         self.t.loading = true;
-        self.worker(
+        self.read_worker(
+            &self.reads.history,
             w,
             cx,
             move || {
@@ -898,18 +906,25 @@ impl Vetvi {
             // next screen, then reap on a worker instead of the UI thread.
             // Navigation cancels the timer and any stale completion. To go
             // past the buffer we still replay and verify the exact prefix.
+            let token = self.reads.history.clone();
             self.t.retire = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
+                if token.canceled() {
+                    return;
+                }
                 let Ok(Some(mut walk)) = this.update(cx, |s, _| s.t.stream.take()) else {
                     return;
                 };
+                let request = token.clone();
                 let next = cx
                     .background_spawn(async move {
-                        let batch = walk.reserve().ok()?;
+                        let batch = request.run(|| walk.reserve()).ok()?;
                         Some((batch, !walk.finished()))
                     })
                     .await;
-                let _ = this.update(cx, |s, _| s.t.reserve = next);
+                if !token.canceled() {
+                    let _ = this.update(cx, |s, _| s.t.reserve = next);
+                }
             }));
         }
         self.append_rows(batch, w, cx, first);
@@ -1119,8 +1134,8 @@ impl Vetvi {
             self.read_status(w, cx);
             self.message.clear();
         }
-        self.review_seq += 1;
-        self.patch_seq += 1;
+        self.next_review();
+        self.next_patch();
         self.t.resume = None;
         self.t.collision = false;
         self.t.viewing = false;
@@ -1170,8 +1185,8 @@ impl Vetvi {
         self.t.linked = None;
         self.t.after_index = None;
         self.t.resume = None;
-        self.review_seq += 1;
-        self.patch_seq += 1;
+        self.next_review();
+        self.next_patch();
         let serial = self.review_seq;
         self.t.working = false;
         self.t.viewing = false;
@@ -1192,6 +1207,7 @@ impl Vetvi {
         self.t.review_loading = true;
         let path = self.t.path.clone();
         let cached = self.t.recent_commits.lookup(&req);
+        let token = self.reads.review.clone();
         cx.spawn_in(w, async move |this, cx| {
             let fetched = cached.is_none();
             let (detail, result) = if let Some((d, cmp)) = cached {
@@ -1207,9 +1223,14 @@ impl Vetvi {
                 {
                     return;
                 }
-                let (d, r) = cx
-                    .background_spawn(async move { read::review_with_details(&path, &req) })
-                    .await;
+                let Ok((d, r)) = cx
+                    .background_spawn(async move {
+                        token.run(|| Ok(read::review_with_details(&path, &req)))
+                    })
+                    .await
+                else {
+                    return;
+                };
                 (d, r.map(Arc::new))
             };
             let _ = this.update_in(cx, |s, w, cx| {
@@ -1305,7 +1326,7 @@ impl Vetvi {
         self.t.pan = 0;
         self.t.clear_patch();
         self.t.code = Default::default();
-        self.patch_seq += 1;
+        self.next_patch();
         let seq = self.patch_seq;
         let linked = self.t.linked.as_ref().map(|v| v.work.clone());
         if let Some(work) = &linked
@@ -1330,7 +1351,8 @@ impl Vetvi {
             .and_then(|c| self.t.recent_patches.lookup(c, index, ignore));
         let miss = cached.is_none();
         let reader = Arc::downgrade(&self.t.reader.pending);
-        self.worker(
+        self.read_worker(
+            &self.reads.patch,
             w,
             cx,
             move || {

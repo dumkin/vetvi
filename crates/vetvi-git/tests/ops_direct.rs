@@ -29,14 +29,14 @@ fn apply(r: &Fixture, op: Operation) -> Result<Status> {
     let events = activity::events(None);
     // One planning snapshot, one verification. Count actual commands rather
     // than relying on wall-clock thresholds on shared CI machines.
-    for command in ["ls-files", "config", "for-each-ref"] {
+    // The native reader needs neither ls-files nor status. Either side
+    // can independently fall back to the CLI for a special index.
+    let lists = events.iter().filter(|e| e.command == "ls-files").count();
+    assert!((directories..=2 + directories).contains(&lists));
+    for command in ["config", "for-each-ref"] {
         assert_eq!(
             events.iter().filter(|e| e.command == command).count(),
-            if command == "ls-files" {
-                2 + directories
-            } else {
-                2
-            },
+            2,
             "{command}"
         );
     }
@@ -51,6 +51,49 @@ fn apply(r: &Fixture, op: Operation) -> Result<Status> {
     assert_eq!(update.undo, ops::undo_status(root)?);
     assert!(update.undo.undo.is_some());
     Ok(update.status)
+}
+
+#[test]
+fn regular_stage_and_unstage_do_not_launch_status_or_list_the_index() -> Result<()> {
+    if !isolated(Some(
+        "regular_stage_and_unstage_do_not_launch_status_or_list_the_index",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("tracked", "original\n", "base");
+    fs::write(r.root().join("tracked"), "changed\n")?;
+    let loc = read::locate(r.root())?;
+    for (op, staged) in [
+        (Stage(vec!["tracked".into()]), true),
+        (Unstage(vec!["tracked".into()]), false),
+    ] {
+        let req = request(&r, op)?;
+        activity::clear(None);
+        let Attempt::Applied(_, Some(update)) = req.run(&loc, || Ok(()))? else {
+            anyhow::bail!("Missing index result");
+        };
+        let commands = activity::events(None)
+            .into_iter()
+            .map(|e| e.command)
+            .collect::<Vec<_>>();
+        assert!(
+            !commands.contains(&"ls-files") && !commands.contains(&"status"),
+            "{commands:?}"
+        );
+        assert_eq!(
+            commands.iter().filter(|c| **c == "write-tree").count(),
+            usize::from(staged),
+            "{commands:?}"
+        );
+        assert_eq!(update.status.files[0].staged(), staged);
+        assert_eq!(
+            r.git(&["show", ":tracked"]),
+            if staged { "changed" } else { "original" }
+        );
+        assert!(update.undo.undo.is_some());
+    }
+    Ok(())
 }
 
 #[test]

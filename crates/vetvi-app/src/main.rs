@@ -12,6 +12,7 @@ mod inspector;
 mod instance;
 mod keys;
 mod navigation;
+mod pending_index;
 mod preferences;
 mod profile;
 mod progress;
@@ -19,6 +20,7 @@ mod projects;
 mod publish;
 mod raster;
 mod reader;
+mod reads;
 mod resolution;
 mod resume;
 mod revision;
@@ -132,6 +134,7 @@ struct Tab {
     work_resume: Option<resume::Working>,
     restore_cursor: Option<(usize, Option<bool>)>,
     after_index: Option<commands::AfterIndex>,
+    pending_index: Option<pending_index::PendingIndex>,
     request: Option<Review>,
     comparison: Option<Arc<Comparison>>,
     updates: revision::Updates,
@@ -428,6 +431,7 @@ struct Vetvi {
     palette_scroll: UniformListScrollHandle,
     dialog_scroll: ScrollHandle,
     seq: u64,
+    reads: reads::Reads,
     review_seq: u64,
     status_seq: u64,
     patch_seq: u64,
@@ -570,6 +574,7 @@ impl Vetvi {
             palette_scroll: Default::default(),
             dialog_scroll: ScrollHandle::new(),
             seq: 0,
+            reads: Default::default(),
             review_seq: 0,
             status_seq: 0,
             patch_seq: 0,
@@ -744,18 +749,7 @@ impl Vetvi {
         work: impl FnOnce() -> Result<R> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<R>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let id = self.seq;
-        let task = cx.background_spawn(async move { work() });
-        cx.spawn_in(w, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |s, w, cx| {
-                if s.seq == id {
-                    done(s, result, w, cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach()
+        self.read_worker(&self.reads.session, w, cx, work, done)
     }
 }
 fn prepare_profile(path: Option<&Path>) -> Result<(Profile, Option<warm::Warm>)> {

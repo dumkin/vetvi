@@ -443,7 +443,32 @@ impl Tab {
         }
     }
     pub fn build_files(&mut self, tree: bool) {
-        let ex = &mut self.explorer;
+        let order = if tree {
+            FileOrder::Tree
+        } else {
+            FileOrder::Source
+        };
+        self.explorer
+            .build(&self.files, self.file, &self.progress, order);
+    }
+}
+
+pub(super) enum FileOrder {
+    Source,
+    Projected,
+    Tree,
+}
+
+impl Explorer {
+    pub(super) fn build(
+        &mut self,
+        files: &[FileItem],
+        current: usize,
+        progress: &progress::Progress,
+        layout: FileOrder,
+    ) {
+        let tree = matches!(layout, FileOrder::Tree);
+        let ex = self;
         ex.clear_files();
         ex.files.clear();
         ex.staged = 0;
@@ -452,17 +477,17 @@ impl Tab {
         ex.changes = Changes::default();
         // The inspector summarizes the entire comparison. Folder counts
         // below describe the paths that passed the review filter.
-        let mut order = Vec::with_capacity(self.files.len());
-        for (i, f) in self.files.iter().enumerate() {
+        let mut order = Vec::with_capacity(files.len());
+        for (i, f) in files.iter().enumerate() {
             ex.changes.add(f.status);
-            if self.progress.visible(i) {
+            if progress.visible(i) {
                 order.push(i);
             }
         }
-        if tree {
+        if !matches!(layout, FileOrder::Source) {
             order.sort_by(|&a, &b| {
-                let x = &self.files[a];
-                let y = &self.files[b];
+                let x = &files[a];
+                let y = &files[b];
                 let rank = |f: &FileItem| match f.section() {
                     "Conflicts" => 0,
                     "Unstaged" => 1,
@@ -470,14 +495,18 @@ impl Tab {
                     "Staged" => 3,
                     _ => 4,
                 };
-                rank(x)
-                    .cmp(&rank(y))
-                    .then_with(|| x.path.split('/').cmp(y.path.split('/')))
+                rank(x).cmp(&rank(y)).then_with(|| {
+                    if tree {
+                        x.path.split('/').cmp(y.path.split('/'))
+                    } else {
+                        x.path.cmp(&y.path)
+                    }
+                })
             });
         }
         let mut heads: Vec<usize> = vec![];
         'files: for i in order {
-            let f = &self.files[i];
+            let f = &files[i];
             match f.index_action() {
                 Some("Stage") => ex.unstaged += 1,
                 Some("Unstage") => ex.staged += 1,
@@ -530,15 +559,17 @@ impl Tab {
         ex.pos = ex
             .files
             .iter()
-            .position(|r| matches!(r,FileRow::File(i,_) if *i==self.file))
+            .position(|r| matches!(r,FileRow::File(i,_) if *i==current))
             .or_else(|| {
-                let file = self.files.get(self.file)?;
+                let file = files.get(current)?;
                 ex.files.iter().position(|row| {
                     matches!(row, FileRow::Heading { key, .. } if ex.folded.contains(key) && file.in_folder(key))
                 })
             })
             .unwrap_or(0);
     }
+}
+impl Tab {
     pub fn fold_folders(&mut self, collapse: bool) {
         // The working tree and a review share the panel, but have independent
         // folder keys. Keep section headings visible even when collapsing.

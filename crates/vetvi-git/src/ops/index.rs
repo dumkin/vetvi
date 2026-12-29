@@ -231,6 +231,10 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Res
     })
 }
 
+pub(super) fn filters(git: &Git, input: &[u8]) -> Result<Vec<u8>> {
+    git.read_cmd(&Cmd::new(&["check-attr", "--stdin", "-z", "filter"]).input(input))
+}
+
 pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     use Operation::*;
     Ok(match op {
@@ -330,9 +334,16 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             }
             cmd = cmd.pathspecs(paths.iter().filter(|p| !omit.contains(*p)))?;
             if matches!(op, Stage(_)) {
-                let attrs = git.read_cmd(
-                    &Cmd::new(&["check-attr", "--stdin", "-z", "filter"]).input(&cmd.input),
-                )?;
+                // Recheck if a file/directory replacement narrowed the pathspec.
+                let checked;
+                let attrs = if omit.is_empty()
+                    && let Some(attrs) = &s.stage_filters
+                {
+                    attrs
+                } else {
+                    checked = filters(git, &cmd.input)?;
+                    &checked
+                };
                 let plain = attrs
                     .split(|&b| b == 0)
                     .skip(2)

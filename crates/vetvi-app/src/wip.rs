@@ -199,10 +199,11 @@ impl Vetvi {
             self.message = "Open that worktree to review trust first.".into();
             return;
         }
-        self.review_seq += 1;
+        self.next_review();
         let seq = self.review_seq;
         let request = work.clone();
-        self.worker(
+        self.read_worker(
+            &self.reads.review,
             w,
             cx,
             move || {
@@ -224,7 +225,7 @@ impl Vetvi {
                         let work = Work::new(&work.path, &work.root, &work.key, &status);
                         s.save_review();
                         s.leave_file_view();
-                        s.patch_seq += 1;
+                        s.next_patch();
                         s.t.resume = None;
                         s.t.selection = None;
                         s.t.comparison = None;

@@ -46,7 +46,7 @@ python3 -B scripts/keyboard_linux.py --binary target/release/vetvi --output targ
 
 The script starts a private Xvfb display, profile and disposable `demo` for each route. Wayland runs through nested Weston. Use `--mode x11` or `--mode wayland` to run one route, or `--delay 4` for slower machines. Inspect the four PNGs per route for the trust prompt, graph, selected commit and split diff of `crates/app/src/files.rs` with two added lines. The log records the keys. The JSON records the executable hash and checks for repository changes. A successful capture still needs visual review.
 
-The second script requires `xclip` too. It uses a private X11 display and clipboard. It moves the cursor to a different branch, checks the copied tip and rename field, searches for **Delete branch** and cancels the confirmation bar. The graph must still point at the original commit. The script also captures modifier hints, holds down the review key and compares the committed file, index and working copy byte for byte. A second commit waits in a test hook while its tab closes and a file in an independent repository is staged. The test checks the commit count, branch, draft and active tab after the hook exits.
+The second script requires `xclip` too. It uses a private X11 display and clipboard. It moves the cursor to a different branch, checks the copied tip and rename field, searches for **Delete branch** and cancels the confirmation bar. The graph must still point at the original commit. The Git wrapper pauses one patch request for 20 seconds. Pressing Escape must stop its producer within five seconds, leave the checkout unchanged and allow the next preview to open. The script also captures modifier hints, holds down the review key and compares the committed file, index and working copy byte for byte. A second commit waits in a test hook while its tab closes and a file in an independent repository is staged. The test checks the commit count, branch, draft and active tab after the hook exits.
 
 The same run uses an artificial credential marker in hook output and a rejected clone URL. The test checks Git arguments, the profile, diagnostic output and the copied activity log. An isolated Git wrapper counts calls in the fixture directory across Forget repository, refresh and a second trust prompt. The CLI used to verify Git state runs outside that wrapper. Inspect frames 14–17 for the rejection, activity, confirmation and new trust prompt.
 
@@ -119,13 +119,16 @@ Use a release build on an otherwise idle desktop. Each run creates a private pro
 ./scripts/smoke-ui.ps1 -IndexCycles 50 -IndexFiles 1 -Output target/qa/index-small
 ./scripts/smoke-ui.ps1 -IndexCycles 50 -IndexFiles 10001 -Output target/qa/index-large
 ./scripts/smoke-ui.ps1 -IndexCycles 50 -IndexFiles 10001 -IndexConfig FsCacheLfs -Output target/qa/index-windows
+./scripts/smoke-ui.ps1 -IndexCycles 1 -IndexRollback -Output target/qa/index-rollback
 ```
 
-Each cycle sends **S** and **U** to the test window. The timer stops when Windows UI Automation reports the file in the requested group. This includes polling overhead and cannot measure physical display time. After each sample the script checks staged paths, indexed bytes and working bytes through an independent read. The final check compares HEAD, branch, non-recovery refs, index and working changes with the initial state.
+Each cycle sends **S** and **U** to the test window. The `feedback_ms` column measures the first appearance of the requested group in Windows UI Automation, including a pending preview. The `ms` column measures the confirmed group after the pending marker clears. Both include polling overhead. Neither measures physical display time. On builds without a preview the two observations coincide. After each sample the script checks staged paths, indexed bytes and working bytes through an independent read. The final check compares HEAD, branch, non-recovery refs, index and working changes with the initial state.
 
-Keep `staging.csv`, `capture.json` and any failures together. Alternate build order and compare each direction separately. The file counts include the edited file. System and user Git configuration are disabled for this test.
+`-IndexRollback` first holds a new temporary `index.lock` in the generated checkout. The test requires a pending move, a return to Unstaged, unchanged index contents and a successful retry after the lock closes. This attempt is outside the timing samples.
 
-The default `Minimal` profile leaves optional settings unset. `FsCacheLfs` gives the app an isolated config with `core.fscache=true` and the Git LFS clean, smudge and process settings. This measures ordinary files on a system with LFS configured. No files are attributed to LFS and no server is involved.
+Keep `staging.csv`, `capture.json` and any failures together. Alternate build order and compare each direction separately. The file counts include the edited file. The test disables system and user Git configuration.
+
+The default `Minimal` profile leaves optional settings unset. `FsCacheLfs` sets `core.fscache=true`, declares Git LFS clean, smudge and process drivers, and adds an isolated global ignore file and diff-only attributes. This measures ordinary files on a system with LFS configured. No test file uses an LFS filter or requires a server.
 
 ### Git service timings
 
@@ -138,7 +141,7 @@ cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact integration_timings --nocapture
 ```
 
-The index test starts with a loaded status and times the desktop's immediate write through recovery recording and the next file list. It covers a single file, a selected line, an entire hunk and a 100-file batch. Set `VETVI_INDEX_FILES` to add up to 100,000 unchanged tracked files. Set `VETVI_INDEX_BATCH_SIZE` to change how many files are staged at once (2 to 10,000, including one modified file). Each independent Git check runs outside the timer.
+The index test starts with a loaded status and times the desktop's immediate write through recovery recording and the next file list. It covers a single file, a selected line, an entire hunk and a 100-file batch. Set `VETVI_INDEX_FILES` to add up to 100,000 unchanged tracked files. Set `VETVI_INDEX_BATCH_SIZE` to change how many files are staged at once (2 to 10,000, including one modified file). Set `VETVI_INDEX_FSCACHE_LFS=1` to declare the same filesystem cache and LFS settings in the test profile. `status_after_*` measures a separate status read after the write. The independent Git checks and this extra read run outside the write timer.
 
 Report the first bulk Stage separately from later cycles. The first run writes new Git objects. Unstage restores the index but leaves the objects available, so a repeated Stage measures a different workload. Run each build in a fresh checkout of the fixture and keep its first sample.
 

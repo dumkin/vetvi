@@ -45,7 +45,12 @@ fn working_patch(root: &Path, mode: WorktreeMode, file: &read::StatusFile) -> Re
 #[test]
 #[ignore = "serial staging benchmark, run separately"]
 fn index_timings() -> Result<()> {
-    if !isolated(Some("index_timings")) {
+    let config = if std::env::var_os("VETVI_INDEX_FSCACHE_LFS").is_some() {
+        "[core]\n\tfscache = true\n[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n"
+    } else {
+        ""
+    };
+    if !isolated_with_config(Some("index_timings"), "file", config) {
         return Ok(());
     }
     let repetitions = std::env::var("VETVI_REPETITIONS")
@@ -106,7 +111,8 @@ fn index_timings() -> Result<()> {
                     ensure!(update.undo.undo.is_some());
                     Ok(update.status)
                 })?;
-                ensure!(status.same_changes(&read::status(root)?));
+                let reread = sample(i, &format!("status_after_{label}"), || read::status(root))?;
+                ensure!(status.same_changes(&reread));
                 ensure!(status.files.iter().filter(|f| f.staged()).count() == staged);
                 ensure!(fx.git(&["diff", "--cached", "--name-only"]).lines().count() == staged);
                 ensure!(fs::read_to_string(root.join(path))? == working);

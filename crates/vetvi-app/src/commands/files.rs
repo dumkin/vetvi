@@ -295,7 +295,7 @@ impl Vetvi {
             self.t.viewing = false;
             self.t.clear_patch();
             self.t.collision = false;
-            self.patch_seq += 1;
+            self.next_patch();
         }
         self.t.file = target.index;
         self.t.explorer.pos = target.pos;

@@ -11,6 +11,7 @@ publish.workspace = true
 
 anyhow.workspace = true
 vetvi-core.workspace = true
+gix = { version = "0.90", default-features = false, features = ["status", "sha1", "parallel"] }
 tempfile.workspace = true
 sha2.workspace = true
 unicode-normalization = "0.1"

@@ -4,7 +4,11 @@ use std::{
     io::{BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
-    sync::{Condvar, Mutex, OnceLock, mpsc},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
 };
 
@@ -18,15 +22,73 @@ const MAX_QUERIES: usize = 4;
 static QUERIES: Mutex<usize> = Mutex::new(0);
 static AVAILABLE: Condvar = Condvar::new();
 
+/// Shared by the synchronous reads for one view generation. A signal is
+/// permanent: a new request gets a new token, even for the same file.
+#[derive(Clone, Default)]
+pub struct Cancellation {
+    canceled: Arc<AtomicBool>,
+    // A parallel iterator may temporarily set and restore its interrupt
+    // flag when dropped early. It cannot clear the request's permanent bit.
+    interrupt: Arc<AtomicBool>,
+}
+
+thread_local! {
+    static CURRENT: std::cell::RefCell<Option<Cancellation>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Cancellation {
+    pub fn cancel(&self) {
+        self.canceled.store(true, Ordering::Release);
+        self.interrupt.store(true, Ordering::Release);
+        // Pair the wakeup with the waiter's predicate. Never hold this
+        // short lock across a spawn, a file read or waiting for a child.
+        let _guard = QUERIES.lock().unwrap_or_else(|e| e.into_inner());
+        AVAILABLE.notify_all();
+    }
+    pub fn canceled(&self) -> bool {
+        self.canceled.load(Ordering::Acquire)
+    }
+    pub fn check(&self) -> Result<()> {
+        ensure!(!self.canceled(), "Read canceled");
+        Ok(())
+    }
+    /// Use only around synchronous work on a worker thread. Do not carry
+    /// the thread-local binding across an await or into a write.
+    pub fn run<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        struct Restore(Option<Cancellation>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.replace(self.0.take());
+            }
+        }
+        self.check()?;
+        let _restore = Restore(CURRENT.replace(Some(self.clone())));
+        let result = read();
+        self.check()?;
+        result
+    }
+    pub(super) fn current() -> Option<Self> {
+        CURRENT.with_borrow(Clone::clone)
+    }
+    pub(super) fn interrupt(&self) -> Arc<AtomicBool> {
+        self.interrupt.clone()
+    }
+}
+
+fn canceled() -> bool {
+    CURRENT.with_borrow(|v| v.as_ref().is_some_and(Cancellation::canceled))
+}
+
 pub(super) struct Query;
 impl Query {
-    pub fn acquire() -> Self {
+    pub fn acquire() -> Result<Self> {
         let count = QUERIES.lock().unwrap_or_else(|e| e.into_inner());
         let mut count = AVAILABLE
-            .wait_while(count, |n| *n >= MAX_QUERIES)
+            .wait_while(count, |n| *n >= MAX_QUERIES && !canceled())
             .unwrap_or_else(|e| e.into_inner());
+        ensure!(!canceled(), "Read canceled");
         *count += 1;
-        Self
+        Ok(Self)
     }
 }
 impl Drop for Query {
@@ -112,7 +174,7 @@ pub(super) fn worktree_command(root: &Path) -> Result<(Command, bool)> {
 
 /// Use the complete config read for the just-finished write, never an older
 /// list of drivers. The same overrides apply as for a standalone status.
-pub(super) fn from_config(root: &Path, config: &[u8]) -> Result<(Command, bool)> {
+pub(crate) fn from_config(root: &Path, config: &[u8]) -> Result<(Command, bool)> {
     filtered_command(
         root,
         config
@@ -155,6 +217,7 @@ fn filtered_command<'a>(
 /// of stdout so a long list of tips cannot deadlock a graph walk.
 pub(super) struct Pipe {
     child: Child,
+    group: crate::child::Group,
     output: Option<BufReader<ChildStdout>>,
     input: Option<JoinHandle<std::io::Result<()>>>,
     diagnostic: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
@@ -165,11 +228,13 @@ pub(super) struct Pipe {
 
 impl Pipe {
     pub fn start(command: &mut Command, input: Option<Vec<u8>>) -> Result<Self> {
+        ensure!(!canceled(), "Read canceled");
         if input.is_some() {
             command.stdin(Stdio::piped());
         }
         let trace = crate::activity::Span::begin(command);
-        let mut child = command.spawn().context("Could not start Git")?;
+        let (mut child, group) =
+            crate::child::start(command, true).context("Could not start Git")?;
         let output = BufReader::new(child.stdout.take().context("No Git output stream")?);
         let mut err = child.stderr.take().context("No Git error stream")?;
         let diagnostic = Some(thread::spawn(move || {
@@ -188,6 +253,7 @@ impl Pipe {
         };
         Ok(Self {
             child,
+            group,
             input,
             diagnostic,
             output: Some(output),
@@ -196,15 +262,25 @@ impl Pipe {
             trace,
         })
     }
-    pub fn output(&mut self) -> Result<&mut BufReader<ChildStdout>> {
-        self.output.as_mut().context("Git output stream was closed")
+    pub fn read<T: Send>(
+        &mut self,
+        read: impl FnOnce(&mut BufReader<ChildStdout>) -> Result<T> + Send,
+    ) -> Result<T> {
+        match Cancellation::current() {
+            Some(token) => self.read_cancelable(|| token.canceled(), read),
+            None => read(
+                self.output
+                    .as_mut()
+                    .context("Git output stream was closed")?,
+            ),
+        }
     }
 
     /// A path-limited history can spend minutes without emitting a single row.
     /// Watch cancellation independently from the blocking pipe reader.
     pub fn read_cancelable<T: Send>(
         &mut self,
-        canceled: impl Fn() -> bool,
+        stopped: impl Fn() -> bool,
         read: impl FnOnce(&mut BufReader<ChildStdout>) -> Result<T> + Send,
     ) -> Result<T> {
         let mut output = self.output.take().context("Git output stream was closed")?;
@@ -215,11 +291,11 @@ impl Pipe {
                 let _ = send.send((output, result));
             });
             loop {
-                if canceled() {
+                if stopped() || canceled() {
                     self.stop();
-                    bail!("Search canceled");
+                    bail!("Read canceled");
                 }
-                match recv.recv_timeout(std::time::Duration::from_millis(60)) {
+                match recv.recv_timeout(std::time::Duration::from_millis(12)) {
                     Ok((output, result)) => {
                         // Keep unread buffered bytes when a cancelable read
                         // only waits for the first page of a long history.
@@ -237,7 +313,7 @@ impl Pipe {
         // Close the read end *before* joining stderr so a blocked writer also
         // sees the closed pipe and exits on cancellation.
         self.output.take();
-        if !self.reaped {
+        if !self.reaped && self.group.stop(&mut self.child).is_err() {
             let _ = self.child.kill();
         }
     }
@@ -263,10 +339,33 @@ impl Pipe {
             let _ = sender.try_send(self);
         }
     }
+    // A launcher can close stdout before exiting. Remain interruptible
+    // through that last wait, while the child still owns its process ID.
+    fn wait(&mut self) -> Result<std::process::ExitStatus> {
+        let Some(token) = Cancellation::current() else {
+            return Ok(self.child.wait()?);
+        };
+        loop {
+            token.check()?;
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(status);
+            }
+            #[cfg(unix)]
+            thread::sleep(std::time::Duration::from_millis(1));
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::System::Threading::WaitForSingleObject;
+                // SAFETY: the child owns this process handle throughout the wait.
+                unsafe { WaitForSingleObject(self.child.as_raw_handle(), 12) };
+            }
+        }
+    }
+
     pub fn finish(&mut self, allowed: &[i32]) -> Result<i32> {
-        let status = self.child.wait()?;
-        self.trace.finish(status.code());
+        let status = self.wait()?;
         self.reaped = true;
+        self.trace.finish(status.code());
         let err = self
             .diagnostic
             .take()
@@ -331,13 +430,16 @@ pub(super) fn capture(
     limit: usize,
     allowed: &[i32],
 ) -> Result<Output> {
-    let _query = Query::acquire();
+    let _query = Query::acquire()?;
     let mut pipe = Pipe::start(command, input)?;
     let mut bytes = vec![];
-    pipe.output()?
-        .by_ref()
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    pipe.read(|output| {
+        output
+            .by_ref()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(())
+    })?;
     let truncated = bytes.len() > limit;
     let code = if truncated {
         bytes.truncate(limit);
@@ -405,5 +507,91 @@ fn pipes_drain_both_outputs_while_input_is_blocked() -> Result<()> {
     let result = capture(&mut cmd, Some(vec![b'@'; SIZE]), 4096, &[0])?;
     assert!(result.truncated && result.code == -1);
     assert_eq!(result.bytes.len(), 4096);
+    Ok(())
+}
+
+#[test]
+fn superseded_requests_do_not_start_and_scopes_do_not_leak() -> Result<()> {
+    let previous = Cancellation::default();
+    let next = Cancellation::default();
+    next.run(|| {
+        previous.cancel();
+        previous.interrupt().store(false, Ordering::Release);
+        assert!(
+            previous
+                .run::<()>(|| panic!("ran an obsolete read"))
+                .is_err()
+        );
+        let inner = Cancellation::default();
+        assert!(
+            inner
+                .run(|| {
+                    inner.cancel();
+                    assert!(Query::acquire().is_err());
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(!canceled());
+        Ok(())
+    })?;
+    assert!(Cancellation::current().is_none());
+    Ok(())
+}
+
+#[test]
+fn cancellation_interrupts_a_blocked_reader_and_reaps_the_producer() -> Result<()> {
+    use std::time::{Duration, Instant};
+    const CHILD: &str = "VETVI_TEST_READ_CANCEL";
+    const TEST: &str =
+        "read::process::cancellation_interrupts_a_blocked_reader_and_reaps_the_producer";
+    if std::env::var_os(CHILD).is_some() {
+        std::io::stdout().write_all(b"ready\n")?;
+        std::io::stdout().flush()?;
+        thread::sleep(Duration::from_secs(20));
+        return Ok(());
+    }
+    for drain_output in [true, false] {
+        let request = Cancellation::default();
+        let (tx, rx) = mpsc::channel();
+        let worker = request.clone();
+        let running = thread::spawn(move || {
+            worker.run(|| {
+                let mut cmd = Command::new(std::env::current_exe()?);
+                cmd.args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, "1")
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let mut pipe = Pipe::start(&mut cmd, None)?;
+                pipe.read(|out| {
+                    use std::io::BufRead;
+                    let mut line = String::new();
+                    while out.read_line(&mut line)? > 0 {
+                        if line.trim_end().ends_with("ready") {
+                            if drain_output {
+                                tx.send(())?;
+                            }
+                            break;
+                        }
+                        line.clear();
+                    }
+                    if drain_output {
+                        std::io::copy(out, &mut std::io::sink())?;
+                    }
+                    Ok(())
+                })?;
+                if !drain_output {
+                    tx.send(())?;
+                }
+                pipe.finish(&[0])?;
+                Ok(())
+            })
+        });
+        rx.recv_timeout(Duration::from_secs(15))?;
+        let start = Instant::now();
+        request.cancel();
+        assert!(running.join().unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
     Ok(())
 }

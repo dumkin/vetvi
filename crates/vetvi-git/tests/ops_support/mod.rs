@@ -31,6 +31,7 @@ pub fn isolated_with_config(test: Option<&str>, protocols: &str, extra_config: &
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", config)
         .env("GIT_ALLOW_PROTOCOL", protocols)
         .env("GIT_TERMINAL_PROMPT", "0")

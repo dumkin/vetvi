@@ -397,6 +397,13 @@ impl Vetvi {
     fn index_bar(&self, c: Paint, cx: &Context<Self>) -> Div {
         let t = &self.t;
         let mut bar = line().gap_1();
+        if let Some(pending) = &t.pending_index {
+            return bar
+                .h(px(28.))
+                .text_color(rgb(c.link))
+                .child(icon("refresh-cw"))
+                .child(txt(pending.label));
+        }
         if t.stale {
             bar = bar.child(tool("refresh-cw", "Refresh", "Refresh", c, cx));
         } else if !t.collision && t.selection_collides() {
@@ -894,10 +901,12 @@ impl Vetvi {
             panel = panel.child(details);
         }
         let pending_files = t.pending_files(self.preview);
+        let (display, _) = t.displayed_files(self.tree);
+        let updating = t.pending_index.is_some();
         let count = if pending_files.is_some() {
             String::new()
         } else if t.working {
-            format!("{} staged", t.explorer.staged)
+            format!("{} staged", display.staged)
         } else if t.progress.reviewed == 0 && t.progress.changed == 0 {
             format!(
                 "{} {}",
@@ -920,6 +929,7 @@ impl Vetvi {
             );
         }
         let bulk = t.working
+            && !updating
             && !t.stale
             && !t.collision
             && t.status.as_ref().is_some_and(|s| s.collisions.is_empty());
@@ -1023,18 +1033,19 @@ impl Vetvi {
         } else {
             let entries = uniform_list(
                 "files",
-                t.explorer.files.len(),
+                display.files.len(),
                 cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                    let (display, items) = s.t.displayed_files(s.tree);
+                    let updating = s.t.pending_index.is_some();
                     range
                         .filter_map(|pos| {
                             use explorer::FileRow::*;
-                            let row = s.t.explorer.files.get(pos)?;
+                            let row = display.files.get(pos)?;
                             let selected = if s.t.working && !s.t.explorer.selected_files.is_empty()
                             {
                                 matches!(row,File(i,_) if s.t.explorer.selected_files.contains(i))
                             } else {
-                                s.t.explorer.pos == pos
-                                    && (s.t.viewing || s.t.focus == Focus::Files)
+                                display.pos == pos && (s.t.viewing || s.t.focus == Focus::Files)
                             };
                             let (a, depth) = match row {
                                 Heading { key, depth, .. } => (Action::Folder(key.clone()), *depth),
@@ -1059,29 +1070,35 @@ impl Vetvi {
                                     .group_hover(group.clone(), |v| v.opacity(1.))
                                     .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
                             };
-                            let entry = button(("file-row", pos), a, c, cx)
-                                .role(Role::TreeItem)
-                                .aria_selected(selected)
-                                .when(c.reader, |v| {
-                                    v.accessibility_id(format!("inspector.file.{pos}"))
-                                })
-                                .when(
-                                    c.focus == Some(Focus::Files) && s.t.explorer.pos == pos,
-                                    |v| {
-                                        v.aria_active_descendant()
-                                            .relative()
-                                            .child(context::anchor(cx))
-                                    },
-                                )
-                                .group(group.clone())
-                                .rounded_none()
-                                .h(px(s.density))
-                                .w_full()
-                                .pl(px(indent))
-                                .when(s.file_target.as_ref().is_some_and(|f| f.pos == pos), |v| {
-                                    v.bg(rgb(c.hover))
-                                })
-                                .when(selected, |v| v.bg(rgb(c.select)));
+                            // A projected row is not a Git action target. Its position
+                            // may differ from the authoritative list behind it.
+                            let entry = if updating {
+                                line().id(("file-row", pos)).gap(px(6.)).px(px(8.))
+                            } else {
+                                button(("file-row", pos), a, c, cx)
+                            }
+                            .role(Role::TreeItem)
+                            .aria_selected(selected)
+                            .when(c.reader, |v| {
+                                v.accessibility_id(format!("inspector.file.{pos}"))
+                            })
+                            .when(
+                                c.focus == Some(Focus::Files) && display.pos == pos && !updating,
+                                |v| {
+                                    v.aria_active_descendant()
+                                        .relative()
+                                        .child(context::anchor(cx))
+                                },
+                            )
+                            .group(group.clone())
+                            .rounded_none()
+                            .h(px(s.density))
+                            .w_full()
+                            .pl(px(indent))
+                            .when(s.file_target.as_ref().is_some_and(|f| f.pos == pos), |v| {
+                                v.bg(rgb(c.hover))
+                            })
+                            .when(selected, |v| v.bg(rgb(c.select)));
                             Some(match row {
                                 Heading {
                                     key,
@@ -1092,7 +1109,11 @@ impl Vetvi {
                                 } => {
                                     let section = !key.contains('/');
                                     let summary = changes::description(*changes, c);
-                                    let description = format!("{title} · {summary}");
+                                    let description = if updating {
+                                        format!("{title} · {summary} · Pending")
+                                    } else {
+                                        format!("{title} · {summary}")
+                                    };
                                     entry
                                         .aria_label(description.clone())
                                         .tooltip(move |w, cx| {
@@ -1115,6 +1136,7 @@ impl Vetvi {
                                         .child(fill())
                                         .when(
                                             s.t.working
+                                                && !updating
                                                 && !s.t.stale
                                                 && !*collision
                                                 && !key.starts_with("Conflicts"),
@@ -1139,7 +1161,8 @@ impl Vetvi {
                                 }
                                 File(i, _) => {
                                     let i = *i;
-                                    let item = s.t.files.get(i)?;
+                                    let item = items.get(i)?;
+                                    let moving = updating && s.t.files.get(i) != Some(item);
                                     entry
                                         .aria_label(s.t.file_label(item))
                                         .when(c.reader, |v| {
@@ -1159,13 +1182,22 @@ impl Vetvi {
                                                 v.aria_description(format!("{state} · {change}"))
                                             }
                                         })
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(move |s, _, w, cx| {
-                                                s.file_menu(Some((i, pos)), w, cx);
-                                            }),
-                                        )
+                                        .when(!updating, |v| {
+                                            v.on_mouse_down(
+                                                MouseButton::Right,
+                                                cx.listener(move |s, _, w, cx| {
+                                                    s.file_menu(Some((i, pos)), w, cx);
+                                                }),
+                                            )
+                                        })
                                         .child(changes::file(&s.t, item, s.tree, pos, c))
+                                        .when(moving, |v| {
+                                            v.child(
+                                                line()
+                                                    .text_color(rgb(c.link))
+                                                    .child(icon("file-clock")),
+                                            )
+                                        })
                                         .when(s.marked(i) || s.t.progress.changed(i), |v| {
                                             let limited = s.t.progress.limits(i).is_some();
                                             v.child(
@@ -1184,7 +1216,10 @@ impl Vetvi {
                                         })
                                         .when_some(
                                             item.index_action().filter(|_| {
-                                                s.t.working && !s.t.stale && !item.collision
+                                                s.t.working
+                                                    && !updating
+                                                    && !s.t.stale
+                                                    && !item.collision
                                             }),
                                             |v, cmd| {
                                                 v.child(quick(
@@ -1248,7 +1283,16 @@ impl Vetvi {
                     )
                     .child(fill()),
             );
-            if has || self.amend {
+            if updating {
+                area = area.child(
+                    line()
+                        .h(px(28.))
+                        .justify_center()
+                        .bg(rgb(c.bg))
+                        .text_color(rgb(c.muted))
+                        .child("Commit"),
+                );
+            } else if has || self.amend {
                 let count = t.explorer.staged;
                 let title = if self.amend {
                     format!("Review amend · {}", t.branch())

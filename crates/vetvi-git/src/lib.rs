@@ -4,6 +4,7 @@ use std::{
     sync::OnceLock,
 };
 pub mod activity;
+mod child;
 pub mod ops;
 pub mod read;
 static GIT: OnceLock<PathBuf> = OnceLock::new();

@@ -2,7 +2,7 @@
 
 English · [Russian](architecture.ru.md)
 
-The native Rust process owns GPUI windows, repository sessions and the local profile. The installed Git CLI performs Git operations. Core and UI exchange typed messages in memory. The app runs without a browser engine, local HTTP server, background service or account. This document describes the 1.0 design.
+The native Rust process owns GPUI windows, repository sessions and the local profile. The installed Git CLI performs all Git writes and most reads. Core and UI exchange typed messages in memory. The app runs without a browser engine, local HTTP server, background service or account. This document describes the 1.0 design.
 
 ## Code boundaries
 
@@ -18,7 +18,9 @@ Start with modules inside these crates and a closed set of typed core requests a
 
 Keep [GPUI versions](https://gpui.rs/docs/reference/versioning/) compatible. Check duplicates with `cargo tree -d`. Use the framework's layout, events and rendering for components, including custom graph elements.
 
-Use the Git CLI first. If matched measurements show material process startup or object access cost, test batching. A separate [gix](https://docs.rs/gix/latest/gix/revision/walk/enum.Sorting.html) read experiment can compare first-result latency, memory and equivalence across platforms. Require demonstrated benefit and a CLI fallback. Keep writes in Git.
+For ordinary SHA-1 worktrees, `vetvi-git` uses [gix](https://docs.rs/gix/0.90.0/gix/status/index.html) to read the index and compare it with HEAD and the working files in process. Git supplies effective settings, repository identity and references. The reader opens the live index for each observation. It can retain one immutable HEAD tree and one pair of upstream counts by object ID. Conflicts, renames, submodules, custom filters, unsupported settings and native read failures fall back to the CLI. The native reader cannot launch filter drivers. Undo accepts a cached tree only after checking the object against the entire logical index.
+
+The inspector can preview an unambiguous file move while the writer verifies the request. Pending rows have no action targets. The preview never authorizes a write or updates the recovery journal. An error or a request for review removes the preview. A verified observation replaces it on success. Session, status, history, comparison and file reads have separate cancellation tokens. Replacing a request cancels queued reads, interrupts native scans and stops the old read process group. Writes stay outside those groups.
 
 ## Identity and ownership
 

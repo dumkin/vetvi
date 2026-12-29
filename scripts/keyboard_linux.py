@@ -90,6 +90,9 @@ def exercise(binary, output, pause, cycles=0):
         "#!/bin/sh\n"
         f'case "$*" in *{marker}*) touch "$HOME/exposed"; exit 1;; esac\n'
         'if [ "$PWD" = "$HOME/keyboard" ]; then echo x >> "$HOME/calls"; fi\n'
+        'if [ -f "$HOME/block-patch" ]; then\n'
+        '  case " $* " in *" --patch "*) echo $$ > "$HOME/patch-pid"; exec sleep 20;; esac\n'
+        'fi\n'
         f'exec {shlex.quote(shutil.which("git"))} "$@"\n',
         encoding="utf8",
     )
@@ -268,7 +271,26 @@ def exercise(binary, output, pause, cycles=0):
         keys("alt+9", factor=2)
         picture("06-keymap")
         map_key("alt+9")
-        keys("Return", factor=2)
+        # Hold just the next working patch open. Leaving the diff must reap
+        # that producer, even though it has not written anything to stdout.
+        block = home / "block-patch"
+        pid_file = home / "patch-pid"
+        block.touch(exist_ok=False)
+        try:
+            keys("Return", factor=.25)
+            pid = wait_for(lambda: pid_file.is_file() and pid_file.read_text().strip(),
+                           "No working patch request", 8)
+            process = Path("/proc") / str(int(pid))
+            require(process.exists(), "The controlled patch producer exited too early")
+        finally:
+            block.unlink()
+        started = time.monotonic()
+        keys("Escape", factor=0)
+        wait_for(lambda: not process.exists(), "Obsolete patch producer still running", 5)
+        require(snapshot(repo, os.environ) == before, "Canceled read changed the checkout")
+        print("Blocked patch canceled after Escape in", round(1000 * (time.monotonic() - started)),
+              "ms including input and verification.", flush=True)
+        keys("alt+9", "Return", factor=2)
         keys("ctrl+a", "ctrl+c")
         picture("07-hidden-lines")
         keys("Return", factor=2)

@@ -3,6 +3,7 @@
 mod files;
 mod graph;
 mod indexed;
+pub(crate) mod native;
 mod process;
 mod reviews;
 mod search;
@@ -11,7 +12,8 @@ mod state;
 pub use files::*;
 pub use graph::*;
 pub use indexed::compare_indexed;
-pub use process::command;
+pub(crate) use process::from_config as filter_settings;
+pub use process::{Cancellation, command};
 pub use reviews::*;
 pub use search::*;
 pub use state::*;

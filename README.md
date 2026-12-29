@@ -107,7 +107,7 @@ Hold **Ctrl** or **⌘** to reveal shortcut badges beside available actions. Pre
 
 Use **Undo** and **Redo** for [supported local operations](docs/undo.md). Review the proposed changes before confirming. Undo can retain previously uncommitted contents in the Git directory. Review mirror and backup rules before sharing it.
 
-Selecting a label changes the inspected commit. Double-clicking a local branch can switch a clean checkout directly. **S** and **U** can update the index immediately. Commit drafts belong to the checkout, branch and amend mode. Check the staged files before pressing **Ctrl+Enter** in the draft. A normal unsigned commit on a branch can run immediately.
+Selecting a label changes the inspected commit. Double-clicking a local branch can switch a clean checkout directly. **S** and **U** start staging or unstaging the selection. A clock next to a file marks a pending move. Wait for it to clear before committing. If Git rejects the operation, Vetvi removes the preview and refreshes the list. For partial changes, the file can remain in both groups. Commit drafts belong to the checkout, branch and amend mode. Check the staged files before pressing **Ctrl+Enter** in the draft. A normal unsigned commit on a branch can run immediately.
 
 Dragging a branch onto another opens a choice of operations. Check the source, destination and affected files in the plan. For a deletion, reset or force push, check the target in the bar above the graph. Choose the action once or press **Esc** to cancel. The arrow beside the question shows details. Dismissing a preview cannot stop a command that has already started.
 

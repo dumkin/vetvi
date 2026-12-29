@@ -32,6 +32,8 @@ param(
     [ValidateRange(0, 500)][int]$IndexCycles = 0,
     [ValidateRange(1, 100000)][int]$IndexFiles = 1,
     [ValidateSet('Minimal', 'FsCacheLfs')][string]$IndexConfig = 'Minimal',
+    # Verify an unsuccessful Stage and the next successful retry in the same window.
+    [switch]$IndexRollback,
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -137,6 +139,7 @@ public static class VetviSmoke {
 }
 if ($CheckOnly) { Write-Output 'Windows capture helper compiled. No application launched.'; return }
 if (!$IndexCycles -and $IndexConfig -ne 'Minimal') { throw 'IndexConfig requires IndexCycles.' }
+if (!$IndexCycles -and $IndexRollback) { throw 'IndexRollback requires IndexCycles.' }
 
 $root = Split-Path -Parent $PSScriptRoot
 $repo = Join-Path $root 'target\fixtures\demo'
@@ -193,6 +196,9 @@ if ($IndexCycles -and $IndexConfig -eq 'FsCacheLfs') {
     # Exercise the common Git for Windows settings without loading a user's
     # config. The generated tree has no LFS attributes or remote transfers.
     $config = Join-Path $isolated 'staging.gitconfig'
+    $globalGit = [IO.Directory]::CreateDirectory((Join-Path $isolated 'git'))
+    '*.local-only' | Set-Content -LiteralPath (Join-Path $globalGit.FullName 'ignore') -Encoding utf8NoBOM
+    '*.doc diff=astextplain' | Set-Content -LiteralPath (Join-Path $globalGit.FullName 'attributes') -Encoding utf8NoBOM
     @'
 [core]
     fscache = true
@@ -258,12 +264,21 @@ function Measure-VetviIndex {
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'workspace.branch')
     $file = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'inspector.file.0')
-    function Wait-VetviIndexElement($Condition, [string]$Name) {
+    function Wait-VetviIndexElement($Condition, [string]$Name, [Diagnostics.Stopwatch]$Timer, [switch]$Pending) {
         $timeout = [Diagnostics.Stopwatch]::StartNew()
+        $feedback = $null
         do {
             [void][VetviSmoke]::Check($window, $app.Id)
             $row = $view.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $Condition)
-            if ($row -and $row.Current.ProcessId -eq $app.Id -and $row.Current.Name.StartsWith($Name)) { return }
+            if ($row -and $row.Current.ProcessId -eq $app.Id) {
+                $title = $row.Current.Name
+                if ($title.StartsWith($Name)) {
+                    if ($Timer -and $null -eq $feedback) { $feedback = $Timer.Elapsed.TotalMilliseconds }
+                    # A projected row is visible while Git is still working. Do
+                    # not inspect the index or send another key until confirmed.
+                    if ($title.EndsWith(' · Pending') -eq $Pending.IsPresent) { return $feedback }
+                }
+            }
             Start-Sleep -Milliseconds 12
         } while ($timeout.Elapsed.TotalSeconds -lt 30)
         throw "Timed out waiting for $Name in the staging fixture"
@@ -273,17 +288,37 @@ function Measure-VetviIndex {
     Invoke-VetviKey 87
     Wait-VetviIndexElement $file 'Unstaged'
     Save-VetviFrame '01-unstaged'
+    if ($IndexRollback) {
+        # CreateNew and DeleteOnClose ensure we own exactly this temporary
+        # lock, even if another process happens to touch the fixture.
+        $lock = [IO.FileStream]::new((Join-Path $repo '.git/index.lock'),
+            [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read,
+            4096, [IO.FileOptions]::DeleteOnClose)
+        try {
+            [VetviSmoke]::Press($window, $app.Id, 83, 0)
+            Wait-VetviIndexElement $file 'Staged' -Pending
+            Save-VetviFrame 'rollback-pending'
+            Wait-VetviIndexElement $file 'Unstaged'
+            Save-VetviFrame 'rollback-unstaged'
+            python -B $helper unstaged $out
+            if ($LASTEXITCODE) { throw 'The unsuccessful Stage changed the index' }
+        } finally {
+            $lock.Dispose()
+        }
+        Start-Sleep -Milliseconds $Delay
+    }
     $csv = Join-Path $out 'staging.csv'
     for ($i = 1; $i -le $IndexCycles; $i++) {
         foreach ($group in @('Staged', 'Unstaged')) {
             $key = if ($group -eq 'Staged') { 83 } else { 85 }
             $timer = [Diagnostics.Stopwatch]::StartNew()
             [VetviSmoke]::Press($window, $app.Id, $key, 0)
-            Wait-VetviIndexElement $file $group
+            $first = Wait-VetviIndexElement $file $group $timer
             $timer.Stop()
             python -B $helper $group.ToLowerInvariant() $out
             if ($LASTEXITCODE) { throw "Index mismatch after $group in cycle $i" }
             [pscustomobject]@{ cycle = $i; group = $group; ms = $timer.Elapsed.TotalMilliseconds
+                feedback_ms = $first
                 files = $IndexFiles; config = $IndexConfig } |
                 Export-Csv -NoTypeInformation -Append -LiteralPath $csv
             if ($i -eq 1) { Save-VetviFrame "02-$group" }

@@ -187,7 +187,7 @@ pub fn search_history(
     if !spec.path.is_empty() {
         cmd.arg(clean_path(spec.path.as_bytes())?);
     }
-    let _slot = Query::acquire();
+    let _slot = Query::acquire()?;
     ensure!(!progress.canceled(), "Search canceled");
     let mut pipe = Pipe::start(&mut cmd, Some(input))?;
     let results = pipe.read_cancelable(
