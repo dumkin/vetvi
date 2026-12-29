@@ -786,7 +786,9 @@ impl Vetvi {
                                 ),
                         );
                     }
-                    if !branch || cmp.from.is_some() {
+                    if (!branch || cmp.from.is_some())
+                        && cmp.push_state != Some(read::PushState::Unknown)
+                    {
                         details =
                             details.child(mono(format!("{} → {}", a, b)).text_color(rgb(c.link)));
                     }
@@ -799,17 +801,18 @@ impl Vetvi {
                     if let Some(n) = &cmp.notice {
                         details = details.child(div().text_color(rgb(c.gold)).child(n.clone()));
                     }
-                    details = details.child(
-                        line()
-                            .child(btn("Commits", "Compare commits", c, cx).child(format!(
-                                "+{}  −{}",
-                                cmp.commits.len(),
-                                cmp.incoming.len()
-                            )))
-                            .when(cmp.push_state.is_none(), |v| {
-                                v.child(btn("Swap sides", "Swap sides", c, cx))
-                            }),
-                    );
+                    details =
+                        details.child(
+                            line()
+                                .when(cmp.push_state != Some(read::PushState::Unknown), |v| {
+                                    v.child(btn("Commits", "Compare commits", c, cx).child(
+                                        format!("+{}  −{}", cmp.commits.len(), cmp.incoming.len()),
+                                    ))
+                                })
+                                .when(cmp.push_state.is_none(), |v| {
+                                    v.child(btn("Swap sides", "Swap sides", c, cx))
+                                }),
+                        );
                     if let Some(state) = cmp.push_state {
                         use read::PushState;
                         let status = match state {
@@ -882,7 +885,34 @@ impl Vetvi {
                 .child(self.staging_lists(width, c, cx))
                 .child(self.commit_area(room.clamp(52., 88.), c, cx));
         }
+        let actions = || {
+            line()
+                .px_2()
+                .h(px(44.))
+                .child(tool("git-compare", "Compare", "Compare", c, cx))
+                .child(fill())
+                .child(tool("ellipsis", "Actions", "Actions", c, cx))
+        };
         let pending_files = t.pending_files(self.preview);
+        if let Some(comparison) = &t.comparison
+            && comparison.push_files_unavailable()
+        {
+            let text = pending_files.unwrap_or("Push preview unavailable.");
+            return panel.child(
+                col().p_3().gap_2()
+                    .child(txt(text).id("push-files-unavailable")
+                        .role(Role::Status).aria_label(text).text_color(rgb(c.muted)))
+                    .when(comparison.compare_tips().is_some(), |body| {
+                        body.child(
+                            div().text_size(px(12.)).text_color(rgb(c.muted))
+                            .child("Compare the local tracking tip with your branch to see the differences. This does not change the push plan.")
+                        ).child(line().child(
+                            tool("git-compare", "Compare tips", "Compare tips", c, cx)
+                            .text_color(rgb(c.link))
+                        ))
+                    })
+            ).child(fill()).child(actions());
+        }
         let (total, changes) = t.preview_summary();
         let count = if pending_files.is_some() {
             String::new()
@@ -981,14 +1011,7 @@ impl Vetvi {
             panel = panel.child(self.file_list(0..t.explorer.files.len(), false, width, c, cx));
         }
         if t.linked.is_none() {
-            panel = panel.child(
-                line()
-                    .px_2()
-                    .h(px(44.))
-                    .child(tool("git-compare", "Compare", "Compare", c, cx))
-                    .child(fill())
-                    .child(tool("ellipsis", "Actions", "Actions", c, cx)),
-            );
+            panel = panel.child(actions());
         }
         panel
     }

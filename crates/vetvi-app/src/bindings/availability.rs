@@ -43,6 +43,10 @@ impl Tab {
         }
         match title {
             "Check push result" | "Dismiss push warning" => self.uncertain_push.is_some(),
+            "Compare tips" => self
+                .comparison
+                .as_ref()
+                .is_some_and(|c| c.compare_tips().is_some()),
             "Path collisions" => self
                 .status
                 .as_ref()

@@ -138,6 +138,32 @@ pub struct RevisionChange {
 }
 
 impl Comparison {
+    /// A blocked or unknown push has no net patch. An empty vector in
+    /// these cases must never be presented as evidence of equal trees.
+    pub fn push_files_unavailable(&self) -> bool {
+        matches!(
+            self.push_state,
+            Some(
+                PushState::Unknown
+                    | PushState::Behind
+                    | PushState::Diverged
+                    | PushState::Incomplete
+            )
+        )
+    }
+
+    /// Keep the exact local snapshots even if the tracking ref moves.
+    /// This is an ordinary two-tree diff with no publishing capability.
+    pub fn compare_tips(&self) -> Option<Review> {
+        if !self.push_files_unavailable() {
+            return None;
+        }
+        Some(Review::Trees {
+            from: self.from.clone()?,
+            to: self.to.clone()?,
+        })
+    }
+
     pub fn revision_changes(&self, root: &Path) -> Result<Vec<RevisionChange>> {
         let mut changes = Vec::new();
         let mut check = |side, name: &str, before: &Option<String>| -> Result<()> {

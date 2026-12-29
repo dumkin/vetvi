@@ -310,6 +310,7 @@ pub const CATALOG: &[Command] = &[
     command("remote.pull", "Pull", REPO, "mod+shift+d"),
     command("remote.pull_mode", "Pull mode", REPO, "alt+shift+d"),
     command("remote.before_push", "Before push", REPO, "mod+shift+p"),
+    command("review.compare_tips", "Compare tips", REPO, ""),
     command("remote.push", "Push", REPO, ""),
     command("remote.target", "Change push target", REPO, "alt+shift+p"),
     command("remote.verify", "Check push result", REPO, ""),

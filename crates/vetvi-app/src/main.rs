@@ -239,6 +239,13 @@ impl Tab {
         if self.review_loading {
             return Some("Reading files…");
         }
+        if self
+            .comparison
+            .as_ref()
+            .is_some_and(|c| c.push_files_unavailable())
+        {
+            return Some("File list not calculated for this push.");
+        }
         if self.comparison.is_some() || !self.files.is_empty() {
             return None;
         }

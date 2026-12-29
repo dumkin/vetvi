@@ -148,6 +148,8 @@ fn five_branch_commits_two_outgoing_four_dirty_paths() {
     )
     .unwrap();
     assert_eq!(push.push_state, Some(PushState::FastForward));
+    assert!(!push.push_files_unavailable());
+    assert!(push.compare_tips().is_none());
     assert_eq!(push.files.len(), 2);
     assert_eq!(push.commits.len(), 2);
     let work = wip(root, WorktreeMode::Combined);
@@ -192,30 +194,31 @@ fn five_branch_commits_two_outgoing_four_dirty_paths() {
     assert_eq!(trees.revision_changes(root).unwrap()[0].side, "A");
     assert_eq!(branch.from.as_ref(), Some(&common));
     run(root, &["branch", "-f", "main", &main]);
-    assert_eq!(
+    let preview = |dest: &str| {
         review(
             root,
             &Review::Push {
                 source: "feature".into(),
-                destination: "main".into()
-            }
+                destination: dest.into(),
+            },
         )
         .unwrap()
-        .push_state,
-        Some(PushState::Diverged)
-    );
-    assert_eq!(
-        review(
-            root,
-            &Review::Push {
-                source: "feature".into(),
-                destination: "origin/missing".into()
-            }
-        )
-        .unwrap()
-        .push_state,
-        Some(PushState::Unknown)
-    );
+    };
+    let diverged = preview("main");
+    assert_eq!(diverged.push_state, Some(PushState::Diverged));
+    assert!(diverged.push_files_unavailable());
+    assert!(diverged.files.is_empty());
+    let missing = preview("origin/missing");
+    assert_eq!(missing.push_state, Some(PushState::Unknown));
+    assert!(missing.push_files_unavailable());
+    assert!(missing.compare_tips().is_none());
+    run(root, &["branch", "-f", "main", &common]);
+    let tips = review(root, &diverged.compare_tips().unwrap()).unwrap();
+    assert_eq!(tips.from, Some(main));
+    assert_eq!(tips.to, diverged.to);
+    assert_eq!(tips.files, trees.files);
+    assert!(tips.push_state.is_none());
+    assert!(!tips.push_files_unavailable());
 }
 
 #[test]

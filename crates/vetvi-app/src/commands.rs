@@ -2631,6 +2631,12 @@ impl Vetvi {
             "All tracked changes" => self.review(Review::Worktree(Mode::Combined), w, cx),
             "Before push" | "Push" => self.before_push(w, cx),
             "Change push target" => self.choose_push_target(true, w, cx),
+            "Compare tips" => {
+                if let Some(pair) = self.t.comparison.as_ref().and_then(|c| c.compare_tips()) {
+                    self.remember_visit();
+                    self.review(pair, w, cx);
+                }
+            }
             "Check push result" => self.check_push_result(w, cx),
             "Dismiss push warning" => self.t.uncertain_push = None,
             "Push failure details" => {
