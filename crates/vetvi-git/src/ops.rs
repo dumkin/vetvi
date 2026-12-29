@@ -730,7 +730,7 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
         current == plan.prepared,
         "The operation changed since preview. Refresh and review again."
     );
-    apply_checked(&plan, control, false).map(|(message, _)| message)
+    apply_checked(&plan, control, false, || {}).map(|(message, _)| message)
 }
 
 /// The Undo notice and the diagnostic report must agree on partial success.
@@ -747,6 +747,7 @@ fn apply_checked(
     plan: &Plan,
     control: &CloneControl,
     display: bool,
+    after_steps: impl FnOnce(),
 ) -> Result<(String, Option<Box<IndexUpdate>>)> {
     let git = &plan.git;
     if let Some(snapshot) = &plan.before {
@@ -797,6 +798,7 @@ fn apply_checked(
             }
             return Err(error);
         }
+        after_steps();
         let mut note = String::new();
         let mut update = None;
         let tip = if let Some(mut start) = capture {

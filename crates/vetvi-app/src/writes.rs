@@ -98,6 +98,36 @@ impl Writes {
 }
 
 impl Vetvi {
+    pub fn checkout_progress(
+        &self,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Sender<String> {
+        let generation = self.seq;
+        let (tx, rx) = async_channel::bounded(1);
+        cx.spawn_in(w, async move |this, cx| {
+            let Ok(branch) = rx.recv().await else { return };
+            let _ = this.update_in(cx, |s, _, cx| {
+                let Some(job) = s
+                    .writes
+                    .running
+                    .iter_mut()
+                    .find(|job| job.generation == generation)
+                else {
+                    return;
+                };
+                job.kind = "Refreshing checkout";
+                if s.seq == generation && s.t.key == job.key {
+                    s.t.switched = Some(branch);
+                    trace_load("switched");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        tx
+    }
+
     /// Only a write already submitted to Git survives a change of view.
     /// Report the canceled clicks in the original tab, even on success.
     pub fn leave_index_preview(&mut self) {

@@ -88,6 +88,9 @@ struct Tab {
     path: PathBuf,
     key: String,
     repo: Option<read::Repo>,
+    // A completed switch can precede the refreshed refs and Undo journal.
+    // This label must never be used to choose an operation's destination.
+    switched: Option<String>,
     health: health::Health,
     refs: Vec<Reference>,
     labels: HashMap<String, Vec<usize>>,
@@ -290,6 +293,9 @@ impl Tab {
                 "Detached HEAD".into()
             }
         })
+    }
+    fn branch_label(&self) -> String {
+        self.switched.clone().unwrap_or_else(|| self.branch())
     }
     fn head(&self) -> Option<String> {
         self.repo.as_ref()?.head.clone()
@@ -991,6 +997,12 @@ mod loading_tests {
             index: tab.path.join(".git/index"),
         });
         assert_eq!(tab.branch(), "main");
+        tab.switched = Some("feature/map".into());
+        assert_eq!(tab.branch_label(), "feature/map");
+        assert_eq!(tab.branch_name(), Some("main"));
+        assert_eq!(tab.branch(), "main");
+        tab.switched = None;
+        assert_eq!(tab.branch_label(), "main");
         tab.repo.as_mut().unwrap().branch = None;
         assert_eq!(tab.branch(), "Detached HEAD");
         tab.review_loading = true;

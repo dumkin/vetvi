@@ -82,7 +82,9 @@ impl Vetvi {
                 "git-branch"
             };
             let mut tip = display_path(path);
-            if let Some(s) = summary {
+            if active && (self.t.switched.is_some() || self.preview && self.t.repo.is_some()) {
+                tip += &format!("  ·  {}", self.t.branch_label());
+            } else if let Some(s) = summary {
                 tip += &format!(
                     "  ·  {}  ·  {} {}",
                     s.branch,

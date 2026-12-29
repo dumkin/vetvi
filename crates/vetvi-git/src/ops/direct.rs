@@ -66,6 +66,19 @@ impl Direct {
     /// Recheck the caller's trust identity and live invalidations after the
     /// potentially expensive Git reads, immediately before starting the write.
     pub fn run(self, location: &Location, recheck: impl FnOnce() -> Result<()>) -> Result<Attempt> {
+        self.run_reporting(location, recheck, |_| {})
+    }
+
+    /// Report only a completed switch whose symbolic HEAD matches the requested
+    /// local branch. The callback runs under the writer lock, before the Undo
+    /// snapshot. It must not block or initiate another write. The branch name is
+    /// for display only. Callers must still wait for the final result.
+    pub fn run_reporting(
+        self,
+        location: &Location,
+        recheck: impl FnOnce() -> Result<()>,
+        switched: impl FnOnce(&str),
+    ) -> Result<Attempt> {
         let lock = write_lock(&location.common_dir);
         let _guard = lock
             .lock()
@@ -101,10 +114,35 @@ impl Direct {
                 && fingerprint(location, branch, &plan.op)? == initial,
             "The selection changed. Refresh and review the operation again."
         );
-        let (message, update) =
-            apply_checked(&plan, &CloneControl::default(), plan.op.index_only())?;
+        let (message, update) = apply_checked(
+            &plan,
+            &CloneControl::default(),
+            plan.op.index_only(),
+            || {
+                if let Operation::Checkout {
+                    name, track: None, ..
+                } = &plan.op
+                    && head_matches(&before.git_dir, name)
+                {
+                    switched(name);
+                }
+            },
+        )?;
         Ok(Attempt::Applied(message, update))
     }
+}
+
+fn head_matches(dir: &std::path::Path, name: &str) -> bool {
+    use std::io::Read;
+    let Ok(file) = regular_file(&dir.join("HEAD")) else {
+        return false;
+    };
+    let expected = format!("ref: refs/heads/{name}\n");
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == expected.as_bytes()
 }
 
 /// Recheck the exact tip and a clean worktree after preparation. In

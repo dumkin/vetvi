@@ -99,7 +99,14 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
             .is_err()
     );
     assert!(Direct::new(&op, &read::status(root)?).is_none());
-    assert!(matches!(run().run(&loc, || Ok(()))?, Attempt::Review(_)));
+    assert!(matches!(
+        run().run_reporting(
+            &loc,
+            || Ok(()),
+            |_| panic!("Cannot report a preview as switched")
+        )?,
+        Attempt::Review(_)
+    ));
     assert_eq!(fs::read(root.join("new"))?, b"private");
     fs::remove_file(root.join("new"))?;
     assert!(
@@ -114,10 +121,25 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
     assert_eq!(r.git(&["branch", "--show-current"]), "main");
     r.git(&["restore", "file"]);
     activity::clear(None);
+    let mut switched = None;
     assert!(matches!(
-        run().run(&loc, || Ok(()))?,
+        run().run_reporting(
+            &loc,
+            || Ok(()),
+            |name| {
+                assert_eq!(fs::read(root.join("file")).unwrap(), b"one");
+                assert!(activity::events(None).iter().any(|e| e.command == "switch"));
+                assert!(
+                    !activity::events(None)
+                        .iter()
+                        .any(|e| e.command == "update-ref")
+                );
+                switched = Some(name.to_string());
+            }
+        )?,
         Attempt::Applied(_, None)
     ));
+    assert_eq!(switched.as_deref(), Some("topic"));
     for command in ["check-ref-format", "ls-tree", "switch"] {
         assert_eq!(
             activity::events(None)

@@ -821,19 +821,29 @@ impl Vetvi {
             let key = self.t.key.clone();
             self.dismiss(w, cx);
             let revision = self.queue_revision();
+            let progress = matches!(op, Op::Checkout { track: None, .. })
+                .then(|| self.checkout_progress(w, cx));
             self.write_task(
                 op,
                 move |location| {
                     let location =
                         location.ok_or_else(|| anyhow::anyhow!("Missing working tree."))?;
-                    request.run(&location, || {
-                        profile::verified(&location.root, &key)?;
-                        anyhow::ensure!(
-                            check.is_none_or(|unchanged| unchanged()),
-                            "The repository changed. Check the files and retry."
-                        );
-                        Ok(())
-                    })
+                    request.run_reporting(
+                        &location,
+                        || {
+                            profile::verified(&location.root, &key)?;
+                            anyhow::ensure!(
+                                check.is_none_or(|unchanged| unchanged()),
+                                "The repository changed. Check the files and retry."
+                            );
+                            Ok(())
+                        },
+                        |branch| {
+                            if let Some(tx) = progress {
+                                let _ = tx.try_send(branch.to_owned());
+                            }
+                        },
+                    )
                 },
                 w,
                 cx,

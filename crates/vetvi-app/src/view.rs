@@ -267,12 +267,12 @@ impl Vetvi {
                 tool("git-branch", "", "Find branch", c, cx)
                     .when(c.reader, |v| {
                         v.accessibility_id("workspace.branch")
-                            .aria_label(format!("Current branch: {}", self.t.branch()))
+                            .aria_label(format!("Current branch: {}", self.t.branch_label()))
                             .aria_description("Choose or find a branch")
                     })
                     .max_w(px(220.))
                     .text_color(rgb(c.accent))
-                    .child(txt(self.t.branch()))
+                    .child(txt(self.t.branch_label()))
                     .child(icon("chevron-down")),
             )
             .when_some(self.previous_worktree(), |v, tree| {
@@ -2224,11 +2224,13 @@ impl Render for Vetvi {
                 .border_color(rgb(c.edge))
                 .child(icon("git-branch"))
                 .child(
-                    txt(self.t.branch())
+                    txt(self.t.branch_label())
                         .text_color(rgb(c.accent))
                         .max_w(px(190.)),
                 )
-                .child(mono(short(self.t.displayed_oid()).to_owned()))
+                .when(self.t.switched.is_none() || !self.t.working, |row| {
+                    row.child(mono(short(self.t.displayed_oid()).to_owned()))
+                })
                 .when(inline_notice, |v| v.child(notice()))
                 .when_some(fetch_notice.filter(|_| !inline_notice), |v, text| {
                     v.child(

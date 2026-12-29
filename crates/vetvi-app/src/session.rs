@@ -71,6 +71,7 @@ impl Vetvi {
         )
     }
     fn park(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.t.switched = None;
         self.message.clear();
         self.finder = None;
         self.save_position();
@@ -299,6 +300,7 @@ impl Vetvi {
                     }
                     Ok(loc) => s.reload(loc, w, cx),
                     Err(e) => {
+                        s.t.switched = None;
                         s.t.pending_index = None;
                         s.preview = true;
                         s.t.health.fail_open(&e);
@@ -398,6 +400,7 @@ impl Vetvi {
                 read::discover_trusted(&loc)
             },
             |s, res, w, cx| {
+                s.t.switched = None;
                 let repo = match res {
                     Ok(r) => {
                         s.t.health.repository = None;
