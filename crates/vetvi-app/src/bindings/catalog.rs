@@ -459,6 +459,7 @@ pub const CATALOG: &[Command] = &[
     command("file.actions", "File actions", FILE, "shift+f10"),
     command("file.find", "Find file", FILES, "/ f3 mod+f"),
     command("file.copy", "Copy path", FILES, "mod+c"),
+    command("file.copy_original", "Copy original path", FILE, ""),
     command("file.history", "File history", FILE, "alt+f"),
     command("file.editor", "Open in editor", FILE, "alt+e"),
     command("file.blame", "Blame line", PATCH, "alt+b"),

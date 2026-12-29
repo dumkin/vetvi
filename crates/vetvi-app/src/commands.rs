@@ -3072,6 +3072,11 @@ impl Vetvi {
             }
             "File history" | "Blame line" => self.source_history(k, w, cx),
             "Copy SHA" => self.action(Action::Copy(oid), w, cx),
+            "Copy original path" => {
+                if let Some(path) = self.t.item().and_then(|item| self.t.previous_path(item)) {
+                    self.action(Action::Copy(path.to_owned()), w, cx);
+                }
+            }
             "Copy path" => {
                 if let Some(item) = self.t.item() {
                     self.action(Action::Copy(item.path.clone()), w, cx)

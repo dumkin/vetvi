@@ -38,6 +38,7 @@ fn quick(a: &Action) -> Option<Tile> {
         Action::Run("Copy patch lines") => ("file-code", "Copy patch"),
         Action::File(_) => ("file", "Open diff"),
         Action::Run("Copy path") => ("copy", "Copy path"),
+        Action::Run("Copy original path") => ("copy", "Original path"),
         Action::Run("File history") => ("file-clock", "History"),
         Action::Run("Blame line") => ("git-commit-horizontal", "Blame"),
         Action::Run("Compare") => ("git-compare", "Compare"),
@@ -82,9 +83,10 @@ fn group(action: &Action) -> usize {
     match action {
         Action::Nav(Command::Toggle(_) | Command::Solo(_))
         | Action::Run("Show all" | "Solo" | "Hide branch") => 0,
-        Action::Copy(_) | Action::Run("Copy SHA" | "Copy path" | "File history" | "Blame line") => {
-            2
-        }
+        Action::Copy(_)
+        | Action::Run(
+            "Copy SHA" | "Copy path" | "Copy original path" | "File history" | "Blame line",
+        ) => 2,
         Action::Plan(
             Op::RemoveRemote(_)
             | Op::DeleteRemoteBranch { .. }
@@ -221,6 +223,11 @@ impl Vetvi {
                 let (label, a) = &self.options[i];
                 let Some((ico, name)) = quick(a) else {
                     continue;
+                };
+                let name = if label.starts_with("Copy new path") {
+                    "New path"
+                } else {
+                    name
                 };
                 let hint = label.clone();
                 strip = strip.child(

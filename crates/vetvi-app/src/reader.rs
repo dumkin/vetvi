@@ -490,6 +490,8 @@ mod tests {
         assert_eq!(t.files.len(), 2);
         assert_eq!(t.file_label(&t.files[0]), "new/final.png");
         assert_eq!(t.file_label(&t.files[1]), "old/start.png → new/final.png");
+        assert_eq!(t.previous_path(&t.files[0]), None);
+        assert_eq!(t.previous_path(&t.files[1]), Some("old/start.png"));
         for i in 0..2 {
             t.file = i;
             assert_eq!(t.working_history_path().unwrap(), b"old/start.png");

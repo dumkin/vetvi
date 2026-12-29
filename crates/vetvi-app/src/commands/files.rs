@@ -384,6 +384,11 @@ impl Vetvi {
         };
         let mut commands = Vec::new();
         let text = patch && !t.patch.as_ref().is_some_and(|p| p.binary);
+        let moved = t
+            .files
+            .get(index)
+            .and_then(|f| t.previous_path(f))
+            .is_some();
         if text && !t.collision {
             commands.extend(["File view", "Word wrap"]);
             if t.reader.full.is_none() {
@@ -400,6 +405,9 @@ impl Vetvi {
                 "Terminal here",
                 "Copy path",
             ]);
+            if moved {
+                commands.push("Copy original path");
+            }
             if t.linked.is_some() {
                 commands.push("Open previewed worktree");
             } else {
@@ -458,11 +466,15 @@ impl Vetvi {
         if let Some(key) = folder {
             entries.push(("Toggle folder".to_owned(), Action::Folder(key.clone())));
         }
-        entries.extend(
-            commands
-                .into_iter()
-                .map(|name| (self.binding_label(name), Action::Run(name))),
-        );
+        entries.extend(commands.into_iter().map(|name| {
+            let label = self.binding_label(name);
+            let label = if moved && name == "Copy path" {
+                label.replacen(name, "Copy new path", 1)
+            } else {
+                label
+            };
+            (label, Action::Run(name))
+        }));
         if entries.is_empty() {
             return;
         }
@@ -482,6 +494,12 @@ impl Vetvi {
             return false;
         }
         match action {
+            Action::Run("Copy original path") => {
+                if let Some(path) = self.t.previous_path(&target.item) {
+                    self.action(Action::Copy(path.to_owned()), w, cx);
+                }
+                return false;
+            }
             Action::Run("Copy path") => {
                 self.action(Action::Copy(target.item.path), w, cx);
                 return false;

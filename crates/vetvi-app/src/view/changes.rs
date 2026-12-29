@@ -17,23 +17,35 @@ impl Change {
 
 /// The tree already names the destination directory. Keep the source
 /// directory for moves, including moves where both basenames are identical.
-fn path_parts<'a>(old: &'a str, new: &'a str, tree: bool) -> (&'a str, &'a str) {
+fn path_parts<'a>(old: &'a str, new: &'a str, tree: bool) -> (&'a str, &'a str, &'a str) {
+    // A flat row puts the shared directory after the names, just like a
+    // regular file. Only remove whole path components on both sides.
+    let offset = old
+        .split_inclusive('/')
+        .zip(new.split_inclusive('/'))
+        .take_while(|(a, b)| a == b && a.ends_with('/'))
+        .map(|(a, _)| a.len())
+        .sum::<usize>();
     if !tree {
-        return (old, new);
+        return (
+            &old[offset..],
+            &new[offset..],
+            old[..offset].trim_end_matches('/'),
+        );
     }
     let (a, from) = old.rsplit_once('/').unwrap_or(("", old));
     let (b, to) = new.rsplit_once('/').unwrap_or(("", new));
     if a == b {
-        (from, to)
-    } else if a.is_empty() && from == to {
-        (old, new)
+        (from, to, "")
+    } else if &old[offset..] == to {
+        (&old[offset..], &new[offset..], "")
     } else {
-        (old, to)
+        (&old[offset..], to, "")
     }
 }
 
 pub(super) fn paths(old: &str, new: &str, tree: bool, c: Paint) -> Div {
-    let (from, to) = path_parts(old, new, tree);
+    let (from, to, parent) = path_parts(old, new, tree);
     line()
         .gap_1()
         .flex_1()
@@ -51,6 +63,14 @@ pub(super) fn paths(old: &str, new: &str, tree: bool, c: Paint) -> Div {
                 .min_w_0()
                 .font_weight(FontWeight::MEDIUM),
         )
+        .when(!parent.is_empty(), |row| {
+            row.child(
+                txt(parent.to_owned())
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted))
+                    .flex_shrink(3.),
+            )
+        })
 }
 
 pub(super) fn file(
@@ -299,13 +319,32 @@ mod tests {
     fn moves_retain_the_source_even_if_only_the_folder_changes() {
         assert_eq!(
             path_parts("old/a.rs", "lib/a.rs", true),
-            ("old/a.rs", "a.rs")
+            ("old/a.rs", "a.rs", "")
         );
-        assert_eq!(path_parts("a.rs", "lib/a.rs", true), ("a.rs", "lib/a.rs"));
-        assert_eq!(path_parts("lib/a.rs", "lib/Δ.rs", true), ("a.rs", "Δ.rs"));
+        assert_eq!(
+            path_parts("a.rs", "lib/a.rs", true),
+            ("a.rs", "lib/a.rs", "")
+        );
+        assert_eq!(
+            path_parts("lib/a.rs", "lib/Δ.rs", true),
+            ("a.rs", "Δ.rs", "")
+        );
         assert_eq!(
             path_parts("lib/a.rs", "lib/Δ.rs", false),
-            ("lib/a.rs", "lib/Δ.rs")
+            ("a.rs", "Δ.rs", "lib")
         );
+        assert_eq!(
+            path_parts("Δ/pkg/a", "Δ/pkg/nested/a", true),
+            ("a", "nested/a", "")
+        );
+        assert_eq!(
+            path_parts("Δ/pkg/old/a", "Δ/pkg/new/a", false),
+            ("old/a", "new/a", "Δ/pkg")
+        );
+        assert_eq!(
+            path_parts("abcd/a", "abce/a", false),
+            ("abcd/a", "abce/a", "")
+        );
+        assert_eq!(path_parts("abcd", "abcd/a", false), ("abcd", "abcd/a", ""));
     }
 }

@@ -42,6 +42,10 @@ impl Tab {
             return available;
         }
         match title {
+            "Copy original path" => self
+                .item()
+                .and_then(|item| self.previous_path(item))
+                .is_some(),
             "Check push result" | "Dismiss push warning" => self.uncertain_push.is_some(),
             "Compare tips" => self
                 .comparison
