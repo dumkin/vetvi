@@ -1,7 +1,7 @@
 use super::*;
 impl Vetvi {
     pub fn cycle_tabs(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.writes.keep_open() || self.tabs.is_empty() {
+        if self.writes.keep_open() || self.strip.groups.is_empty() {
             return;
         }
         if !matches!(self.menu, Some(Menu::Cycle)) {
@@ -9,9 +9,9 @@ impl Vetvi {
                 .db
                 .paths(true)
                 .into_iter()
-                .filter(|p| self.tabs.contains(p))
+                .filter(|p| self.strip.group(p).is_some())
                 .collect();
-            for p in &self.tabs {
+            for p in self.strip.visible() {
                 if !self.cycle.contains(p) {
                     self.cycle.push(p.clone());
                 }

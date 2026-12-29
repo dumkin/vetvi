@@ -596,6 +596,9 @@ impl Vetvi {
                         return;
                     }
                 };
+                if s.tabs.contains(&loc.root) && s.strip.learn(&loc, &key) {
+                    s.save_tab_order();
+                }
                 s.worker(
                     w,
                     cx,
@@ -885,6 +888,12 @@ impl Vetvi {
                         &format!("Open   {}", tree.path.display()),
                         Action::Worktree(tree.path.clone()),
                     );
+                    if self.prefs.groups && !tree.bare && !self.t.current_tree(tree) {
+                        add(
+                            "Open in new tab",
+                            Action::OpenWorktree(tree.path.clone(), session::OpenMode::Separate),
+                        );
+                    }
                     if let Some(oid) = &tree.head {
                         add(
                             &format!("Locate HEAD   {}", short(oid)),

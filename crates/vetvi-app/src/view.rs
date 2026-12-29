@@ -1543,7 +1543,7 @@ impl Vetvi {
                     );
                 }
             }
-            Menu::Trust(loc, _) => {
+            Menu::Trust(loc, ..) => {
                 ok = "Trust and open";
                 box_ui=box_ui.child(div().child("Git commands may use repository configuration, filters and hooks. Only trust repositories from a known source."))
        .child(div().font_family(mono_font()).p_3().bg(rgb(c.bg)).child(format!("Folder   {}\nGit      {}\nShared   {}",display_path(&loc.root),display_path(&loc.git_dir),display_path(&loc.common_dir))));

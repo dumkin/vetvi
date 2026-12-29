@@ -409,6 +409,7 @@ struct Vetvi {
     t: Tab,
     parked: session::RecentTabs,
     tabs: Vec<PathBuf>,
+    strip: session::TabStrip,
     projects: projects::Projects,
     snapshots: std::collections::VecDeque<tempfile::TempDir>,
     transfers: sync::Transfers,
@@ -522,6 +523,7 @@ impl Vetvi {
         };
         let start = initial.or_else(|| tabs.first().cloned());
         let projects = projects::Projects::load(&db, &mut tabs);
+        let strip = session::TabStrip::load(&db, &tabs, prefs.groups);
         let mut app = Self {
             columns: columns::Columns::load(&db.get("history_columns")),
             avatars: avatars::Avatars::new(db.get("gravatar") == "yes"),
@@ -558,6 +560,7 @@ impl Vetvi {
             t: Tab::default(),
             parked: Default::default(),
             tabs,
+            strip,
             projects,
             snapshots: Default::default(),
             transfers: Default::default(),

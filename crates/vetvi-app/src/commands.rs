@@ -48,6 +48,7 @@ pub enum Action {
     Step(usize),
     Choose(usize),
     Worktree(PathBuf),
+    OpenWorktree(PathBuf, session::OpenMode),
     DiffLine(usize, bool),
     Syntax(Option<String>),
     Page,
@@ -74,7 +75,7 @@ pub enum Menu {
     Cycle,
     Forget(PathBuf),
     Clear,
-    Trust(read::Location, String),
+    Trust(read::Location, String, session::OpenMode),
     List(&'static str),
     Form(&'static str, Vec<&'static str>),
     Confirm { details: bool },
@@ -368,7 +369,9 @@ impl Vetvi {
                     self.action(Action::Choose(i), w, cx)
                 }
             }
-            Some(Menu::Trust(loc, key)) => self.accept(loc.clone(), key.clone(), w, cx),
+            Some(Menu::Trust(loc, key, mode)) => {
+                self.accept(loc.clone(), key.clone(), *mode, w, cx)
+            }
             Some(Menu::Quit(..)) => {
                 if self.can_close(true, w, cx) {
                     w.remove_window();
@@ -1413,6 +1416,7 @@ impl Vetvi {
                 }
             }
             Action::Open(p) | Action::Worktree(p) => self.open(p, w, cx),
+            Action::OpenWorktree(path, mode) => self.open_mode(path, mode, w, cx),
             Action::CloseOthers(p) => self.close_others(p, w, cx),
             Action::EditGroup(p) => {
                 let previous = self.projects.group(&p).to_owned();
@@ -1814,7 +1818,7 @@ impl Vetvi {
             }
             "New tab" => self.home(w, cx),
             "Close other tabs" => self.close_others(p, w, cx),
-            "Pin tab" => self.action(Action::Pin(p), w, cx),
+            "Pin tab" => self.action(Action::Pin(self.tab_pin_target(&p)), w, cx),
             "Repository groups" => self.pick_group(w, cx),
             "Change repository group" if !p.as_os_str().is_empty() => {
                 self.action(Action::EditGroup(p), w, cx)

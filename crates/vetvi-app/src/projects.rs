@@ -227,27 +227,36 @@ impl Projects {
 
 impl Vetvi {
     pub fn reveal_tab(&self, path: &Path) {
-        if let Some(i) = self.tabs.iter().position(|p| p == path) {
+        if let Some(i) = self.strip.visible().position(|p| p == path) {
             self.tab_scroll.scroll_to_item(i);
         }
     }
     pub fn save_tab_order(&mut self) {
         self.projects.sort(&mut self.tabs);
+        self.strip.rebuild(&self.tabs, self.prefs.groups);
+        if let Some(sites) = self.strip.encode() {
+            self.save("tabs/worktrees", sites);
+        }
         if let Ok(order) = serde_json::to_string(&self.tabs) {
             self.save("tabs/position", order);
         }
         self.reveal_tab(&self.t.path);
     }
+    pub fn tab_pin_target(&self, path: &Path) -> PathBuf {
+        self.strip
+            .group(path)
+            .map(|g| g.anchor())
+            .unwrap_or(path)
+            .to_owned()
+    }
     pub fn move_tab(&mut self, from: &Path, to: &Path) {
-        if self.projects.pin(from) != self.projects.pin(to) {
+        if self.projects.pin(&self.tab_pin_target(from))
+            != self.projects.pin(&self.tab_pin_target(to))
+        {
             return;
         }
-        if let (Some(a), Some(b)) = (
-            self.tabs.iter().position(|p| p == from),
-            self.tabs.iter().position(|p| p == to),
-        ) {
-            let tab = self.tabs.remove(a);
-            self.tabs.insert(b, tab);
+        if let Some(order) = self.strip.moved(from, to) {
+            self.tabs = order;
             self.save_tab_order();
         }
     }
@@ -261,16 +270,26 @@ impl Vetvi {
             self.message = "Activate this tab before closing the others.".into();
             return;
         }
-        for p in self.tabs.clone() {
-            if path != p && !self.projects.pin(&p) {
-                if let Err(e) = self.db.close(&p) {
-                    self.message = e.to_string();
-                    break;
-                }
-                self.tabs.retain(|v| v != &p);
-                self.parked.remove(&p);
-                self.last = Some(p);
-            }
+        let closing: Vec<_> = self
+            .strip
+            .groups
+            .iter()
+            .filter(|g| g.current != path && !self.projects.pin(g.anchor()))
+            .collect();
+        let paths: Vec<_> = closing
+            .iter()
+            .flat_map(|g| g.members.iter().cloned())
+            .collect();
+        if let Err(e) = self.db.close_tabs(&paths) {
+            self.message = e.to_string();
+            return;
+        }
+        if let Some(last) = closing.last() {
+            self.last = Some(last.current.clone());
+        }
+        self.tabs.retain(|v| !paths.contains(v));
+        for p in paths {
+            self.parked.remove(&p);
         }
         self.save_tab_order();
         self.focus.focus(w, cx);

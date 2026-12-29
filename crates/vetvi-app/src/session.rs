@@ -1,9 +1,11 @@
 use super::*;
 mod modules;
 mod recent;
+mod strip;
 mod window;
 pub use modules::Module;
 pub use recent::RecentTabs;
+pub use strip::{OpenMode, TabStrip};
 pub use window::HistoryView;
 
 impl Vetvi {
@@ -24,6 +26,15 @@ impl Vetvi {
         .detach();
     }
     pub fn open(&mut self, p: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_mode(p, OpenMode::Normal, w, cx);
+    }
+    pub fn open_mode(
+        &mut self,
+        p: PathBuf,
+        mode: OpenMode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         trace_load("open");
         if self.writes.keep_open() {
             self.message =
@@ -47,10 +58,12 @@ impl Vetvi {
                     return;
                 }
                 match res {
-                    Ok((loc, key)) if s.db.trusted(&loc.root, &key) => s.accept(loc, key, w, cx),
+                    Ok((loc, key)) if s.db.trusted(&loc.root, &key) => {
+                        s.accept(loc, key, mode, w, cx)
+                    }
                     Ok((loc, key)) => {
                         trace_load("trust_requested");
-                        s.dialog(Menu::Trust(loc, key), w, cx)
+                        s.dialog(Menu::Trust(loc, key, mode), w, cx)
                     }
                     Err(e) => s.message = format!("Open repository: {e:#}"),
                 }
@@ -58,9 +71,7 @@ impl Vetvi {
         )
     }
     fn park(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.writing() {
-            self.message.clear();
-        }
+        self.message.clear();
         self.finder = None;
         self.save_position();
         self.leave_file_view();
@@ -134,32 +145,39 @@ impl Vetvi {
             self.message = "Wait for this operation to finish before closing the tab.".into();
             return;
         }
-        self.last = Some(path.clone());
-        let pos = self.tabs.iter().position(|v| v == &path).unwrap_or(0);
-        self.tabs.retain(|v| v != &path);
-        if let Err(e) = self.db.close(&path) {
+        let Some(pos) = self.strip.visible().position(|v| v == &path) else {
+            return;
+        };
+        let members = &self.strip.groups[pos].members;
+        if let Err(e) = self.db.close_tabs(members) {
             self.message = e.to_string();
+            return;
         }
+        self.last = Some(path.clone());
+        self.tabs.retain(|v| !members.contains(v));
+        for member in members {
+            self.parked.remove(member);
+        }
+        self.save_tab_order();
         if self.t.path == path {
             // Closing a tab with a neighbor does not need to start two
             // background status scans while that neighbor is opening.
             self.show_dashboard(self.tabs.is_empty(), w, cx);
             if let Some(p) = self
-                .tabs
-                .get(pos.min(self.tabs.len().saturating_sub(1)))
-                .cloned()
+                .strip
+                .groups
+                .get(pos.min(self.strip.groups.len().saturating_sub(1)))
             {
-                self.open(p, w, cx)
+                self.open(p.current.clone(), w, cx)
             }
         }
-        self.parked.remove(&path);
-        self.save_tab_order();
         cx.notify();
     }
     pub fn accept(
         &mut self,
         loc: read::Location,
         key: String,
+        mode: OpenMode,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -174,9 +192,10 @@ impl Vetvi {
         }
         if !self.tabs.contains(&path) {
             self.tabs.push(path.clone());
-            self.save_tab_order();
         }
         self.projects.remember(&path, &key, &self.db);
+        self.strip.record(&loc, &key, mode);
+        self.save_tab_order();
         if let Some(result) = self.writes.take(&path, &key) {
             self.message = result;
         }
@@ -457,7 +476,6 @@ impl Vetvi {
                             s.message = format!("Worktrees: {e}");
                             vec![]
                         });
-                        s.group_tabs();
                         s.nav_loaded(2, w, cx);
                     },
                 );

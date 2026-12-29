@@ -17,16 +17,26 @@ impl Vetvi {
             .h_full()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll);
-        for (i, path) in self.tabs.iter().enumerate() {
+        for (i, group) in self.strip.groups.iter().enumerate() {
+            let path = &group.current;
             let active = self.t.path == *path;
-            let pinned = self.projects.pin(path);
+            let pin_target = group.anchor().to_owned();
+            let pinned = self.projects.pin(&pin_target);
+            let separate = group.separate;
+            let can_split = group.members.len() > 1;
+            let label_root =
+                if group.label_root != *path && self.strip.group(&group.label_root).is_some() {
+                    path
+                } else {
+                    &group.label_root
+                };
             let summary = self.projects.find(path).and_then(|p| p.summary.as_ref());
             let label = self
                 .projects
                 .labels
-                .get(path)
+                .get(label_root)
                 .cloned()
-                .unwrap_or_else(|| name(path));
+                .unwrap_or_else(|| name(label_root));
             let action = if active {
                 Action::Run("Close tab")
             } else {
@@ -35,9 +45,20 @@ impl Vetvi {
             let close = path.clone();
             let menu = path.clone();
             let dest = path.clone();
-            let write = self.writes.progress(path);
-            let progress = write.or_else(|| self.transfers.progress(path));
-            let failed = self.writes.failed(path) || self.transfers.errors.contains_key(path);
+            let write = group.members.iter().find_map(|p| self.writes.progress(p));
+            let progress = write.or_else(|| {
+                group
+                    .members
+                    .iter()
+                    .find_map(|p| self.transfers.progress(p))
+            });
+            let fetch_error = group
+                .members
+                .iter()
+                .find(|p| self.transfers.errors.contains_key(*p))
+                .cloned();
+            let failed =
+                group.members.iter().any(|p| self.writes.failed(p)) || fetch_error.is_some();
             let conflict = summary.is_some_and(|p| p.conflicts + p.collisions > 0);
             let dirty = summary.is_some_and(|p| p.dirty > 0);
             let color = if failed || conflict {
@@ -69,15 +90,20 @@ impl Vetvi {
                     if s.dirty == 1 { "change" } else { "changes" }
                 );
             }
-            if let Some(status) = progress {
-                tip += &format!("  ·  {status}");
-            }
-            if failed {
-                tip += if self.writes.failed(path) {
-                    "  ·  Operation failed"
-                } else {
-                    "  ·  Fetch failed"
-                };
+            for p in &group.members {
+                if let Some(status) = self
+                    .writes
+                    .progress(p)
+                    .or_else(|| self.transfers.progress(p))
+                {
+                    tip += &format!("  ·  {} — {status}", name(p));
+                }
+                if self.writes.failed(p) {
+                    tip += &format!("  ·  {} — Operation failed", name(p));
+                }
+                if self.transfers.errors.contains_key(p) {
+                    tip += &format!("  ·  {} — Fetch failed", name(p));
+                }
             }
             let open = button(("switch", i), Action::Open(path.clone()), c, cx)
                 .role(Role::Tab)
@@ -150,7 +176,7 @@ impl Vetvi {
                             let mut items = vec![
                                 (
                                     if pinned { "Unpin tab" } else { "Pin tab" }.into(),
-                                    Action::Pin(menu.clone()),
+                                    Action::Pin(pin_target.clone()),
                                 ),
                                 ("Change group…".into(), Action::EditGroup(menu.clone())),
                                 (
@@ -158,10 +184,21 @@ impl Vetvi {
                                     Action::Copy(display_path(&menu)),
                                 ),
                             ];
-                            if failed {
+                            if separate {
+                                items.push((
+                                    "Join repository tab".into(),
+                                    Action::OpenWorktree(menu.clone(), session::OpenMode::Join),
+                                ));
+                            } else if can_split {
+                                items.push((
+                                    "Open worktree in new tab".into(),
+                                    Action::OpenWorktree(menu.clone(), session::OpenMode::Separate),
+                                ));
+                            }
+                            if let Some(p) = &fetch_error {
                                 items.push((
                                     "Show fetch error".into(),
-                                    Action::ProjectError(menu.clone()),
+                                    Action::ProjectError(p.clone()),
                                 ));
                             }
                             if active {

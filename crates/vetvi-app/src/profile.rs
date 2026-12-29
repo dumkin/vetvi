@@ -239,6 +239,14 @@ impl Profile {
             .execute("UPDATE repos SET active=0 WHERE path=?", [path.to_str()])?;
         Ok(())
     }
+    pub fn close_tabs(&self, paths: &[PathBuf]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for path in paths {
+            self.close(path)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn pinned(&self, path: &Path) -> bool {
         self.db
             .query_row("SELECT 1 FROM pins WHERE path=?", [path.to_str()], |_| {
@@ -462,6 +470,24 @@ mod tests {
         assert!(Profile::open(Some(tmp.path())).is_err());
         assert_eq!(std::fs::metadata(original).unwrap().len(), 0);
     }
+    #[test]
+    fn closing_grouped_tabs_is_atomic_and_preserves_drafts_and_trust() {
+        let db = Profile::open(None).unwrap();
+        let pair = [PathBuf::from("a"), PathBuf::from("b")];
+        for p in &pair {
+            db.remember(p, "trusted").unwrap();
+        }
+        db.set("draft/b", "draft").unwrap();
+        db.db.execute_batch("CREATE TRIGGER fail BEFORE UPDATE ON repos WHEN OLD.path='b' BEGIN SELECT RAISE(ABORT, 'offline'); END;").unwrap();
+        assert!(db.close_tabs(&pair).is_err());
+        assert_eq!(db.paths(true).len(), 2);
+        db.db.execute_batch("DROP TRIGGER fail").unwrap();
+        db.close_tabs(&pair).unwrap();
+        assert!(db.paths(true).is_empty());
+        assert!(db.trusted(&pair[1], "trusted"));
+        assert_eq!(db.get("draft/b"), "draft");
+    }
+
     #[test]
     fn revocation_and_pin_removal_are_atomic() {
         let db = Profile::open(None).unwrap();

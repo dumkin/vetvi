@@ -10,6 +10,7 @@ impl RecentTabs {
         let pos = self.0.iter().position(|tab| tab.path == path)?;
         self.0.remove(pos)
     }
+    #[cfg(test)]
     pub fn values(&self) -> impl Iterator<Item = &Tab> {
         self.0.iter()
     }

@@ -216,7 +216,7 @@ impl Vetvi {
         row(
             0,
             "Group worktrees",
-            "Keep tabs with a shared Git directory next to each other as they open.",
+            "Keep linked worktrees in one repository tab. Use Open in new tab to view one separately.",
             BOOL,
             Some(p.groups as usize),
         );
@@ -416,9 +416,7 @@ impl Vetvi {
             "Group worktrees" => {
                 self.prefs.groups = yes;
                 self.save("group_worktrees", value);
-                if yes {
-                    self.group_tabs()
-                }
+                self.save_tab_order();
                 None
             }
             "Switch after creating a branch" => {
@@ -526,28 +524,6 @@ impl Vetvi {
             self.run(k, w, cx)
         }
         cx.notify();
-    }
-    pub fn group_tabs(&mut self) {
-        if !self.prefs.groups {
-            return;
-        }
-        let mut groups = HashMap::new();
-        for tab in self.parked.values().chain([&self.t]) {
-            if let Some(repo) = &tab.repo {
-                for wt in &tab.worktrees {
-                    groups.insert(wt.path.clone(), repo.common_dir.clone());
-                }
-                groups.insert(tab.path.clone(), repo.common_dir.clone());
-            }
-        }
-        let mut rank = HashMap::new();
-        for (i, p) in self.tabs.iter().enumerate() {
-            rank.entry(groups.get(p).unwrap_or(p).clone()).or_insert(i);
-        }
-        self.tabs
-            .sort_by_key(|p| rank.get(groups.get(p).unwrap_or(p)).copied());
-        self.projects.sort(&mut self.tabs);
-        self.reveal_tab(&self.t.path);
     }
     pub fn open_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let input = self.search_input("Filter events", w, cx);
