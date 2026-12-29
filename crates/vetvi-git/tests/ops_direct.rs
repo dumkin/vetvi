@@ -139,17 +139,68 @@ fn immediate_files_lines_commit_and_recovery() -> Result<()> {
     )?;
     assert!(partial.files[0].staged() && partial.files[0].unstaged());
     assert_eq!(r.git(&["show", ":a [1].txt"]), "one\ntwo");
-    let Attempt::Review(plan) = request(&r, stage())?.run(&read::locate(root)?, || Ok(()))? else {
-        anyhow::bail!("Partial staging was silently replaced");
-    };
-    assert!(plan.summary.contains("staged version"));
+    let old = ops::plan(root, stage())?;
+    assert!(old.direct_for(&partial)?);
     fs::write(&file, "one\ntwo\nTHREE\n")?;
-    assert!(ops::execute_confirmed(*plan).is_err());
+    assert!(ops::execute(old).is_err());
     fs::write(&file, body)?;
+    for (op, expected) in [(stage(), "one\ntwo\nthree"), (unstage(), "one")] {
+        apply(&r, op)?;
+        assert_eq!(r.git(&["show", ":a [1].txt"]), expected);
+        assert_eq!(fs::read_to_string(&file)?, body);
+        ops::execute(ops::plan(root, Undo)?)?;
+        assert_eq!(r.git(&["show", ":a [1].txt"]), "one\ntwo");
+    }
     for (op, expected) in [(Undo, "one"), (Redo, "one\ntwo")] {
         ops::execute(ops::plan(root, op)?)?;
         assert_eq!(r.git(&["show", ":a [1].txt"]), expected);
         assert_eq!(fs::read_to_string(&file)?, body);
+    }
+    Ok(())
+}
+
+#[test]
+fn staged_draft_survives_unstage_before_the_first_commit() -> Result<()> {
+    if !isolated(Some(
+        "staged_draft_survives_unstage_before_the_first_commit",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    fs::write(root.join("file"), "first draft")?;
+    r.git(&["add", "--", "file"]);
+    fs::write(root.join("file"), "latest")?;
+    apply(&r, Unstage(vec!["file".into()]))?;
+    assert_eq!(r.git(&["ls-files"]), "");
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert_eq!(r.git(&["show", ":file"]), "first draft");
+    assert_eq!(fs::read_to_string(root.join("file"))?, "latest");
+    Ok(())
+}
+
+#[test]
+fn a_broken_journal_cannot_cost_a_separately_staged_edit() -> Result<()> {
+    if !isolated(Some(
+        "a_broken_journal_cannot_cost_a_separately_staged_edit",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "initial", "base");
+    fs::write(root.join("file"), "draft")?;
+    r.git(&["add", "--", "file"]);
+    fs::write(root.join("file"), "latest")?;
+    fs::write(root.join(".git/vetvi-undo-v1.sqlite3"), b"invalid")?;
+    for op in [Stage(vec!["file".into()]), Unstage(vec!["file".into()])] {
+        let result = request(&r, op)?.run(&read::locate(root)?, || Ok(()));
+        let Some(e) = result.err() else {
+            anyhow::bail!("Expected a journal error")
+        };
+        assert!(e.to_string().contains("index was not replaced"), "{e:#}");
+        assert_eq!(r.git(&["show", ":file"]), "draft");
+        assert_eq!(fs::read_to_string(root.join("file"))?, "latest");
     }
     Ok(())
 }
@@ -332,6 +383,9 @@ fn an_unrelated_index_write_is_never_owned_by_undo() -> Result<()> {
     let r = Fixture::new();
     let root = r.root();
     r.commit("file", "base", "initial");
+    fs::write(root.join("file"), "draft")?;
+    r.git(&["add", "--", "file"]);
+    let original = r.git(&["write-tree"]);
     fs::write(root.join("other"), "external")?;
     fs::write(root.join("file"), "edit")?;
     let hook = root.join(".git/hooks/post-index-change");
@@ -350,6 +404,9 @@ fn an_unrelated_index_write_is_never_owned_by_undo() -> Result<()> {
         anyhow::bail!("A change outside the selection must force a fresh read");
     };
     assert!(report.contains("Undo unavailable"));
+    let recovery = format!("refs/vetvi/undo/recovery/{original}");
+    assert!(report.contains(&recovery), "{report}");
+    assert_eq!(r.git(&["show", &format!("{recovery}:file")]), "draft");
     assert_eq!(r.git(&["show", ":file"]), "edit");
     assert_eq!(r.git(&["show", ":other"]), "external");
     assert!(ops::undo_status(root)?.undo.is_none());

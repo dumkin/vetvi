@@ -69,6 +69,59 @@ def staging_sample(repo, count):
     fixtures.write(repo / "src/index.rs", "pub const VERSION: usize = 2;\n")
 
 
+BURST_PATHS = ("Cargo.lock", "Cargo.toml", "Makefile", "PLAN.md", "README.md", "build.rs")
+
+
+def burst_sample(repo, bulk=False):
+    """A fixed hit target, untouched neighbors, and optionally a staged draft."""
+    fixtures.init(repo)
+    for path in (*BURST_PATHS, "docs/guide.md", "src/session.rs", "src/view.rs", "tests/ui.rs", "version.txt"):
+        fixtures.write(repo / path, f"Before {path}\n")
+    fixtures.run(repo, "add", "--", ".")
+    fixtures.run(repo, "commit", "-m", "Add workspace files")
+    if not bulk:
+        fixtures.write(repo / "version.txt", "Preserve the staged draft\n")
+        fixtures.run(repo, "add", "--", "version.txt")
+    for path in (*BURST_PATHS, "docs/guide.md", "src/session.rs", "src/view.rs", "tests/ui.rs", "version.txt"):
+        if path in ("Cargo.lock", "Makefile"):
+            (repo / path).unlink()
+        else:
+            fixtures.write(repo / path, f"Updated {path}\n")
+    fixtures.write(repo / "notes.txt", "Keep untracked\n")
+
+
+def check_interrupted(repo):
+    """Only the initial deletion may have reached Git before the external save."""
+    paths = fixtures.run(repo, "--no-optional-locks", "diff", "--cached", "--no-renames", "--name-only", "-z")
+    staged = set(paths.decode().rstrip("\0").split("\0"))
+    fixtures.check(staged in ({"version.txt"}, {"version.txt", "Cargo.lock"}),
+                   f"Unexpected staged files after an external edit: {sorted(staged)}")
+    fixtures.check(fixtures.run(repo, "show", ":Cargo.toml") == b"Before Cargo.toml\n",
+                   "A queued edit reached the index")
+    draft = repo / "Cargo.toml"
+    fixtures.check(not draft.is_symlink() and draft.read_bytes() == b"Updated Cargo.toml\nExternal save\n",
+                   "The external save was lost")
+
+
+def check_burst(repo, bulk):
+    paths = fixtures.run(repo, "--no-optional-locks", "diff", "--cached", "--no-renames", "--name-only", "-z")
+    staged = set(paths.decode().rstrip("\0").split("\0"))
+    expected = {*BURST_PATHS, "version.txt"}
+    if bulk:
+        expected.update(["docs/guide.md", "src/session.rs", "src/view.rs", "tests/ui.rs", "notes.txt"])
+    fixtures.check(staged == expected, f"Unexpected staged files {sorted(staged)}")
+    if bulk:
+        fixtures.check(fixtures.run(repo, "diff", "--no-ext-diff", "--no-textconv") == b"",
+                       "Stage all left tracked changes outside the index")
+        fixtures.check(fixtures.run(repo, "show", ":notes.txt") == b"Keep untracked\n",
+                       "Stage all missed the new file")
+        return
+    fixtures.check(fixtures.run(repo, "show", ":version.txt") == b"Preserve the staged draft\n",
+                   "The partially staged neighbor changed")
+    fixtures.check(fixtures.run(repo, "diff", "--no-ext-diff", "--no-textconv", "--", *BURST_PATHS) == b"",
+                   "The six staged entries do not match their working versions")
+
+
 def check_staging(repo, staged):
     """Verify the actual Git state independently after the UI reports a transition."""
     file = "src/index.rs"
@@ -186,13 +239,16 @@ def case_fixture(output, phase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("before", "after", "recovery", "created", "undone", "redone",
-                                          "aliases", "protected", "independent", "staged", "unstaged"))
+                                          "aliases", "protected", "independent", "staged", "unstaged", "burst",
+                                          "interrupted", "overlap", "restored"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--theme", choices=("auto", "dark", "light"), default="auto")
     generated = parser.add_mutually_exclusive_group()
     generated.add_argument("--files", action="store_true")
     generated.add_argument("--scroll", action="store_true")
     generated.add_argument("--images", action="store_true")
+    generated.add_argument("--burst", action="store_true")
+    generated.add_argument("--bulk", action="store_true")
     generated.add_argument("--staging", type=int, metavar="TRACKED_FILES")
     args = parser.parse_args()
     repo = fixtures.ROOT / "target/fixtures/demo"
@@ -201,14 +257,33 @@ def main():
     if args.phase in ("staged", "unstaged"):
         check_staging(output / "sweep", args.phase == "staged")
         return
-    staging = args.staging is not None
+    if args.phase in ("overlap", "restored"):
+        fixtures.check(args.burst and (output / "before.json").is_file(), "Missing burst fixture")
+        repo = output / "sweep"
+        restored = args.phase == "restored"
+        expected = b"Preserve the staged draft\n" if restored else b"Before version.txt\n"
+        fixtures.check(fixtures.run(repo, "show", ":version.txt") == expected, "Wrong indexed draft")
+        fixtures.check((repo / "version.txt").read_bytes() == b"Updated version.txt\n", "Working draft changed")
+        paths = fixtures.run(repo, "--no-optional-locks", "diff", "--cached", "--name-only", "-z")
+        fixtures.check(paths == (b"version.txt\0" if restored else b""), "Unexpected staged paths")
+        return
+    if args.phase == "interrupted":
+        fixtures.check(args.burst and (output / "before.json").is_file(), "Missing burst fixture")
+        check_interrupted(output / "sweep")
+        return
+    if args.phase == "burst":
+        check_burst(output / "sweep", args.bulk)
+        return
+    staging = args.staging is not None or args.burst or args.bulk
     demo = not (args.files or args.scroll or args.images or staging)
     if not demo:
         if args.phase not in ("before", "after"):
             parser.error("Generated checkouts require before or after")
         repo = output / "sweep"
         if args.phase == "before":
-            if staging:
+            if args.burst or args.bulk:
+                burst_sample(repo, args.bulk)
+            elif staging:
                 staging_sample(repo, args.staging)
             elif args.images:
                 image_review(repo)
@@ -236,6 +311,8 @@ def main():
         fixtures.check(not fixtures.git(repo, "--no-optional-locks", "status", "--porcelain"), "Dirty recovery tree")
         return
     state = snapshot(repo, demo=demo, staging=staging)
+    if args.burst or args.bulk:
+        state["untracked_edit"] = hashlib.sha256((repo / "notes.txt").read_bytes()).hexdigest()
     record = output / f"{args.phase}.json"
     if record.exists():
         parser.error("Choose a fresh test directory")

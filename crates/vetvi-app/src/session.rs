@@ -644,6 +644,7 @@ impl Vetvi {
         let p = self.t.path.clone();
         let key = self.t.key.clone();
         self.next_status();
+        self.reads.lines = read::LineStats::default();
         let tick = self.status_seq;
         self.read_worker(
             &self.reads.status,
@@ -668,6 +669,11 @@ impl Vetvi {
         )
     }
     pub fn accept_status(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
+        let old = self.t.preview_item(self.tree).cloned();
+        if let Some(pending) = &self.t.pending_index {
+            pending.settle_lines(&mut self.reads.lines, &status);
+        }
+        self.schedule_line_stats(w, cx);
         self.t.pending_index = None;
         self.t.health.status = None;
         self.projects.update(&self.t.path, &status);
@@ -676,7 +682,6 @@ impl Vetvi {
             wip::Work::new(&self.t.path, &self.t.path, &self.t.key, &status),
         );
         self.t.sync_work_lane(&[]);
-        let old = self.t.item().cloned();
         if self.t.working && self.t.viewing {
             self.reconcile_file(status, w, cx);
             return;
@@ -717,13 +722,7 @@ impl Vetvi {
                     .position(|i| i.mode == resume.mode && i.path == resume.path)
                     .or_else(|| self.t.files.iter().position(|i| i.path == resume.path))
             {
-                let same_side = self.t.files[index].mode == resume.mode;
-                self.open_file(index, w, cx);
-                self.t.restore_cursor = Some((resume.cursor, same_side.then_some(resume.right)));
-                if same_side {
-                    self.t.reader.restore_offset = Some(resume.scroll);
-                    self.t.pan = resume.pan;
-                }
+                self.resume_index_file(index, resume, w, cx);
             } else if focused {
                 self.draft.update(cx, |d, cx| d.focus(w, cx));
             }
@@ -1145,6 +1144,9 @@ impl Vetvi {
             self.t.file = 0;
         }
         self.t.working = true;
+        if self.t.status.is_some() {
+            self.schedule_line_stats(w, cx);
+        }
         if self.t.current_work().is_some() {
             self.t.offset = 0;
             self.t.list.scroll_to_item(0, ScrollStrategy::Top);
@@ -1166,9 +1168,7 @@ impl Vetvi {
             .unwrap_or_default();
         self.t.file = self.t.file.min(self.t.files.len().saturating_sub(1));
         self.t.build_files(self.tree);
-        self.t
-            .files_scroll
-            .scroll_to_item(self.t.explorer.pos, ScrollStrategy::Nearest);
+        self.t.reveal_file_row();
         self.t.clear_patch();
         self.focus.focus(w, cx);
         cx.notify();
@@ -1286,6 +1286,51 @@ impl Vetvi {
         self.restore_visit(w, cx);
         self.activate_when_ready(w, cx);
     }
+    fn resume_index_file(
+        &mut self,
+        i: usize,
+        resume: commands::AfterIndex,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = &self.t.files[i];
+        let same_side = item.mode == resume.mode;
+        if resume.hold && same_side && self.t.file == i && self.t.patch.is_some() {
+            self.t.viewing = true;
+            return;
+        }
+        // Carry only the rendered text of the same ordinary file. The old
+        // bytes, patch metadata, and selection are retired by load_file.
+        let keep = resume.text
+            && matches!(item.status, 'M' | 'D' | 'A')
+            && !item.collision
+            && !item.conflict;
+        let frame = keep.then(|| {
+            (
+                self.t.diff.clone(),
+                self.t.code.clone(),
+                std::mem::take(&mut self.t.reader.metrics),
+                std::mem::take(&mut self.t.syntax),
+            )
+        });
+        self.load_file(i, resume.focus == Focus::Diff, w, cx);
+        if !self.t.viewing {
+            return;
+        }
+        if let Some((diff, scroll, metrics, syntax)) = frame {
+            self.t.diff = diff;
+            self.t.code = scroll;
+            self.t.reader.metrics = metrics;
+            self.t.syntax = syntax;
+            self.t.cursor = resume.cursor;
+        }
+        let preserve = same_side || keep;
+        self.t.restore_cursor = Some((resume.cursor, preserve.then_some(resume.right)));
+        if preserve {
+            self.t.reader.restore_offset = Some(resume.scroll);
+            self.t.pan = resume.pan;
+        }
+    }
     pub fn open_file(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.t.work_resume = None;
         self.load_file(i, true, w, cx);
@@ -1388,6 +1433,11 @@ impl Vetvi {
                     Ok(view) => {
                         if let Some(c) = snapshot.filter(|_| miss) {
                             s.t.recent_patches.remember(&c, index, ignore, &view);
+                        }
+                        if s.t.patch.is_none() && !s.t.diff.lines.is_empty() {
+                            s.t.reader.clear();
+                            s.t.anchor = None;
+                            s.t.reader.wrap = Default::default();
                         }
                         s.t.reader.metrics = view.metrics;
                         s.t.reader.summary = view.summary;

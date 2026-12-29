@@ -11,9 +11,12 @@ pub(crate) struct AfterIndex {
     pub right: bool,
     pub scroll: Point<Pixels>,
     pub pan: usize,
+    pub focus: Focus,
+    pub text: bool,
+    pub hold: bool,
 }
 impl AfterIndex {
-    pub(super) fn capture(t: &Tab) -> Option<Self> {
+    pub(super) fn capture(t: &Tab, ignore: bool) -> Option<Self> {
         let item = t.item()?;
         Some(Self {
             path: item.path.clone(),
@@ -22,6 +25,9 @@ impl AfterIndex {
             right: t.right,
             scroll: t.code.0.borrow().base_handle.offset(),
             pan: t.pan,
+            focus: t.focus,
+            text: t.text_index_preview(ignore),
+            hold: false,
         })
     }
 }
@@ -97,6 +103,7 @@ impl PatchTarget {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct FileTarget {
     pub(crate) pos: usize,
     index: usize,
@@ -105,6 +112,25 @@ pub(crate) struct FileTarget {
 }
 
 impl FileTarget {
+    pub(crate) fn new(pos: usize, index: usize, review: u64, item: &FileItem) -> Self {
+        Self {
+            pos,
+            index,
+            review,
+            item: item.clone(),
+        }
+    }
+
+    /// A writer may settle between mouse down and click. The source index
+    /// can move, but never act on a different file or the opposite side.
+    pub(super) fn displayed(&self, tab: &Tab, tree: bool, review: u64) -> Option<usize> {
+        let (list, items) = tab.displayed_files(tree);
+        let explorer::FileRow::File(i, _) = list.files.get(self.pos)? else {
+            return None;
+        };
+        (self.review == review && items.get(*i) == Some(&self.item)).then_some(*i)
+    }
+
     fn matches(&self, tab: &Tab, review: u64) -> bool {
         review == self.review
             && tab.files.get(self.index) == Some(&self.item)
@@ -162,12 +188,12 @@ impl Vetvi {
         let t = &self.t;
         let index = clicked.map_or(t.file, |(i, _)| i);
         let target = clicked.and_then(|(_, pos)| {
-            Some(FileTarget {
+            Some(FileTarget::new(
                 pos,
                 index,
-                review: self.review_seq,
-                item: t.files.get(index)?.clone(),
-            })
+                self.review_seq,
+                t.files.get(index)?,
+            ))
         });
         let patch = t.viewing && index == t.file;
         let multiple = !t.explorer.selected_files.is_empty()
@@ -474,10 +500,14 @@ mod tests {
         };
         assert!(menu.matches(&tab, 42));
         assert!(!menu.matches(&tab, 43));
+        assert_eq!(menu.displayed(&tab, true, 42), Some(0));
+        assert!(menu.displayed(&tab, true, 43).is_none());
         tab.files[0].path = "replacement.rs".into();
+        assert!(menu.displayed(&tab, true, 42).is_none());
         assert!(!menu.matches(&tab, 42));
         tab.files[0] = menu.item.clone();
         tab.files[0].mode = Some(Mode::Staged);
+        assert!(menu.displayed(&tab, true, 42).is_none());
         assert!(!menu.matches(&tab, 42));
         tab.files[0] = menu.item.clone();
         tab.explorer.files.clear();

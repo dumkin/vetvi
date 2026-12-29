@@ -78,13 +78,17 @@ pub(super) fn file(
         }
         row.child(paths(from, &item.path, tree, c))
     } else {
-        let label = if tree {
-            item.path.rsplit('/').next().unwrap_or_default()
-        } else {
-            &item.path
-        };
+        let (parent, name) = item.path.rsplit_once('/').unwrap_or(("", &item.path));
         row.child(line().text_color(rgb(color)).child(icon(glyph)))
-            .child(txt(label.to_owned()).flex_1())
+            .child(txt(name.to_owned()).flex_shrink(1.))
+            .when(!tree && !parent.is_empty(), |v| {
+                v.child(
+                    txt(parent.to_owned())
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted))
+                        .flex_shrink(3.),
+                )
+            })
     }
 }
 
@@ -196,7 +200,7 @@ fn badges(changes: Changes, verbose: bool, c: Paint) -> Div {
 
 pub(super) fn file_controls(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
     let folders = s.tree && s.t.explorer.has_folders;
-    let labels = width >= if s.t.working { 365. } else { 310. };
+    let labels = width >= if folders { 309. } else { 275. };
     let mut bar = line().gap(px(2.));
     if folders {
         bar = bar

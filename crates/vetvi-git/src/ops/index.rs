@@ -238,7 +238,17 @@ pub(super) fn filters(git: &Git, input: &[u8]) -> Result<Vec<u8>> {
 pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     use Operation::*;
     Ok(match op {
-        Partial { chunk, lines } => partial(git, chunk, lines, s)?,
+        Partial { chunk, lines } => {
+            let mut p = partial(git, chunk, lines, s)?;
+            if op.index_only()
+                && s.staged.contains(&chunk.path)
+                && s.dirty.contains(&chunk.path)
+                && super::undo::warning(git, op, s).is_none()
+            {
+                p.index_recovery = Some(IndexRecovery::Preserve);
+            }
+            p
+        }
         Stage(paths) | Unstage(paths) | Discard(paths) => {
             ensure!(!paths.is_empty(), "Select at least one file.");
             let (action, mut cmd) = match op {
@@ -254,6 +264,16 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             let dirty: HashSet<_> = s.dirty.iter().collect();
             let staged: HashSet<_> = s.staged.iter().collect();
             let untracked: HashSet<_> = s.untracked.iter().collect();
+            let overlap = matches!(op, Unstage(_) | Stage(_))
+                && paths
+                    .iter()
+                    .any(|p| dirty.contains(p) && staged.contains(p));
+            let preserve = overlap && super::undo::warning(git, op, s).is_none();
+            if preserve && matches!(op, Unstage(_)) && s.head.is_none() {
+                // Before the first commit, rm --cached refuses a separately
+                // staged version. Only relax that check for the saved index.
+                cmd = cmd.arg("--force");
+            }
             let mut omit = HashSet::new();
             let mut selection = None;
             for path in paths {
@@ -380,26 +400,37 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                     .collect::<Vec<_>>()
                     .join("\n")
             );
-            if matches!(op, Unstage(_) | Stage(_))
-                && paths
-                    .iter()
-                    .any(|p| dirty.contains(p) && staged.contains(p))
-            {
+            if overlap && !preserve {
                 msg.push_str(
                     "\nWarning: the staged version differs from both HEAD and your working file.",
                 );
             }
-            let p = Prepared::new(msg, cmd);
-            if matches!(op, Discard(_)) {
+            let mut p = Prepared::new(msg, cmd);
+            if preserve {
+                p.index_recovery = Some(IndexRecovery::Preserve);
+                p
+            } else if overlap || matches!(op, Discard(_)) {
                 let selection = if paths.len() == 1 {
                     format!("“{}”", paths[0].display())
                 } else {
                     format!("{} files", paths.len())
                 };
-                p.ask(
-                    "Discard",
-                    format!("Discard unstaged changes in {selection}?"),
-                )
+                if overlap {
+                    let effect = if matches!(op, Unstage(_)) {
+                        "This removes the separately staged edits. Your working files stay unchanged."
+                    } else {
+                        "This replaces the separately staged edits with your working changes."
+                    };
+                    p.ask(
+                        action,
+                        format!("{action} {selection}? {effect} Undo is unavailable."),
+                    )
+                } else {
+                    p.ask(
+                        "Discard",
+                        format!("Discard unstaged changes in {selection}?"),
+                    )
+                }
             } else {
                 p
             }

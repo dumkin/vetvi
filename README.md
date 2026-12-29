@@ -70,7 +70,7 @@ Open an image in the file inspector. Choose **Side by side** to see both version
 - Syntax highlighting runs locally. Click the language next to the file name to override detection. **Settings → Diff & review** controls highlighting and tab width. Very long lines, unsupported formats and large patches can use plain text. Press **F** to see the full file, **Alt+Z** to wrap and **Alt+C** to expand context.
 - Use **/** in the graph to find a commit or combine filters such as `path:src author:"Alex Kim" since:2025-01-01`. Matches light up in place. **F3** and **Shift+F3** move between them. **Ctrl+Home** returns to the newest page after a jump into older history.
 - **Shift+click** or **Shift+Up/Down** selects a contiguous range. The inspector lists those rows and compares the first parent of the bottom row with the top row. For a root it starts from an empty tree. Across parallel histories this can include changes outside the highlighted rows. Use **V** and **=** for an exact two-tree comparison.
-- **Branch** edits the label at the selected commit. Tab switches between creating only and creating with checkout. Enter or the checkmark submits the name directly. Use **Create branch at revision** for an explicit starting revision.
+- **Branch** edits the label at the selected commit. Tab switches between creating only and creating with checkout. Enter or the checkmark submits the name directly. Use **Create branch at revision** for an explicit starting revision. On a clean checkout, a full commit ID lets Vetvi create and switch in one step. Renaming the current branch or creating a lightweight tag at a full commit ID can also finish directly. A symbolic or abbreviated revision still opens a preview.
 - **Logs** shows a snapshot of the latest 1,000 Git process completions in this session across the application or for this checkout. Use F5 to refresh and Copy to copy filtered entries. The Operations tab shows the profile's saved operation history.
 
 Bare repositories open in read-only mode. You can browse commits, compare trees and read patches. Open a worktree to edit, commit or sync. Group fetch skips bare repositories.
@@ -105,9 +105,17 @@ Hold **Ctrl** or **⌘** to reveal shortcut badges beside available actions. Pre
 
 ## Writes and recovery
 
-Use **Undo** and **Redo** for [supported local operations](docs/undo.md). Review the proposed changes before confirming. Undo can retain previously uncommitted contents in the Git directory. Review mirror and backup rules before sharing it.
+Use **Undo** and **Redo** for [supported local operations](docs/undo.md). Undoing or redoing a verified staging change restores the index directly. Review other changes before confirming. Undo can retain previously uncommitted contents in the Git directory. Review mirror and backup rules before sharing it.
 
-Selecting a label changes the inspected commit. Double-clicking a local branch can switch a clean checkout directly. **S** and **U** start staging or unstaging the selection. A clock next to a file marks a pending move. Wait for it to clear before committing. If Git rejects the operation, Vetvi removes the preview and refreshes the list. For partial changes, the file can remain in both groups. Commit drafts belong to the checkout, branch and amend mode. Check the staged files before pressing **Ctrl+Enter** in the draft. A normal unsigned commit on a branch can run immediately.
+Selecting a label changes the inspected commit. Double-click a local branch or choose **Switch to branch** to switch a clean checkout directly.
+
+Press **W** to open the working tree. Drag the divider between **Unstaged** and **Staged** to give either list more room. Double-click it to split the space evenly. Hover over a filename to see **Stage** or **Unstage** in place of its line counts. Use **S** or **U** for the selection.
+
+A clock marks a pending move. You can keep staging other eligible files while Git works. Vetvi checks those clicks together in the next batch. Undo reverses one completed batch at a time. If the files change or you leave the working tree, check the list for skipped actions. A partially staged file can appear in both lists.
+
+**Stage file** uses the whole file, including changes hidden in the diff. **Unstage file** leaves your working copy alone. Both work in one click when Vetvi can save the previous index. If a file had a separate staged draft, **Undo** brings it back.
+
+Commit drafts belong to the checkout, branch and amend mode. Check the staged files before pressing **Ctrl+Enter** in the draft. A normal unsigned commit on a branch can run immediately.
 
 Dragging a branch onto another opens a choice of operations. Check the source, destination and affected files in the plan. For a deletion, reset or force push, check the target in the bar above the graph. Choose the action once or press **Esc** to cancel. The arrow beside the question shows details. Dismissing a preview cannot stop a command that has already started.
 

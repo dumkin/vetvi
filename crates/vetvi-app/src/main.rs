@@ -159,6 +159,7 @@ struct Tab {
     list: UniformListScrollHandle,
     code: UniformListScrollHandle,
     files_scroll: UniformListScrollHandle,
+    staged_scroll: UniformListScrollHandle,
 }
 impl Tab {
     fn clear_patch(&mut self) {
@@ -387,6 +388,13 @@ fn field(hint: &str, value: String, w: &mut Window, cx: &mut Context<Vetvi>) -> 
             .default_value(value)
     })
 }
+
+struct UndoNotice {
+    label: String,
+    redo: bool,
+    _expiry: Task<()>,
+}
+
 struct Vetvi {
     finder: Option<view::Finder>,
     db: Profile,
@@ -418,7 +426,7 @@ struct Vetvi {
     save_draft: Option<Task<()>>,
     draft_key: Option<String>,
     copy_notice: Option<Task<()>>,
-    undo_notice: Option<(String, Task<()>)>,
+    undo_notice: Option<UndoNotice>,
     draft: Entity<TextareaState>,
     edit: Entity<TextareaState>,
     fields: Vec<Entity<InputState>>,
@@ -452,6 +460,7 @@ struct Vetvi {
     density: f32,
     font: f32,
     panel_origin: Option<f32>,
+    staging_split: view::StagingSplit,
     dragging_ref: Option<String>,
     expanded_refs: Option<view::ExpandedRefs>,
     side: f32,
@@ -533,6 +542,7 @@ impl Vetvi {
             font: preferences::dimension(&db.get("font"), 11., 19., 13.),
             density: preferences::dimension(&db.get("density"), 23., 33., 27.),
             panel_origin: None,
+            staging_split: view::StagingSplit::new(&db.get("staging_split")),
             dragging_ref: None,
             expanded_refs: None,
             side: preferences::dimension(&db.get("side"), -8192., 8192., 0.),

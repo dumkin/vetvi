@@ -7,6 +7,7 @@ use controls::{
     mono, primary, surface, tint, title, tool, tool_help, txt,
 };
 pub(crate) mod context;
+mod file_list;
 mod finder;
 pub(crate) use finder::Finder;
 mod hints;
@@ -20,6 +21,8 @@ pub(crate) mod pictures;
 mod projects;
 mod rebase;
 mod resize;
+pub(crate) use resize::StagingSplit;
+mod staging;
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use vetvi_core::graph::{Lane, Node};
@@ -394,72 +397,7 @@ impl Vetvi {
                 v.child(bar.id("repository-toolbar"))
             })
     }
-    fn index_bar(&self, c: Paint, cx: &Context<Self>) -> Div {
-        let t = &self.t;
-        let mut bar = line().gap_1();
-        if let Some(pending) = &t.pending_index {
-            return bar
-                .h(px(28.))
-                .text_color(rgb(c.link))
-                .child(icon("refresh-cw"))
-                .child(txt(pending.label));
-        }
-        if t.stale {
-            bar = bar.child(tool("refresh-cw", "Refresh", "Refresh", c, cx));
-        } else if !t.collision && t.selection_collides() {
-            bar = bar.child(
-                button(
-                    "review-selected-paths",
-                    Action::Run("Path collisions"),
-                    c,
-                    cx,
-                )
-                .text_color(rgb(c.gold))
-                .child(icon("triangle-alert"))
-                .child("Review paths"),
-            );
-        } else if !t.collision {
-            let (stage, unstage) = t.index_counts();
-            let file = t.viewing
-                && t.explorer.selected_files.is_empty()
-                && (t.focus == Focus::Diff || t.reader.full.is_some());
-            let grouped = !t.explorer.selected_files.is_empty()
-                || t.focus == Focus::Files
-                    && matches!(
-                        t.explorer.files.get(t.explorer.pos),
-                        Some(explorer::FileRow::Heading { .. })
-                    );
-            for (count, action, single, glyph, color) in [
-                (stage, "Stage", "Stage file", "plus", c.green),
-                (unstage, "Unstage", "Unstage file", "minus", c.gold),
-            ] {
-                if count == 0 || (file && t.patch.is_none()) {
-                    continue;
-                }
-                let command = if file && !grouped { single } else { action };
-                let label = if grouped {
-                    format!("{action} {count}")
-                } else {
-                    single.to_owned()
-                };
-                bar = bar.child(
-                    button(command, Action::Run(command), c, cx)
-                        .aria_label(label.clone())
-                        .px_1()
-                        .text_color(rgb(color))
-                        .child(icon(glyph))
-                        .child(label),
-                );
-            }
-            if t.item().is_some_and(|item| item.conflict) && !grouped {
-                bar = bar.child(btn("Resolve conflict", "Resolve conflict", c, cx));
-            }
-        }
-        bar.child(fill()).when(!t.files.is_empty(), |v| {
-            v.child(tool("ellipsis", "File", "File actions", c, cx))
-        })
-    }
-    fn inspector(&self, c: Paint, width: f32, cx: &Context<Self>) -> Div {
+    fn inspector(&self, c: Paint, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let t = &self.t;
         let mut panel = col()
             .w(px(width))
@@ -490,32 +428,13 @@ impl Vetvi {
         }
         if let Some(st) = &t.status {
             if t.working {
-                let selected = t.explorer.selected_files.len();
-                let title = if selected > 0 {
-                    format!("Working tree   ·   {selected} selected")
-                } else {
-                    format!("Working tree   ·   {}", st.files.len())
-                };
-                panel = panel.child(
-                    line()
-                        .px_3()
-                        .h(px(40.))
-                        .gap_2()
-                        .child(icon("folder-open"))
-                        .child(txt(title).flex_shrink_0().font_weight(FontWeight::SEMIBOLD))
-                        .child(fill())
-                        .child(txt(t.branch()).text_color(rgb(c.accent))),
-                );
+                panel = panel.child(self.work_heading(st, c));
                 if !st.collisions.is_empty() {
                     panel = panel.child(
                         btn("Path collisions", "Path collisions", c, cx)
                             .text_color(rgb(c.gold))
                             .child(format!("({})    Review paths", st.collisions.len())),
                     );
-                }
-                if st.filters_disabled {
-                    panel =
-                        panel.child(txt("Local filters disabled").text_color(rgb(c.gold)).px_3());
                 }
             } else if t.linked.is_none() && !st.files.is_empty() {
                 panel = panel.child(
@@ -900,13 +819,24 @@ impl Vetvi {
             }
             panel = panel.child(details);
         }
+        if t.working {
+            // On short displays leave room for both navigable lists, even
+            // when conflict controls or a path warning need an extra row.
+            let mut room = height - 610.;
+            if t.ongoing.is_some() {
+                room -= 64.;
+            }
+            if t.status.as_ref().is_some_and(|s| !s.collisions.is_empty()) {
+                room -= 28.;
+            }
+            return panel
+                .child(self.staging_controls(width, c, cx))
+                .child(self.staging_lists(width, c, cx))
+                .child(self.commit_area(room.clamp(52., 88.), c, cx));
+        }
         let pending_files = t.pending_files(self.preview);
-        let (display, _) = t.displayed_files(self.tree);
-        let updating = t.pending_index.is_some();
         let count = if pending_files.is_some() {
             String::new()
-        } else if t.working {
-            format!("{} staged", display.staged)
         } else if t.progress.reviewed == 0 && t.progress.changed == 0 {
             format!(
                 "{} {}",
@@ -916,7 +846,7 @@ impl Vetvi {
         } else {
             format!("{} / {} reviewed", t.progress.reviewed, t.files.len())
         };
-        if !t.working && pending_files.is_none() && t.explorer.changes.total() > 0 {
+        if pending_files.is_none() && t.explorer.changes.total() > 0 {
             let description = changes::description(t.explorer.changes, c);
             panel = panel.child(
                 changes::summary(t.explorer.changes, width - 18., c)
@@ -928,36 +858,14 @@ impl Vetvi {
                     .overflow_hidden(),
             );
         }
-        let bulk = t.working
-            && !updating
-            && !t.stale
-            && !t.collision
-            && t.status.as_ref().is_some_and(|s| s.collisions.is_empty());
-        let both = bulk && t.explorer.staged > 0 && t.explorer.unstaged > 0;
         panel = panel.child(
             line()
                 .px_2()
                 .h(px(37.))
                 .gap_1()
-                .when(!bulk || width >= if both { 435. } else { 345. }, |v| {
-                    v.child(txt(count).flex_shrink(1.))
-                })
-                .when(bulk && t.explorer.unstaged > 0, |v| {
-                    v.child(
-                        btn("Stage all", "Stage all", c, cx)
-                            .px_1()
-                            .text_color(rgb(c.green)),
-                    )
-                })
-                .when(bulk && t.explorer.staged > 0, |v| {
-                    v.child(
-                        btn("Unstage all", "Unstage all", c, cx)
-                            .px_1()
-                            .text_color(rgb(c.gold)),
-                    )
-                })
+                .child(txt(count).flex_shrink(1.))
                 .child(fill())
-                .when(t.comparison.is_some() && !t.working, |v| {
+                .when(t.comparison.is_some(), |v| {
                     use progress::Filter;
                     let filter = t.progress.filter;
                     let mut summary = format!(
@@ -1019,308 +927,15 @@ impl Vetvi {
         } else if t.files.is_empty() {
             panel = panel
                 .child(
-                    txt(if let Some(message) = pending_files {
-                        message
-                    } else if t.working {
-                        "No local changes"
-                    } else {
-                        "No file changes"
-                    })
-                    .px_3()
-                    .text_color(rgb(c.muted)),
+                    txt(pending_files.unwrap_or("No file changes"))
+                        .px_3()
+                        .text_color(rgb(c.muted)),
                 )
                 .child(fill());
         } else {
-            let entries = uniform_list(
-                "files",
-                display.files.len(),
-                cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                    let (display, items) = s.t.displayed_files(s.tree);
-                    let updating = s.t.pending_index.is_some();
-                    range
-                        .filter_map(|pos| {
-                            use explorer::FileRow::*;
-                            let row = display.files.get(pos)?;
-                            let selected = if s.t.working && !s.t.explorer.selected_files.is_empty()
-                            {
-                                matches!(row,File(i,_) if s.t.explorer.selected_files.contains(i))
-                            } else {
-                                display.pos == pos && (s.t.viewing || s.t.focus == Focus::Files)
-                            };
-                            let (a, depth) = match row {
-                                Heading { key, depth, .. } => (Action::Folder(key.clone()), *depth),
-                                File(i, depth) => (Action::PickFile(*i, pos), *depth),
-                            };
-                            let indent = 9. + 12. * depth.min(9) as f32;
-                            let group = SharedString::from(format!("files-{pos}"));
-                            let quick = |unstage: bool, action| {
-                                let (ico, title, color) = if unstage {
-                                    ("minus", "Unstage", c.gold)
-                                } else {
-                                    ("plus", "Stage", c.green)
-                                };
-                                button(("index-file", pos), action, c, cx)
-                                    .aria_label(title)
-                                    .px_1()
-                                    .h(px(s.density - 2.))
-                                    .text_color(rgb(color))
-                                    .bg(rgb(c.panel))
-                                    .child(icon(ico))
-                                    .opacity(0.)
-                                    .group_hover(group.clone(), |v| v.opacity(1.))
-                                    .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
-                            };
-                            // A projected row is not a Git action target. Its position
-                            // may differ from the authoritative list behind it.
-                            let entry = if updating {
-                                line().id(("file-row", pos)).gap(px(6.)).px(px(8.))
-                            } else {
-                                button(("file-row", pos), a, c, cx)
-                            }
-                            .role(Role::TreeItem)
-                            .aria_selected(selected)
-                            .when(c.reader, |v| {
-                                v.accessibility_id(format!("inspector.file.{pos}"))
-                            })
-                            .when(
-                                c.focus == Some(Focus::Files) && display.pos == pos && !updating,
-                                |v| {
-                                    v.aria_active_descendant()
-                                        .relative()
-                                        .child(context::anchor(cx))
-                                },
-                            )
-                            .group(group.clone())
-                            .rounded_none()
-                            .h(px(s.density))
-                            .w_full()
-                            .pl(px(indent))
-                            .when(s.file_target.as_ref().is_some_and(|f| f.pos == pos), |v| {
-                                v.bg(rgb(c.hover))
-                            })
-                            .when(selected, |v| v.bg(rgb(c.select)));
-                            Some(match row {
-                                Heading {
-                                    key,
-                                    title,
-                                    changes,
-                                    collision,
-                                    ..
-                                } => {
-                                    let section = !key.contains('/');
-                                    let summary = changes::description(*changes, c);
-                                    let description = if updating {
-                                        format!("{title} · {summary} · Pending")
-                                    } else {
-                                        format!("{title} · {summary}")
-                                    };
-                                    entry
-                                        .aria_label(description.clone())
-                                        .tooltip(move |w, cx| {
-                                            Tooltip::new(description.clone()).build(w, cx)
-                                        })
-                                        .aria_expanded(!s.t.explorer.folded.contains(key))
-                                        .text_color(rgb(c.muted))
-                                        .child(icon(if s.t.explorer.folded.contains(key) {
-                                            "chevron-right"
-                                        } else {
-                                            "chevron-down"
-                                        }))
-                                        .child(txt(title.clone()).flex_shrink(1.).when(
-                                            section,
-                                            |v| {
-                                                v.font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(c.txt))
-                                            },
-                                        ))
-                                        .child(fill())
-                                        .when(
-                                            s.t.working
-                                                && !updating
-                                                && !s.t.stale
-                                                && !*collision
-                                                && !key.starts_with("Conflicts"),
-                                            |v| {
-                                                v.child(quick(
-                                                    key.starts_with("Staged"),
-                                                    Action::IndexFolder(key.clone()),
-                                                ))
-                                            },
-                                        )
-                                        .when(section, |v| {
-                                            v.child(mono(changes.total().to_string()))
-                                        })
-                                        .when(!section, |v| {
-                                            let chrome = if s.t.working { 125. } else { 95. };
-                                            v.child(changes::compact(
-                                                *changes,
-                                                width - indent - chrome,
-                                                c,
-                                            ))
-                                        })
-                                }
-                                File(i, _) => {
-                                    let i = *i;
-                                    let item = items.get(i)?;
-                                    let moving = updating && s.t.files.get(i) != Some(item);
-                                    entry
-                                        .aria_label(s.t.file_label(item))
-                                        .when(c.reader, |v| {
-                                            let change = changes::status(item, c);
-                                            let state = if s.t.progress.limits(i).is_some() {
-                                                "Reviewed with limited preview"
-                                            } else if s.marked(i) {
-                                                "Reviewed"
-                                            } else if s.t.progress.changed(i) {
-                                                "Changed since review"
-                                            } else {
-                                                item.section()
-                                            };
-                                            if state.is_empty() || item.conflict {
-                                                v.aria_description(change)
-                                            } else {
-                                                v.aria_description(format!("{state} · {change}"))
-                                            }
-                                        })
-                                        .when(!updating, |v| {
-                                            v.on_mouse_down(
-                                                MouseButton::Right,
-                                                cx.listener(move |s, _, w, cx| {
-                                                    s.file_menu(Some((i, pos)), w, cx);
-                                                }),
-                                            )
-                                        })
-                                        .child(changes::file(&s.t, item, s.tree, pos, c))
-                                        .when(moving, |v| {
-                                            v.child(
-                                                line()
-                                                    .text_color(rgb(c.link))
-                                                    .child(icon("file-clock")),
-                                            )
-                                        })
-                                        .when(s.marked(i) || s.t.progress.changed(i), |v| {
-                                            let limited = s.t.progress.limits(i).is_some();
-                                            v.child(
-                                                line()
-                                                    .text_color(rgb(if limited || !s.marked(i) {
-                                                        c.gold
-                                                    } else {
-                                                        c.green
-                                                    }))
-                                                    .child(icon(if s.marked(i) {
-                                                        "circle-check"
-                                                    } else {
-                                                        "file-clock"
-                                                    })),
-                                            )
-                                        })
-                                        .when_some(
-                                            item.index_action().filter(|_| {
-                                                s.t.working
-                                                    && !updating
-                                                    && !s.t.stale
-                                                    && !item.collision
-                                            }),
-                                            |v, cmd| {
-                                                v.child(quick(
-                                                    cmd == "Unstage",
-                                                    Action::IndexFile(i),
-                                                ))
-                                            },
-                                        )
-                                }
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&t.files_scroll)
-            .size_full();
-            panel = panel.child(div().flex_1().min_h_0().child(entries));
+            panel = panel.child(self.file_list(0..t.explorer.files.len(), false, width, c, cx));
         }
-        if t.working {
-            let has = t.explorer.staged > 0;
-            let mut area = col()
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(rgb(c.edge))
-                .gap_2()
-                .p_2();
-            area = area.child(self.index_bar(c, cx));
-            if self.draft_key.is_some() {
-                area = area.child(
-                    div()
-                        .relative()
-                        .key_context("CommitEditor")
-                        .child(Textarea::new(&self.draft).h(px(88.)))
-                        .when(c.hints, |v| {
-                            v.child(hints::Hint {
-                                owner: cx.entity().clone(),
-                                title: "Edit commit message",
-                            })
-                        }),
-                );
-            } else {
-                area = area.child(div().h(px(88.)).text_color(rgb(c.muted)).child(
-                    if self.draft_unavailable {
-                        "Commit draft unavailable"
-                    } else {
-                        "Loading commit draft…"
-                    },
-                ));
-            }
-            area = area.child(
-                line()
-                    .child(
-                        check_option("Amend", "Amend", self.amend, c, cx).tooltip(|w, cx| {
-                            Tooltip::new("Replace the latest commit after review").build(w, cx)
-                        }),
-                    )
-                    .child(
-                        check_option("Sign", "Sign commit", self.sign, c, cx).tooltip(|w, cx| {
-                            Tooltip::new("Sign this commit with your Git signing key").build(w, cx)
-                        }),
-                    )
-                    .child(fill()),
-            );
-            if updating {
-                area = area.child(
-                    line()
-                        .h(px(28.))
-                        .justify_center()
-                        .bg(rgb(c.bg))
-                        .text_color(rgb(c.muted))
-                        .child("Commit"),
-                );
-            } else if has || self.amend {
-                let count = t.explorer.staged;
-                let title = if self.amend {
-                    format!("Review amend · {}", t.branch())
-                } else {
-                    format!(
-                        "Commit {count} {} to {}",
-                        if count == 1 { "file" } else { "files" },
-                        t.branch()
-                    )
-                };
-                area = area.child(
-                    primary("Commit", c, cx)
-                        .aria_label(title.clone())
-                        .child(txt(title.clone()).flex_shrink(1.))
-                        .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx)),
-                );
-            } else {
-                area = area.child(
-                    line()
-                        .h(px(28.))
-                        .justify_center()
-                        .bg(rgb(c.bg))
-                        .text_color(rgb(c.muted))
-                        .child("Stage changes to commit"),
-                );
-            }
-            panel = panel.child(area);
-        } else if let Some(linked) = &t.linked {
+        if let Some(linked) = &t.linked {
             panel = panel.child(
                 button("open-linked", Action::Run("Open previewed worktree"), c, cx)
                     .h(px(39.))
@@ -1761,6 +1376,9 @@ impl Vetvi {
             );
         }
         let Some(p) = &t.patch else {
+            if t.working && !t.diff.lines.is_empty() {
+                return container.child(self.patch_rows(width, c, cx));
+            }
             return container.child(div().p_4().child("Loading patch…"));
         };
         if !full && (!t.reader.summary.label.is_empty() || self.ignore && !overview) {
@@ -1930,7 +1548,14 @@ impl Vetvi {
                 box_ui=box_ui.child(div().child("Git commands may use repository configuration, filters and hooks. Only trust repositories from a known source."))
        .child(div().font_family(mono_font()).p_3().bg(rgb(c.bg)).child(format!("Folder   {}\nGit      {}\nShared   {}",display_path(&loc.root),display_path(&loc.git_dir),display_path(&loc.common_dir))));
             }
-            Menu::Form(_, hints) => {
+            Menu::Form(command, hints) => {
+                ok = match *command {
+                    "Switch" => "Switch branch",
+                    "Rename branch" => "Rename branch",
+                    "Create branch" | "Create branch at revision" => "Create and switch",
+                    "Create tag" => "Create tag",
+                    _ => ok,
+                };
                 for (hint, f) in hints.iter().zip(&self.fields) {
                     box_ui = box_ui.child(
                         col()
@@ -2271,7 +1896,7 @@ impl Render for Vetvi {
                 main = main.child(history.child(self.graph_view(c, available, cx)));
             }
             if right > 0. {
-                main = main.child(self.inspector(c, right, cx));
+                main = main.child(self.inspector(c, right, w.viewport_size().height.into(), cx));
             }
             if left > 0. {
                 main = main.child(resize::handle(
@@ -2416,23 +2041,29 @@ impl Render for Vetvi {
                     .child(tool("x", "", "Dismiss push warning", c, cx)),
             );
         }
-        if !self.message.is_empty() {
-            root = root.child(
-                line()
-                    .h(px(32.))
-                    .px_2()
-                    .bg(rgb(tint(c.panel, c.gold, 10)))
-                    .child(
-                        button("message", Action::Run("Details"), c, cx)
-                            .flex_1()
-                            .flex_shrink(1.)
-                            .child(
-                                txt(self.message.lines().next().unwrap_or_default().to_owned())
-                                    .text_color(rgb(c.gold)),
-                            ),
-                    )
-                    .child(tool("x", "", "Dismiss", c, cx)),
-            );
+        // A failed write must not move either list under the pointer when
+        // the user retries. Keep the full message available through Details.
+        let inline_notice = self.t.working && !self.message.is_empty();
+        let notice = || {
+            let text = self.message.lines().next().unwrap_or_default().to_owned();
+            line()
+                .flex_1()
+                .h(px(if inline_notice { 24. } else { 32. }))
+                .px_1()
+                .bg(rgb(tint(c.panel, c.gold, 10)))
+                .text_color(rgb(c.gold))
+                .child(
+                    button("message", Action::Run("Details"), c, cx)
+                        .flex_1()
+                        .h(px(24.))
+                        .aria_label(format!("{text} · Details"))
+                        .child(icon("triangle-alert"))
+                        .child(txt(text)),
+                )
+                .child(tool("x", "", "Dismiss", c, cx).h(px(24.)))
+        };
+        if !inline_notice && !self.message.is_empty() {
+            root = root.child(notice().flex_none());
         }
         let fetch_notice = self.transfers.headline(&self.t.path).filter(|_| {
             self.transfers.count() == 0
@@ -2443,6 +2074,8 @@ impl Render for Vetvi {
         });
         let status = if let Some(status) = self.writes.status() {
             status
+        } else if self.busy {
+            "Checking operation…".into()
         } else if self.transfers.count() > 0 {
             if self.fetching() {
                 "Fetching…".into()
@@ -2451,8 +2084,8 @@ impl Render for Vetvi {
             }
         } else if self.copy_notice.is_some() {
             "Copied to clipboard".to_owned()
-        } else if let Some((notice, _)) = &self.undo_notice {
-            notice.clone()
+        } else if let Some(notice) = &self.undo_notice {
+            notice.label.clone()
         } else if self.settings.is_some() {
             "Settings".to_owned()
         } else if let Some(edit) = &self.edit_branch {
@@ -2493,7 +2126,9 @@ impl Render for Vetvi {
                 Focus::Diff if self.t.right => "Diff · New",
                 Focus::Diff => "Diff · Old",
             };
-            format!("{panel}    ·    {} commits loaded", self.t.commits.len())
+            let count = self.t.commits.len();
+            let noun = if count == 1 { "commit" } else { "commits" };
+            format!("{panel}    ·    {count} {noun} loaded")
         };
         root = root.child(
             line()
@@ -2511,7 +2146,8 @@ impl Render for Vetvi {
                         .max_w(px(190.)),
                 )
                 .child(mono(short(self.t.displayed_oid()).to_owned()))
-                .when_some(fetch_notice, |v, text| {
+                .when(inline_notice, |v| v.child(notice()))
+                .when_some(fetch_notice.filter(|_| !inline_notice), |v, text| {
                     v.child(
                         button("last-fetch", Action::Run("Last fetch"), c, cx)
                             .h(px(22.))
@@ -2520,25 +2156,37 @@ impl Render for Vetvi {
                             .child(txt(text.to_string())),
                     )
                 })
-                .when(fetch_notice.is_none(), |v| {
+                .when(!inline_notice && fetch_notice.is_none(), |v| {
                     v.child(txt(status).text_color(rgb(c.link)))
                 })
                 .when(self.t.history.busy(), |v| {
                     v.child(btn("Stop", "Stop locating", c, cx).h(px(22.)))
                 })
-                .when(
-                    self.undo_notice.is_some() && self.copy_notice.is_none(),
-                    |v| {
+                .when_some(
+                    self.undo_notice.as_ref().filter(|_| {
+                        !inline_notice
+                            && self.copy_notice.is_none()
+                            && self.t.pending_index.is_none()
+                            && !self.writing()
+                    }),
+                    |v, notice| {
+                        let (action, glyph) = if notice.redo {
+                            ("Redo", "redo-2")
+                        } else {
+                            ("Undo", "undo-2")
+                        };
                         v.child(
-                            button("undo-recent", Action::Run("Undo"), c, cx)
+                            button("undo-recent", Action::Run(action), c, cx)
+                                .aria_label(action)
+                                .when(c.reader, |v| v.accessibility_id("status.restore"))
                                 .h(px(22.))
                                 .text_color(rgb(c.accent))
-                                .child(icon("undo-2"))
-                                .child("Undo"),
+                                .child(icon(glyph))
+                                .child(action),
                         )
                     },
                 )
-                .child(fill())
+                .when(!inline_notice, |v| v.child(fill()))
                 .child(tool(
                     "keyboard",
                     "Shortcuts",

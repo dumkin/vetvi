@@ -396,13 +396,38 @@ impl Plan {
     /// A shortcut can replace a preview only for a reversible action on the
     /// branch and index that the user just saw. Execution still revalidates it.
     pub fn direct_for(&self, status: &crate::read::Status) -> Result<bool> {
+        self.direct_with_history(status, None)
+    }
+
+    pub fn restores_index_only(&self) -> bool {
+        self.prepared.index_recovery == Some(IndexRecovery::Restore)
+    }
+
+    /// Only the exact journal step offered when the user clicked Undo or
+    /// Redo can bypass review. Identical labels can refer to different edits.
+    pub fn direct_with_history(
+        &self,
+        status: &crate::read::Status,
+        history: Option<&UndoStatus>,
+    ) -> Result<bool> {
         let Some(s) = &self.before else {
             return Ok(false);
         };
-        if !matches!(
+        if self.restores_index_only() {
+            let Some(history) = history else {
+                return Ok(false);
+            };
+            ensure!(
+                history.matches(self),
+                "Staging history changed. Refresh before trying again."
+            );
+        } else if !matches!(
             self.op,
             Operation::Stage(_)
                 | Operation::Checkout { .. }
+                | Operation::CreateBranch { .. }
+                | Operation::CreateTag { .. }
+                | Operation::RenameBranch { .. }
                 | Operation::Integrate { .. }
                 | Operation::Merge(_)
                 | Operation::Rebase(_)
@@ -423,7 +448,10 @@ impl Plan {
                 "The staged changes have changed. Refresh and review the index."
             );
         }
-        let clean = !matches!(self.op, Operation::Checkout { .. }) || status.files.is_empty();
+        let clean = !matches!(
+            self.op,
+            Operation::Checkout { .. } | Operation::CreateBranch { switch: true, .. }
+        ) || status.files.is_empty();
         Ok(self.direct && clean && status.staged_proof.is_some() && status.collisions.is_empty())
     }
 }
@@ -438,9 +466,18 @@ impl std::fmt::Debug for Plan {
 }
 
 #[derive(PartialEq, Eq)]
+enum IndexRecovery {
+    /// The selection includes a version that may exist only in the index.
+    Preserve,
+    /// A verified journal step changes only the index.
+    Restore,
+}
+
+#[derive(PartialEq, Eq)]
 pub(super) struct Prepared {
     description: String,
     confirmation: Option<Confirmation>,
+    index_recovery: Option<IndexRecovery>,
     commands: Vec<Cmd>,
     push_check: Option<Box<PushCheck>>,
     init: Option<Box<init::Target>>,
@@ -451,6 +488,7 @@ impl Prepared {
         Self {
             description: desc.into(),
             confirmation: None,
+            index_recovery: None,
             commands: vec![command],
             push_check: None,
             init: None,
@@ -557,18 +595,29 @@ pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
         (git, Some(s), p, key)
     };
     let warning = before.as_ref().and_then(|s| undo::warning(&git, &op, s));
+    // The final argument of both local creation commands is the resolved
+    // commit ID. A symbolic or abbreviated input still needs a preview.
+    let exact_target =
+        |value: &str| matches!(prepared.commands.as_slice(), [cmd] if cmd.last() == value);
     let direct = warning.is_none()
         && prepared.confirmation.is_none()
         && before.as_ref().is_some_and(|s| match &op {
-            Operation::Stage(paths) | Operation::Unstage(paths) => {
-                let dirty: std::collections::HashSet<_> = s.dirty.iter().collect();
-                let staged: std::collections::HashSet<_> = s.staged.iter().collect();
-                !paths
-                    .iter()
-                    .any(|p| dirty.contains(p) && staged.contains(p))
+            Operation::Stage(_) | Operation::Unstage(_) => true,
+            Operation::Undo | Operation::Redo => {
+                prepared.index_recovery == Some(IndexRecovery::Restore)
             }
             Operation::Partial { chunk, .. } => chunk.kind != ChangeKind::Discard,
             Operation::Checkout { track: None, .. } => s.clean().is_ok() && s.untracked.is_empty(),
+            Operation::CreateBranch { start, switch, .. } => {
+                exact_target(start) && (!switch || s.clean().is_ok() && s.untracked.is_empty())
+            }
+            Operation::RenameBranch { old, .. } => s.branch.as_ref() == Some(old),
+            Operation::CreateTag {
+                target,
+                message: None,
+                sign: false,
+                ..
+            } => exact_target(target),
             Operation::Commit {
                 amend: false,
                 sign: false,
@@ -707,6 +756,15 @@ fn apply_checked(
         .before
         .as_ref()
         .and_then(|s| undo::begin(git, &plan.op, s));
+    let saved_index = if plan.prepared.index_recovery == Some(IndexRecovery::Preserve) {
+        let before = plan.before.as_ref().context("Missing index snapshot.")?;
+        Some(
+            undo::require_saved_index(capture.as_ref(), before)
+                .context("Could not prepare Undo. The index was not replaced.")?,
+        )
+    } else {
+        None
+    };
     let result = run_steps(plan);
     if let Some(before) = &plan.before {
         if let Err(error) = result {
@@ -732,13 +790,21 @@ fn apply_checked(
         let mut update = None;
         let tip = if let Some(mut start) = capture {
             let observed = if display { &plan.op } else { &Operation::Undo };
-            let (now, status) =
-                Snapshot::capture(git, observed, display.then_some((before, &mut start))).context(
-                    "Git reported success, but verification failed. Refresh before retrying.",
-                )?;
+            let (now, status) = Snapshot::capture(
+                git,
+                observed,
+                display.then_some((before, &mut start)),
+            )
+            .with_context(|| {
+                format!(
+                    "Git reported success, but verification failed. Refresh before retrying.{}",
+                    undo::rescue(git, before, saved_index.as_deref())
+                )
+            })?;
             if undo::finish(git, &plan.op, before, start, &now).is_err() {
                 let _ = undo::barrier(&before.git_dir);
                 note.push_str("\nUndo unavailable. The final state could not be recorded safely.");
+                note.push_str(&undo::rescue(git, before, saved_index.as_deref()));
             } else if let Some((observed_at, status)) = status
                 && let Ok(undo) = undo::labels(&now.git_dir)
             {

@@ -13,10 +13,28 @@ const KEEP: i64 = 50;
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 type Digest32 = [u8; 32];
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct UndoStatus {
     pub undo: Option<String>,
     pub redo: Option<String>,
+    undo_token: Option<String>,
+    redo_token: Option<String>,
+}
+
+impl UndoStatus {
+    pub(super) fn matches(&self, plan: &Plan) -> bool {
+        let token = match plan.op {
+            Operation::Undo => &self.undo_token,
+            Operation::Redo => &self.redo_token,
+            _ => return false,
+        };
+        token.as_ref().is_some_and(|id| {
+            plan.prepared
+                .commands
+                .first()
+                .is_some_and(|cmd| cmd.last() == id)
+        })
+    }
 }
 
 /// Labels are hints. Only a validated, single-use Plan can perform a restore.
@@ -30,9 +48,13 @@ pub(super) fn labels(dir: &Path) -> Result<UndoStatus> {
         return Ok(UndoStatus::default());
     }
     let db = open(dir, false)?;
+    let undo = top(&db, false)?;
+    let redo = top(&db, true)?;
     Ok(UndoStatus {
-        undo: top(&db, false)?.map(|s| s.label),
-        redo: top(&db, true)?.map(|s| s.label),
+        undo_token: undo.as_ref().map(|s| s.token.clone()),
+        redo_token: redo.as_ref().map(|s| s.token.clone()),
+        undo: undo.map(|s| s.label),
+        redo: redo.map(|s| s.label),
     })
 }
 
@@ -448,6 +470,38 @@ pub(super) fn begin(git: &Git, op: &Operation, s: &Snapshot) -> Option<Start> {
         index_tree: None,
         index_read: None,
     })
+}
+
+/// Replacing a separately staged edit requires a real tree and a writable
+/// journal. Ordinary staging can still work without a recovery history.
+pub(super) fn require_saved_index(start: Option<&Start>, s: &Snapshot) -> Result<String> {
+    let tree = start
+        .filter(|entry| entry.kind == Mode::Index)
+        .and_then(|entry| entry.before.saved.as_deref())
+        .filter(|id| oid(id))
+        .context("Could not save the previous index. Staged edits were left in place.")?;
+    let mut db = open(&s.git_dir, true)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.rollback()?;
+    Ok(tree.to_owned())
+}
+
+/// If post-write verification fails, never undo over a concurrent edit.
+/// Keep the old tree reachable even when a normal journal entry is unsafe.
+pub(super) fn rescue(git: &Git, s: &Snapshot, tree: Option<&str>) -> String {
+    let Some(tree) = tree else {
+        return String::new();
+    };
+    let name = format!("refs/vetvi/undo/recovery/{tree}");
+    if git
+        .git_dirs()
+        .is_ok_and(|(dir, common)| dir == s.git_dir && common == s.common)
+        && update(git, &format!("create {name} {tree}\n"), s.builtin_index).is_ok()
+    {
+        format!("\nPrevious index saved at {name}.")
+    } else {
+        format!("\nPrevious index tree {tree}. Save a copy before Git cleanup.")
+    }
 }
 
 fn changes(op: &Operation, before: &Snapshot, after: &Snapshot) -> Result<Vec<Delta>> {
@@ -965,6 +1019,16 @@ pub(super) fn preview(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 let target = to.saved.as_deref().context("Missing saved index.")?;
                 safety::check_index_tree(git, target)?;
                 plan.commands.push(Cmd::new(&["read-tree", target]));
+                // Mixed reset uses this mode too, but can also move a ref.
+                // A label alone is never authority to run those commands.
+                if step.refs.is_empty()
+                    && step.tracking.is_empty()
+                    && data.plain_index
+                    && from.head == to.head
+                    && from.branch == to.branch
+                {
+                    plan.index_recovery = Some(IndexRecovery::Restore);
+                }
                 plan.description
                     .push_str("\nRestore the saved staging area. Working files stay unchanged.");
             } else {

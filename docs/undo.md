@@ -1,6 +1,6 @@
 # Local Undo and Redo
 
-Use **Undo** or **Redo** and check the preview before confirming. Each worktree has its own history. Steps survive restarts. A new successful change after Undo starts a new sequence and closes the old Redo path.
+Use **Undo** or **Redo** to restore a staging change in one step. Vetvi checks the exact history entry and the repository state before writing. Actions that also affect branches, tags or working files still open a preview. Each worktree has its own history. Steps survive restarts. A new successful change after Undo starts a new sequence and closes the old Redo path.
 
 | Action | What changes on Undo |
 | --- | --- |
@@ -21,6 +21,8 @@ Redo restores the recorded result, including the exact commit IDs. It does not r
 The preview and execution both check the repository state. Vetvi refuses a stale step, an unresolved conflict, a busy branch in another worktree or missing recovery objects. If an outside edit blocks recovery, preserve the edit first. For published history prefer **Revert**.
 
 If a hook or another Git client stages an unrelated file during an immediate Stage or Unstage, Vetvi may report **Undo unavailable**. Review the staged files before continuing. Restoring the entire previous index could remove the other change.
+
+If your staged draft differs from both HEAD and disk, Vetvi saves the previous index before replacing it. An unreadable journal or a failed snapshot stops the immediate write. When the repository cannot support Undo, check the warning before proceeding. If a concurrent change prevents recording the completed step, Vetvi reports the previous tree and tries to keep it under `refs/vetvi/undo/recovery/`. You can inspect a file with `git show <tree>:<path>`. These emergency references have no history entry and remain until removed manually.
 
 Server changes, push, stash management, repository settings, worktree management and incomplete operations have no general inverse. Unsupported writes end the current sequence. Special index entries, complex branch configuration and dirty history rewrites can also prevent recording. A failed restore may have completed individual Git commands. Inspect the working tree and references before taking another action.
 

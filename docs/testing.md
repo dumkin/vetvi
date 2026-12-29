@@ -67,6 +67,7 @@ On an idle Windows x64 QA desktop, generate `demo` above and build the release e
 ./scripts/smoke-ui.ps1 -Theme dark -Aliases -Output target/qa/capture-04
 ./scripts/smoke-ui.ps1 -Theme dark -Recovery -Output target/qa/capture-05
 ./scripts/smoke-ui.ps1 -Theme dark -Images -Output target/qa/capture-06
+./scripts/smoke-ui.ps1 -Theme dark -LocalForms -Output target/qa/local-forms
 ```
 
 `-CheckOnly` compiles the helper without launching Vetvi. The interactive run opens a new process with an isolated profile and local-only Git transport. It checks window ownership before each key event, posts messages directly to that process and uses PrintWindow on its client area. Modifier state is scoped to the test input queue. For another build pass `-Binary path/to/vetvi.exe`. Use `-Width`, `-Height`, `-Delay` and `-OpenDelay` for other display sizes and slower machines.
@@ -75,7 +76,7 @@ On an idle Windows x64 QA desktop, generate `demo` above and build the release e
 
 `-Hints` checks the toolbar and footer before holding Ctrl, during the hold and after release. Keep the test window active. Inspect the resulting badges and F1 search capture. The test shares keyboard state only with the new window's input queue. A saved repository entry in the isolated profile is required so temporary profile fallback cannot silently pass as the requested theme.
 
-Run the last four modes individually. `-Accessibility` activates the test client and inspects focus and names through Windows UI Automation on WIP, commits, files and both sides of the patch. A separate screen-reader session is still required. `-Aliases` builds a checkout with conflicting index paths, rejects a bulk stage and checks an independent edit. `-Recovery` exercises Undo and Redo. Both write modes use a fresh, private fixture.
+Run the last five modes individually. `-Accessibility` activates the test client and inspects focus and names through Windows UI Automation on WIP, commits, files and both sides of the patch. A separate screen-reader session is still required. `-Aliases` builds a checkout with conflicting index paths, rejects a bulk stage and checks an independent edit. `-Recovery` exercises Undo and Redo. `-LocalForms` submits a lightweight tag, a current branch rename, a branch at a selected commit and a local switch once each. A second confirmation fails the test. Each write mode uses a fresh, private fixture.
 
 `-Images` creates its own checkout. Its second commit moves the guide and changes only the alpha channel at (207, 109) in a 320 × 180 PNG. The working copy contains a truncated PNG. The test checks both names, all four image modes, both sliders and the surviving index image. Inspect the difference and zoom captures for a single highlighted pixel. The before and after snapshots must match.
 
@@ -129,6 +130,32 @@ Each cycle sends **S** and **U** to the test window. The `feedback_ms` column me
 Keep `staging.csv`, `capture.json` and any failures together. Alternate build order and compare each direction separately. The file counts include the edited file. The test disables system and user Git configuration.
 
 The default `Minimal` profile leaves optional settings unset. `FsCacheLfs` sets `core.fscache=true`, declares Git LFS clean, smudge and process drivers, and adds an isolated global ignore file and diff-only attributes. This measures ordinary files on a system with LFS configured. No test file uses an LFS filter or requires a server.
+
+### Rapid clicks in the working tree
+
+Run each scenario in a new directory on an otherwise idle Windows desktop.
+
+```powershell
+./scripts/smoke-ui.ps1 -IndexBurst -IndexConfig FsCacheLfs -IndexInterval 100 -Output target/qa/burst
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Preview -Output target/qa/burst-preview
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Current -Output target/qa/burst-current
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Edit -Output target/qa/burst-edit
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Resize -Output target/qa/burst-resize
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Scroll -Width 1130 -Height 680 -Output target/qa/burst-scroll
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Keys -Output target/qa/burst-keys
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Bulk -Output target/qa/burst-bulk
+./scripts/smoke-ui.ps1 -IndexBurst -BurstScenario Overlap -Output target/qa/burst-overlap
+```
+
+The test clicks one point six times without waiting for Git, checks the staged paths and the untouched draft, then repeats in the opposite pane. It verifies header positions and the final checkout. The variants keep an unrelated or moving diff open, save a queued file from outside Vetvi, drag the divider or send **S** for the first six actions.
+
+**Scroll** uses a short window so both panes overflow. It scrolls each list down and back, checking that the other list stays in place before continuing with Unstage.
+
+The separate **Bulk** scenario starts without a staged draft. It folds and reopens each populated pane, clicks **Stage all** and **Unstage all** and checks the new file, deletions and modified paths against Git.
+
+**Overlap** clicks Unstage on a file with distinct staged and working edits, then runs Undo, Redo and Undo from the keyboard. It also clicks Stage all and restores the draft through Undo in the status bar. Each step must finish without a confirmation. The test checks the staged bytes, working file and staged path set after each step.
+
+`clicks.csv` records the actual send time and the first observed count change for each input. A blank sample means the poll missed the expected count before the next input. In `burst.csv`, `settled_ms` includes the interval between inputs. Subtract `last_click_ms` for the delay after the final click. These are observations through UI Automation. They include polling overhead and do not measure when the monitor displayed a frame.
 
 ### Git service timings
 

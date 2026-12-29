@@ -20,8 +20,8 @@ pub enum Action {
     Checkout(usize),
     Go(String),
     File(usize),
-    PickFile(usize, usize),
-    IndexFile(usize),
+    PickFile(FileTarget),
+    IndexFile(FileTarget),
     IndexFolder(String),
     EditPatch(PatchTarget),
     Parent(usize),
@@ -92,6 +92,13 @@ pub(super) fn ref_operation(command: &str, r: &Reference) -> Option<Op> {
         return None;
     }
     match (command, r.kind) {
+        ("Switch", RefKind::Local) if r.worktree.is_none() && r.object_type == "commit" => {
+            Some(Op::Checkout {
+                name: r.name.clone(),
+                tip: r.oid.clone(),
+                track: None,
+            })
+        }
         ("Delete branch", RefKind::Local) if r.worktree.is_none() => {
             Some(Op::DeleteBranch(r.name.clone()))
         }
@@ -525,7 +532,13 @@ impl Vetvi {
                 start: a1,
                 switch: true,
             },
-            "Switch" => Op::Switch(a0),
+            "Switch" => self
+                .t
+                .refs
+                .iter()
+                .filter(|r| r.name == a0)
+                .find_map(|r| ref_operation(k, r))
+                .unwrap_or(Op::Switch(a0)),
             "Track remote branch" => {
                 let remote = self
                     .t
@@ -762,21 +775,10 @@ impl Vetvi {
         };
         self.undo_notice = None;
         self.busy = true;
-        self.message = "Checking operation…".into();
-        // Whole-file staging can include lines hidden by the current view.
-        // Keep a review step when it cannot show everything that will change.
-        let limited_file = matches!(op, Op::Stage(_) | Op::Unstage(_))
-            && self.t.viewing
-            && (self.ignore
-                || self.t.reader.summary.whole_file()
-                || self.t.reader.full.is_some()
-                || self
-                    .t
-                    .patch
-                    .as_ref()
-                    .is_none_or(|p| p.truncated || p.binary || p.invalid_utf8));
-        if !limited_file
-            && !self.t.stale
+        self.message.clear();
+        // file_op resolves the exact scope first. A limited patch can block
+        // hunk editing, but doesn't change an explicit whole-file action.
+        if !self.t.stale
             && self.t.ongoing.is_none()
             && self.pending_changes == watch::Changes::default()
             && let Some(request) = self
@@ -794,6 +796,7 @@ impl Vetvi {
             let check = self.watcher.as_ref().map(watch::Watch::checkpoint);
             let key = self.t.key.clone();
             self.dismiss(w, cx);
+            let revision = self.queue_revision();
             self.write_task(
                 op,
                 move |location| {
@@ -803,7 +806,7 @@ impl Vetvi {
                         profile::verified(&location.root, &key)?;
                         anyhow::ensure!(
                             check.is_none_or(|unchanged| unchanged()),
-                            "The selection may have changed. Review the latest files and retry."
+                            "The repository changed. Check the files and retry."
                         );
                         Ok(())
                     })
@@ -811,9 +814,17 @@ impl Vetvi {
                 w,
                 cx,
             );
+            if let Some(p) = &mut self.t.pending_index {
+                p.input_revision = revision;
+            }
             return;
         }
         let pending = op.clone();
+        let history = if matches!(op, Op::Undo | Op::Redo) {
+            self.t.undo_status.clone()
+        } else {
+            None
+        };
         let trusted = existing.then(|| self.t.key.clone());
         let rebase_checkout = matches!(op, Op::InteractiveRebase { .. })
             .then(|| (self.rebase.branch.clone(), self.rebase.tip.clone()));
@@ -837,8 +848,12 @@ impl Vetvi {
                     profile::verified(&path, &key)?;
                 }
                 let plan = ops::plan(&path, op)?;
-                if let Some((branch,tip))=rebase_checkout {plan.check_checkout(&branch,&tip)?;}
-                if let Some(token)=conflict_token {plan.check_conflict(&token)?;}
+                if let Some((branch, tip)) = rebase_checkout {
+                    plan.check_checkout(&branch, &tip)?;
+                }
+                if let Some(token) = conflict_token {
+                    plan.check_conflict(&token)?;
+                }
                 // Execution also rechecks the plan. The selection may predate the preview.
                 if let Some((index, oid)) = selected_stash {
                     anyhow::ensure!(
@@ -859,7 +874,7 @@ impl Vetvi {
                 match r {
                     Ok(plan) => {
                         let direct = if let Some(status) = &s.t.status {
-                            match plan.direct_for(status) {
+                            match plan.direct_with_history(status, history.as_ref()) {
                                 Ok(direct) => direct,
                                 Err(e) => {
                                     s.message = e.to_string();
@@ -870,39 +885,51 @@ impl Vetvi {
                         } else {
                             false
                         };
-                        if direct && (s.pending_changes.worktree || s.pending_changes.index || s.pending_changes.refs || s.t.stale) {
-                            s.message="The selection may have changed. Review the latest files and retry.".into();
+                        if direct
+                            && (s.pending_changes.worktree
+                                || s.pending_changes.index
+                                || s.pending_changes.refs
+                                || s.t.stale)
+                        {
+                            s.message = "The repository changed. Check the files and retry.".into();
                             return;
                         }
                         s.message.clear();
                         s.pending = Some(pending);
                         s.plan = Some(plan);
-                        if direct && !limited_file
-                            || inline && matches!(s.pending, Some(Op::CreateBranch { .. }))
-                        {
+                        if direct || inline && matches!(s.pending, Some(Op::CreateBranch { .. })) {
                             s.edit_branch = None;
                             s.start_write(ops::execute, w, cx);
                             return;
                         }
                         let step = s.pick;
                         s.dialog(Menu::Confirm { details: false }, w, cx);
-                        if matches!(s.pending, Some(Op::InteractiveRebase { .. })) { s.pick = step; }
+                        if matches!(s.pending, Some(Op::InteractiveRebase { .. })) {
+                            s.pick = step;
+                        }
                     }
                     Err(e) => {
                         s.pending = None;
                         if e.is::<ops::AlreadyInitialized>() {
                             s.message.clear();
                             let path = s.destination.clone();
-                            s.list("Repository already exists", vec![(format!("Open {}", path.display()), Action::Open(path))], w, cx);
+                            s.list(
+                                "Repository already exists",
+                                vec![(format!("Open {}", path.display()), Action::Open(path))],
+                                w,
+                                cx,
+                            );
                             return;
                         }
                         s.message = format!("Cannot proceed: {e:#}");
                         if matches!(pending, Op::Partial { .. }) {
                             s.pending_changes.worktree = true;
                         }
-                        if matches!(pending,Op::InteractiveRebase{..}) {s.show_rebase(s.pick,w,cx);}
-                        if matches!(pending,Op::Resolve{..}|Op::SaveConflict{..}) {
-                            s.resume_resolution(s.message.clone(),w,cx);
+                        if matches!(pending, Op::InteractiveRebase { .. }) {
+                            s.show_rebase(s.pick, w, cx);
+                        }
+                        if matches!(pending, Op::Resolve { .. } | Op::SaveConflict { .. }) {
+                            s.resume_resolution(s.message.clone(), w, cx);
                         }
                     }
                 }
@@ -937,6 +964,10 @@ impl Vetvi {
             self.start_clone(plan, log, w, cx);
             return;
         }
+        if plan.restores_index_only() && self.t.working {
+            self.next_status();
+            self.t.pending_index = Some(pending_index::PendingIndex::restore(&op));
+        }
         self.write_task(
             op,
             move |_| run(plan).map(|message| ops::Attempt::Applied(message, None)),
@@ -954,7 +985,21 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let index_only = r.is_ok() && op.index_only();
+        // Only an index-only history step receives a pending marker. If the
+        // user left the working tree, use the normal repository refresh.
+        let restore = matches!(op, Op::Undo | Op::Redo) && self.t.pending_index.is_some();
+        let index_only = r.is_ok() && (op.index_only() || restore);
+        if op.index_only() || restore {
+            trace_load("index_finished");
+        }
+        let queued = self.t.pending_index.as_ref().is_some_and(|p| p.has_queue());
+        let report_skipped = |message: &mut String| {
+            if message.is_empty() {
+                *message = "Queue canceled. Check the files and retry.".into();
+            } else {
+                message.insert_str(0, "Queue canceled · ");
+            }
+        };
         if !index_only {
             self.t.pending_index = None;
         }
@@ -970,6 +1015,8 @@ impl Vetvi {
                 };
                 if undoable && (index_only || matches!(op, Op::Commit { .. })) {
                     let label = match &op {
+                        Op::Undo => "Previous staging restored".into(),
+                        Op::Redo => "Staging change reapplied".into(),
                         Op::Stage(paths) | Op::Unstage(paths) => {
                             let verb = if matches!(op, Op::Stage(_)) {
                                 "Staged"
@@ -994,16 +1041,17 @@ impl Vetvi {
                         _ => format!("{} completed", op.kind()),
                     };
                     self.message.clear();
-                    self.undo_notice = Some((
+                    self.undo_notice = Some(UndoNotice {
                         label,
-                        cx.spawn(async move |this, cx| {
+                        redo: matches!(op, Op::Undo),
+                        _expiry: cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(Duration::from_secs(6)).await;
                             let _ = this.update(cx, |s, cx| {
                                 s.undo_notice = None;
                                 cx.notify();
                             });
                         }),
-                    ));
+                    });
                 }
                 if let Op::Commit { message, .. } = &op {
                     self.finish_draft(message, w, cx);
@@ -1017,33 +1065,35 @@ impl Vetvi {
                 if (index_only || matches!(op, Op::Partial { .. }))
                     && self.t.working
                     && self.t.viewing
-                    && self.t.focus == Focus::Diff
+                    && matches!(self.t.focus, Focus::Diff | Focus::Files)
                 {
-                    self.t.after_index = AfterIndex::capture(&self.t);
+                    self.t.after_index = AfterIndex::capture(&self.t, self.ignore);
                 }
                 if matches!(op, Op::Init { .. }) {
                     self.open(self.destination.clone(), w, cx);
                     return;
                 }
-                if matches!(
-                    op,
-                    Op::Undo
-                        | Op::Redo
-                        | Op::Switch(_)
-                        | Op::Checkout { .. }
-                        | Op::Integrate { .. }
-                        | Op::CreateBranch { switch: true, .. }
-                        | Op::Commit { .. }
-                        | Op::Reset { .. }
-                        | Op::Pull(_)
-                        | Op::PullRebase(_)
-                        | Op::PullMerge(_)
-                        | Op::Merge(_)
-                        | Op::Rebase(_)
-                        | Op::InteractiveRebase { .. }
-                        | Op::DropStash(_)
-                        | Op::ApplyStash { pop: true, .. }
-                ) {
+                if !restore
+                    && matches!(
+                        op,
+                        Op::Undo
+                            | Op::Redo
+                            | Op::Switch(_)
+                            | Op::Checkout { .. }
+                            | Op::Integrate { .. }
+                            | Op::CreateBranch { switch: true, .. }
+                            | Op::Commit { .. }
+                            | Op::Reset { .. }
+                            | Op::Pull(_)
+                            | Op::PullRebase(_)
+                            | Op::PullMerge(_)
+                            | Op::Merge(_)
+                            | Op::Rebase(_)
+                            | Op::InteractiveRebase { .. }
+                            | Op::DropStash(_)
+                            | Op::ApplyStash { pop: true, .. }
+                    )
+                {
                     self.t.nav.retarget = true;
                     self.t.target = None;
                     self.t.resume = None;
@@ -1100,7 +1150,50 @@ impl Vetvi {
                 self.t.undo_status = Some(update.undo);
                 // A poll started before the write must not replace this list.
                 self.next_status();
+                let revision = self.queue_revision();
+                let next = self.t.pending_index.as_ref().and_then(|pending| {
+                    let op =
+                        pending.follow_up(self.t.status.as_ref()?, &update.status, revision)?;
+                    ops::Direct::new(&op, &update.status)?;
+                    Some(op)
+                });
+                // While a second batch is imminent, keep an unrelated,
+                // unchanged text preview. Refresh it once after the last batch.
+                if next.is_some()
+                    && let Some(file) = self.t.status_file()
+                    && update.status.files.contains(file)
+                    && let Some(resume) = &mut self.t.after_index
+                {
+                    resume.hold = resume.text;
+                }
+                let open = self.t.pending_index.as_mut().and_then(|p| p.open.take());
                 self.accept_status(update.status, w, cx);
+                if let Some(op) = next
+                    && self.queue_revision() == revision
+                    && self.message.is_empty()
+                    && (!self.t.viewing || self.t.text_index_preview(self.ignore))
+                {
+                    let editing = self.draft.read(cx).focus_handle(cx).is_focused(w);
+                    self.plan_action(op, false, w, cx);
+                    if let Some(p) = &mut self.t.pending_index {
+                        p.open = open;
+                    }
+                    if editing {
+                        self.draft.update(cx, |d, cx| d.focus(w, cx));
+                    }
+                } else if queued {
+                    report_skipped(&mut self.message);
+                } else if let Some(item) = open
+                    && self.t.focus == Focus::Files
+                    && self.focus.is_focused(w)
+                    && self.menu.is_none()
+                    && !self.t.viewing
+                    && let Some(i) = self.t.files.iter().position(|f| {
+                        f.path == item.path && f.mode == item.mode && !f.conflict && !f.collision
+                    })
+                {
+                    self.open_file(i, w, cx);
+                }
                 return;
             }
             self.pending_changes = Default::default();
@@ -1120,6 +1213,9 @@ impl Vetvi {
                 self.pending_changes.refs = true;
             }
             self.refresh(w, cx)
+        }
+        if queued {
+            report_skipped(&mut self.message);
         }
     }
     fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
@@ -1178,22 +1274,10 @@ impl Vetvi {
             if item.conflict || !stash && unstage != (item.mode == Some(Mode::Staged)) {
                 continue;
             }
-            let Some(source) = st.files.get(item.index).filter(|f| f.path == item.path) else {
-                anyhow::bail!("Selection changed. Refresh the working tree.");
-            };
-            let Ok(path) = source.path_buf() else {
-                anyhow::bail!("This path cannot be represented by the OS");
-            };
             if collisions.contains(&item.path) {
                 anyhow::bail!("Review the colliding index paths first.");
             }
-            if (stash || unstage) && source.index == 'R' {
-                let Ok(Some(old_path)) = source.original_path_buf() else {
-                    anyhow::bail!("The original path is unavailable. Refresh the working tree.");
-                };
-                paths.push(old_path);
-            }
-            paths.push(path);
+            Self::add_paths(st, item, stash || unstage, &mut paths)?;
         }
         if paths.is_empty() {
             anyhow::bail!("Select a file in the matching group.");
@@ -1204,7 +1288,40 @@ impl Vetvi {
         }
         Ok((paths, bulk))
     }
+    fn add_paths(
+        st: &read::Status,
+        item: &FileItem,
+        include_source: bool,
+        paths: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        let Some(source) = st.files.get(item.index).filter(|f| f.path == item.path) else {
+            anyhow::bail!("Selection changed. Refresh the working tree.");
+        };
+        let Ok(path) = source.path_buf() else {
+            anyhow::bail!("This path cannot be represented by the OS");
+        };
+        if include_source && source.index == 'R' {
+            let Ok(Some(old_path)) = source.original_path_buf() else {
+                anyhow::bail!("The original path is unavailable. Refresh the working tree.");
+            };
+            paths.push(old_path);
+        }
+        paths.push(path);
+        Ok(())
+    }
+
     pub fn file_op(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(k, "Stage" | "Unstage") && self.t.pending_index.is_some() {
+            let (ex, _) = self.t.displayed_files(self.tree);
+            if self.t.focus == Focus::Files
+                && self.t.explorer.selected_files.is_empty()
+                && let Some(explorer::FileRow::File(i, _)) = ex.files.get(ex.pos)
+                && self.t.files.get(*i).and_then(FileItem::index_action) == Some(k)
+            {
+                self.queue_file(*i, cx);
+            }
+            return;
+        }
         if self.t.health.issue().is_some() {
             self.run("Repository problem", w, cx);
             return;
@@ -1459,7 +1576,18 @@ impl Vetvi {
                 }
             }
             Action::File(i) => self.open_file(i, w, cx),
-            Action::PickFile(i, pos) => {
+            Action::PickFile(target) => {
+                let Some(i) = target.displayed(&self.t, self.tree, self.review_seq) else {
+                    return;
+                };
+                let pos = target.pos;
+                if self.t.pending_index.is_some() {
+                    if self.t.pick_pending(self.tree, pos, 0, true) {
+                        self.focus.focus(w, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
                 let m = w.modifiers();
                 let add = m.control || cfg!(target_os = "macos") && m.platform;
                 if self.t.working && (m.shift || add) {
@@ -1474,15 +1602,37 @@ impl Vetvi {
                     self.open_file(i, w, cx)
                 }
             }
-            Action::IndexFile(i) => {
-                if let Some(cmd) = self.t.files.get(i).and_then(FileItem::index_action) {
+            Action::IndexFile(target) => {
+                let Some(i) = target.displayed(&self.t, self.tree, self.review_seq) else {
+                    return;
+                };
+                trace_load("index_click");
+                if self.t.pending_index.is_some() {
+                    self.queue_file(i, cx);
+                    return;
+                }
+                // A hover action acts on this file only. Do not select it or
+                // close the unrelated diff the user is reading.
+                if self.t.working
+                    && !self.t.stale
+                    && !self.t.collision
+                    && let (Some(st), Some(item)) = (&self.t.status, self.t.files.get(i))
+                    && let Some(cmd) = item.index_action()
+                    && !explorer::Collisions::new(st).contains(&item.path)
+                {
+                    let mut paths = Vec::new();
+                    let unstage = cmd == "Unstage";
+                    if let Err(e) = Self::add_paths(st, item, unstage, &mut paths) {
+                        self.message = e.to_string();
+                        return;
+                    }
                     self.t.explorer.clear_files();
-                    self.t.file = i;
-                    self.t.show_file(self.tree);
-                    self.t.viewing = false;
-                    self.t.focus = Focus::Files;
-                    self.next_patch();
-                    self.file_op(cmd, w, cx);
+                    let op = if unstage {
+                        Op::Unstage(paths)
+                    } else {
+                        Op::Stage(paths)
+                    };
+                    self.prepare(op, w, cx);
                 }
             }
             Action::IndexFolder(key) => {
@@ -2051,6 +2201,7 @@ impl Vetvi {
                     self.side = 0.;
                     self.inspector = 0.;
                     self.diff_inspector = 0.;
+                    self.staging_split = view::StagingSplit::new("");
                 } else {
                     self.step_panel(k.ends_with("sidebar"), d, w);
                 }
@@ -2116,9 +2267,7 @@ impl Vetvi {
             "Toggle tree" => {
                 self.tree = !self.tree;
                 self.t.build_files(self.tree);
-                self.t
-                    .files_scroll
-                    .scroll_to_item(self.t.explorer.pos, ScrollStrategy::Nearest);
+                self.t.reveal_file_row();
                 self.save("tree", if self.tree { "yes" } else { "no" });
             }
             "Collapse all folders" | "Expand all folders" => {

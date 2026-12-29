@@ -430,17 +430,10 @@ impl Vetvi {
                         .map(|tree| tree.path.clone())
                 }) {
                     self.open(path, w, cx);
+                } else if let Some(op) = commands::ref_operation("Switch", r) {
+                    self.plan_action(op, false, w, cx);
                 } else {
-                    self.plan_action(
-                        Op::Checkout {
-                            name: r.name.clone(),
-                            tip: r.oid.clone(),
-                            track: None,
-                        },
-                        false,
-                        w,
-                        cx,
-                    );
+                    self.message = "Choose a verified local branch.".into();
                 }
             }
             RefKind::Remote => {
@@ -969,8 +962,8 @@ impl Vetvi {
                     if r.kind == RefKind::Local && self.t.branch() != r.name {
                         if let Some(path) = &r.worktree {
                             add("Open linked worktree", Action::Worktree(path.clone()));
-                        } else {
-                            add("Switch to branch", Action::Plan(Op::Switch(r.name.clone())))
+                        } else if let Some(op) = commands::ref_operation("Switch", r) {
+                            add("Switch to branch", Action::Plan(op))
                         }
                     }
                     if r.kind == RefKind::Remote
@@ -1141,13 +1134,19 @@ mod tests {
     fn confirmation_targets_are_scoped_to_the_chosen_reference() {
         let mut t = fixture();
         let local = &mut t.refs[0];
+        assert!(matches!(
+            ref_operation("Switch", local),
+            Some(Op::Checkout { name, tip, track: None }) if name == "feature/a" && tip == "aa"
+        ));
         assert!(
             matches!(ref_operation("Delete branch", local), Some(Op::DeleteBranch(s)) if s == "feature/a")
         );
         assert!(ref_operation("Delete remote branch", local).is_none());
         local.worktree = Some("work".into());
+        assert!(ref_operation("Switch", local).is_none());
         assert!(ref_operation("Delete branch", local).is_none());
         let remote = &mut t.refs[3];
+        assert!(ref_operation("Switch", remote).is_none());
         assert!(matches!(
             ref_operation("Delete remote branch", remote),
             Some(Op::DeleteRemoteBranch { remote, branch, expected })

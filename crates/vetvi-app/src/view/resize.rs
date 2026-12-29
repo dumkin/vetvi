@@ -1,4 +1,5 @@
 use super::*;
+use std::{cell::Cell, rc::Rc};
 
 const CENTER: f32 = 350.;
 const TREE: f32 = 172.;
@@ -11,7 +12,7 @@ pub(crate) enum Edge {
 }
 impl Edge {
     fn default_width(self, width: f32) -> f32 {
-        width * if self == Self::Left { 0.15 } else { 0.208 }
+        width * if self == Self::Left { 0.15 } else { 0.24 }
     }
     fn clamp(self, desired: f32, width: f32, other: f32) -> f32 {
         let min = if self == Self::Left { TREE } else { DETAILS };
@@ -70,6 +71,7 @@ impl Vetvi {
         self.save("side", self.side.to_string());
         self.save("inspector", self.inspector.to_string());
         self.save("diff_inspector", self.diff_inspector.to_string());
+        self.save("staging_split", self.staging_split.share.to_string());
     }
     pub(crate) fn step_panel(&mut self, sidebar: bool, delta: f32, w: &Window) {
         let width = w.viewport_size().width.into();
@@ -158,9 +160,143 @@ pub(super) fn handle(
         .on_mouse_up_out(MouseButton::Left, cx.listener(finish))
 }
 
+const GRIP: f32 = 7.;
+
+pub(crate) struct StagingSplit {
+    share: f32,
+    height: Rc<Cell<f32>>,
+    origin: Option<(f32, f32)>,
+}
+
+impl StagingSplit {
+    pub(crate) fn new(value: &str) -> Self {
+        Self {
+            share: preferences::dimension(value, 0.2, 0.8, 0.5),
+            height: Rc::default(),
+            origin: None,
+        }
+    }
+
+    pub(super) fn weight(&self, staged: bool) -> f32 {
+        // Keep both weights above one. A single expanded pane must fill
+        // the remaining space when the other pane is collapsed.
+        10. * if staged { 1. - self.share } else { self.share }
+    }
+
+    fn drag(&mut self, y: f32) {
+        let available = self.height.get() - GRIP;
+        if let Some((start, original)) = self.origin
+            && available > 0.
+        {
+            self.share = (original + (y - start) / available).clamp(0.2, 0.8);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SplitGrip;
+impl Render for SplitGrip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size(px(0.)).cursor(CursorStyle::ResizeUpDown)
+    }
+}
+
+impl Vetvi {
+    pub(super) fn staging_lists(&self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
+        let height = self.staging_split.height.clone();
+        let (ex, _) = self.t.displayed_files(self.tree);
+        let resizable = [true, false].iter().all(|&side| {
+            let pane = ex.pane(side);
+            pane.header.is_none() || !pane.body.is_empty()
+        });
+        let finish = |s: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some((_, old)) = s.staging_split.origin.take()
+                && old != s.staging_split.share
+            {
+                s.save("staging_split", s.staging_split.share.to_string());
+                cx.notify();
+            }
+        };
+        let divider = line()
+            .id("staging-divider")
+            .role(Role::Splitter)
+            .aria_label("Resize staging lists")
+            .when(c.reader, |v| {
+                v.accessibility_id("inspector.staging-divider")
+            })
+            .h(px(GRIP))
+            .justify_center()
+            .occlude()
+            .cursor(CursorStyle::ResizeUpDown)
+            .hover(move |v| v.bg(rgb(tint(c.panel, c.link, 24))))
+            .child(
+                div()
+                    .rounded(px(2.))
+                    .w(px(38.))
+                    .h(px(3.))
+                    .bg(rgb(tint(c.edge, c.muted, 25))),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 2 {
+                        s.staging_split.share = 0.5;
+                        s.staging_split.origin = None;
+                        s.save("staging_split", "0.5");
+                        cx.notify();
+                    } else {
+                        s.staging_split.origin = Some((e.position.y.into(), s.staging_split.share));
+                    }
+                }),
+            )
+            .on_drag(SplitGrip, |d, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| *d)
+            })
+            .on_mouse_up(MouseButton::Left, cx.listener(finish))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(finish))
+            .tooltip(|w, cx| Tooltip::new("Drag to resize · Double-click to reset").build(w, cx));
+
+        col()
+            .relative()
+            .flex_1()
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, _, _| height.set(bounds.size.height.into()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(self.staging_pane(false, width, c, cx))
+            .when(resizable, |v| v.child(divider))
+            .child(self.staging_pane(true, width, c, cx))
+            .on_drag_move(cx.listener(|s, e: &DragMoveEvent<SplitGrip>, _, cx| {
+                s.staging_split.drag(e.event.position.y.into());
+                cx.notify();
+            }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DETAILS, Edge, TREE};
+    use super::{DETAILS, Edge, GRIP, StagingSplit, TREE};
+    #[test]
+    fn staging_divider_preserves_both_sides_and_never_accumulates_pointer_deltas() {
+        let mut split = StagingSplit::new("NaN");
+        assert_eq!(split.weight(true), split.weight(false));
+        split.origin = Some((100., split.share));
+        split.height.set(500. + GRIP);
+        split.drag(150.);
+        split.drag(150.);
+        assert_eq!(split.share, 0.6);
+        split.drag(1200.);
+        assert_eq!(split.share, 0.8);
+        split.drag(-100.);
+        assert_eq!(split.share, 0.2);
+        assert_eq!(StagingSplit::new("0.6").share, 0.6);
+    }
     #[test]
     fn both_grips_preserve_the_other_pane_and_a_readable_center() {
         for edge in [Edge::Left, Edge::Right] {

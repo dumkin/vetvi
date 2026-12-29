@@ -719,3 +719,58 @@ fn endpoint_batch_peels_tags_and_rejects_non_commits_and_ranges() {
         assert!(trees(invalid).is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn working_line_stats_are_separate_read_only_and_never_run_filters() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "-draft file", "original\n");
+    save(root, "removed", "one\ntwo\n");
+    fs::write(root.join("-draft file"), "first\nsecond\n").unwrap();
+    fs::write(root.join("blob"), [0, 12, 21]).unwrap();
+    run(root, &["add", "--", "-draft file", "blob"]);
+    fs::write(root.join("-draft file"), "first\n").unwrap();
+    fs::remove_file(root.join("removed")).unwrap();
+    fs::write(root.join("extra"), "not tracked\n").unwrap();
+    fs::write(
+        root.join(".gitattributes"),
+        "* filter=fixture diff=fixture\n",
+    )
+    .unwrap();
+    for key in [
+        "filter.fixture.clean",
+        "diff.fixture.textconv",
+        "diff.fixture.command",
+    ] {
+        run(root, &["config", key, "echo invoked > marker"]);
+    }
+    let before = fs::read(root.join(".git/index")).unwrap();
+    let state = status(root).unwrap();
+    let result = line_stats(root, &state.files).unwrap();
+    assert_eq!(
+        result.staged["-draft file"],
+        LineStat::Text {
+            added: 2,
+            deleted: 1
+        }
+    );
+    assert_eq!(
+        result.unstaged["-draft file"],
+        LineStat::Text {
+            added: 0,
+            deleted: 1
+        }
+    );
+    assert_eq!(
+        result.unstaged["removed"],
+        LineStat::Text {
+            added: 0,
+            deleted: 2
+        }
+    );
+    assert_eq!(result.staged["blob"], LineStat::Binary);
+    assert_eq!(result.unstaged.len(), 2);
+    assert_eq!(result.staged.len(), 2);
+    assert!(!root.join("marker").exists());
+    assert_eq!(before, fs::read(root.join(".git/index")).unwrap());
+}

@@ -24,6 +24,18 @@ For a command that needs a checkout, check `Command::requires_worktree` and its 
 | Shortcuts | Place high-contrast badges outside layout flow while the modifier is held. Avoid overlap, clip to the viewport and hide on release, typing, drag or loss of focus. Keep the full list searchable through F1. |
 | Progress | Scope results to the originating repository. Preserve useful content while refreshing. Retain failed work and explain how to retry. Long tasks must not steal focus on completion. |
 
+## Staging files
+
+Keep **Unstaged**, **Staged**, their counts and the bulk actions in fixed positions. Scroll each file list independently. Drag the divider to change the split, or double-click to restore equal heights. In tree view, combine folders with a single subfolder into one heading and keep every branch point visible. The commit editor stays below the lists. A failed operation can be inspected and dismissed from the status bar without moving the next click target.
+
+Hover over a file to replace its line counts with **Stage** or **Unstage**. Keep the filename and hit area still. When the current file moves, prefer the next visible file in the source list. Preserve an open diff and the user's position when possible. A clock marks a pending move. Wait for a verified index before enabling Commit. Explicit whole-file actions also include edits hidden by the current preview. A partial action can never silently become a whole-file change. For an ordinary staging step, show the result with **Undo** in the status bar. After Undo, offer **Redo** in the same place.
+
+If a file has both staged and unstaged edits, keep it in both lists and mark the source row while Git checks it. Save the previous index for Undo before replacing a separate staged draft. If saving fails, stop the write. If the repository cannot support Undo, ask once in the toolbar before replacing the draft. Show the action, target and consequence, with the complete plan under **Show details**. Keep **Cancel** selected by default.
+
+Submitting a local branch or lightweight tag form is enough when its target is an exact commit and the operation can be reversed. The same applies to renaming the current branch or switching to a known local tip with a clean worktree. Keep a preview for unresolved or abbreviated targets and operations that publish changes, discard work or rewrite history.
+
+After a pause, request separate staged and unstaged counts for ordinary tracked files. A partially staged file can have different counts on each side. Skip counts for conflicts, collisions, renames, untracked paths and lists over 256 entries or 12 KiB of path data. Never run a command per row. A failed or canceled count must leave the status icons and actions usable.
+
 ## Color and accessibility
 
 For files that need special handling, compute the [preview summary](../crates/vetvi-app/src/inspector/summary.rs) on the patch worker. Explain what is visible before asking for a review mark. Show local object sizes when available. A submodule commit or an LFS pointer alone requires explicit acknowledgment. Symlink previews show the target text, without following the link. The initial preview stops at 2 MiB or 100,000 raw patch lines, whichever comes first. Full file view has separate limits of 16 MiB and 180,000 lines per side.

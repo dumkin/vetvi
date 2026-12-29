@@ -36,6 +36,8 @@ pub struct Explorer {
     pub has_folders: bool,
     pub staged: usize,
     pub unstaged: usize,
+    pub unstaged_changes: Changes,
+    pub(super) staged_start: Option<usize>,
     pub pos: usize,
     pub folded: HashSet<String>,
 }
@@ -450,6 +452,7 @@ impl Tab {
         };
         self.explorer
             .build(&self.files, self.file, &self.progress, order);
+        self.sync_pending_layout(tree);
     }
 }
 
@@ -459,7 +462,60 @@ pub(super) enum FileOrder {
     Tree,
 }
 
+/// Header positions remain in the logical tree for keyboard navigation.
+/// Only rows in `body` take part in the pane's independent scroll offset.
+pub(super) struct FilePane {
+    pub header: Option<usize>,
+    pub body: std::ops::Range<usize>,
+}
+
+/// In component order, every directory with multiple children occurs as
+/// the common parent of two adjacent paths. Keep these junctions and the
+/// direct parent of each file. Other components share a single heading.
+fn junctions<'a>(files: &'a [FileItem], order: &[usize]) -> HashSet<(&'static str, &'a str)> {
+    order
+        .windows(2)
+        .filter_map(|pair| {
+            let (a, b) = (&files[pair[0]], &files[pair[1]]);
+            if a.section() != b.section() {
+                return None;
+            }
+            let (left, _) = a.path.rsplit_once('/')?;
+            let (right, _) = b.path.rsplit_once('/')?;
+            if left == right {
+                return None;
+            }
+            let shared: usize = left
+                .split('/')
+                .zip(right.split('/'))
+                .take_while(|(x, y)| x == y)
+                .map(|(name, _)| name.len() + 1)
+                .sum();
+            (shared > 0).then(|| (a.section(), &left[..shared - 1]))
+        })
+        .collect()
+}
+
 impl Explorer {
+    pub(super) fn pane(&self, staged: bool) -> FilePane {
+        let split = self.staged_start.unwrap_or(self.files.len());
+        let (start, end) = if staged {
+            (split, self.files.len())
+        } else {
+            (0, split)
+        };
+        // Keep conflict resolution separate from the index actions. When
+        // there are only new files the pinned heading folds those directly.
+        let header = (start < end
+            && matches!(self.files.get(start),
+            Some(FileRow::Heading { key, .. }) if matches!(key.as_str(), "Unstaged" | "Untracked" | "Staged")))
+        .then_some(start);
+        FilePane {
+            header,
+            body: (start + usize::from(header.is_some()))..end,
+        }
+    }
+
     pub(super) fn build(
         &mut self,
         files: &[FileItem],
@@ -472,7 +528,9 @@ impl Explorer {
         ex.clear_files();
         ex.files.clear();
         ex.staged = 0;
+        ex.staged_start = None;
         ex.unstaged = 0;
+        ex.unstaged_changes = Changes::default();
         ex.has_folders = false;
         ex.changes = Changes::default();
         // The inspector summarizes the entire comparison. Folder counts
@@ -504,15 +562,34 @@ impl Explorer {
                 })
             });
         }
+        let junctions = if tree {
+            junctions(files, &order)
+        } else {
+            HashSet::new()
+        };
         let mut heads: Vec<usize> = vec![];
         'files: for i in order {
             let f = &files[i];
             match f.index_action() {
-                Some("Stage") => ex.unstaged += 1,
-                Some("Unstage") => ex.staged += 1,
+                Some("Stage") => {
+                    ex.unstaged += 1;
+                    ex.unstaged_changes.add(f.status);
+                }
+                Some("Unstage") => {
+                    ex.staged_start.get_or_insert(ex.files.len());
+                    ex.staged += 1;
+                }
                 _ => {}
             }
             let sec = f.section();
+            // Collapsing the upper pane hides its Untracked subgroup as
+            // well. Never broaden a tracked folder operation to new files.
+            if sec == "Untracked"
+                && ex.folded.contains("Unstaged")
+                && matches!(ex.files.first(), Some(FileRow::Heading { key, .. }) if key == "Unstaged")
+            {
+                continue;
+            }
             let mut key = sec.to_owned();
             let mut depth = 0;
             let groups = (!sec.is_empty()).then_some(sec).into_iter();
@@ -520,11 +597,21 @@ impl Explorer {
                 .then(|| f.path.rsplit_once('/').map(|(dir, _)| dir))
                 .flatten();
             ex.has_folders |= path.is_some();
+            let mut start = sec.len() + 1;
             for name in groups.chain(path.into_iter().flat_map(|v| v.split('/'))) {
-                if depth != 0 || sec.is_empty() {
+                let title = if depth != 0 || sec.is_empty() {
                     key.push('/');
                     key.push_str(name);
-                }
+                    let prefix = &key[sec.len() + 1..];
+                    if Some(prefix) != path && !junctions.contains(&(sec, prefix)) {
+                        continue;
+                    }
+                    let part = &key[start..];
+                    start = key.len() + 1;
+                    part
+                } else {
+                    name
+                };
                 if let Some(&n) = heads.get(depth)
                     && let FileRow::Heading {
                         key: old,
@@ -543,7 +630,7 @@ impl Explorer {
                     changes.add(f.status);
                     ex.files.push(FileRow::Heading {
                         key: key.clone(),
-                        title: name.to_owned(),
+                        title: title.to_owned(),
                         depth,
                         changes,
                         collision: f.collision,
@@ -570,6 +657,26 @@ impl Explorer {
     }
 }
 impl Tab {
+    pub fn reveal_file_row(&self) {
+        self.reveal_in(&self.explorer)
+    }
+
+    pub(super) fn reveal_in(&self, ex: &Explorer) {
+        let (scroll, row) = if self.working {
+            let staged = ex.staged_start.is_some_and(|start| ex.pos >= start);
+            let pane = ex.pane(staged);
+            let scroll = if staged {
+                &self.staged_scroll
+            } else {
+                &self.files_scroll
+            };
+            (scroll, ex.pos.saturating_sub(pane.body.start))
+        } else {
+            (&self.files_scroll, ex.pos)
+        };
+        scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+    }
+
     pub fn fold_folders(&mut self, collapse: bool) {
         // The working tree and a review share the panel, but have independent
         // folder keys. Keep section headings visible even when collapsing.
@@ -579,7 +686,14 @@ impl Tab {
             .retain(|key| key.starts_with('/') == working);
         if collapse {
             let mut key = String::new();
-            for f in &self.files {
+            // A pending move can create a folder on the destination side.
+            // Honor Collapse all on both success and rollback.
+            let preview = self
+                .pending_index
+                .as_ref()
+                .and_then(|p| p.preview_files())
+                .unwrap_or_default();
+            for f in self.files.iter().chain(preview) {
                 let Some((folders, _)) = f.path.rsplit_once('/') else {
                     continue;
                 };
@@ -595,8 +709,7 @@ impl Tab {
             }
         }
         self.build_files(true);
-        self.files_scroll
-            .scroll_to_item(self.explorer.pos, ScrollStrategy::Nearest);
+        self.reveal_file_row();
     }
     pub fn show_file(&mut self, tree: bool) {
         if let Some(n) = self
@@ -608,6 +721,9 @@ impl Tab {
             self.explorer.pos = n;
         } else if let Some(f) = self.item() {
             let path = format!("{}/{}", f.section(), f.path);
+            if f.section() == "Untracked" {
+                self.explorer.folded.remove("Unstaged");
+            }
             self.explorer.folded.retain(|key| {
                 !path
                     .strip_prefix(key)
@@ -615,8 +731,7 @@ impl Tab {
             });
             self.build_files(tree);
         }
-        self.files_scroll
-            .scroll_to_item(self.explorer.pos, ScrollStrategy::Nearest);
+        self.reveal_file_row();
     }
     pub fn folder(&mut self, key: String, tree: bool) {
         if !self.explorer.folded.remove(&key) {
@@ -637,6 +752,80 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::{Change, FileItem, FileRow, Mode, Tab};
+    #[test]
+    fn folder_chains_preserve_scope_selection_and_branch_points() {
+        let mut t = Tab::default();
+        for (index, path) in [
+            "crates/app/src/view/ui.rs",
+            "crates/app/src/view/menu.rs",
+            "crates/app/src/lib.rs",
+            "crates/cli/bin/main.rs",
+            "crates/app/src/view/ui.rs",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.files.push(FileItem {
+                index,
+                path: path.into(),
+                mode: Some(if index == 4 {
+                    Mode::Staged
+                } else {
+                    Mode::Unstaged
+                }),
+                status: 'M',
+                conflict: false,
+                collision: false,
+            });
+        }
+        t.focus = super::Focus::Files;
+        t.build_files(true);
+        let headings = t
+            .explorer
+            .files
+            .iter()
+            .filter_map(|r| match r {
+                FileRow::Heading {
+                    key,
+                    title,
+                    depth,
+                    changes,
+                    ..
+                } => Some((key.as_str(), title.as_str(), *depth, changes.total())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headings,
+            [
+                ("Unstaged", "Unstaged", 0, 4),
+                ("Unstaged/crates", "crates", 1, 4),
+                ("Unstaged/crates/app/src", "app/src", 2, 3),
+                ("Unstaged/crates/app/src/view", "view", 3, 2),
+                ("Unstaged/crates/cli/bin", "cli/bin", 2, 1),
+                ("Staged", "Staged", 0, 1),
+                ("Staged/crates/app/src/view", "crates/app/src/view", 1, 1),
+            ]
+        );
+        let key = "Unstaged/crates/app/src";
+        t.folder(key.into(), true);
+        assert_eq!(t.index_counts(), (3, 0));
+        assert_eq!(t.explorer.pane(true).body.len(), 2);
+        assert!(t.files[0].in_folder(key));
+        assert!(!t.files[3].in_folder(key));
+        assert!(!t.files[4].in_folder(key));
+        t.show_file(true);
+        assert!(matches!(
+            t.explorer.files[t.explorer.pos],
+            FileRow::File(0, 4)
+        ));
+        t.file = 4;
+        t.fold_folders(true);
+        assert_eq!(t.index_counts(), (0, 1));
+        t.folder("Staged/crates/app/src/view".into(), true);
+        assert!(matches!(t.explorer.files.last(), Some(FileRow::File(4, 2))));
+    }
+
     #[test]
     fn a_collapsed_review_keeps_recursive_counts_and_the_selected_path() {
         let mut tab = Tab::default();
@@ -744,6 +933,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(indices(&t), [1, 0, 3, 2]);
+        assert_eq!(t.explorer.unstaged_changes.total(), 3);
+        t.folder("Unstaged".into(), true);
+        assert!(t.explorer.pane(false).body.is_empty());
+        assert_eq!(indices(&t), [2]);
+        t.file = 3;
+        t.show_file(true);
+        assert_eq!(indices(&t), [1, 0, 3, 2]);
+        t.file = 0;
         assert!(t.files[1].in_folder("Unstaged/src"));
         assert!(t.files[0].in_folder("Unstaged"));
         assert!(!t.files[1].in_folder("Unstaged/sr"));

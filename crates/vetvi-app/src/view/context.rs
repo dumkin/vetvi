@@ -32,7 +32,7 @@ fn quick(a: &Action) -> Option<Tile> {
         Action::Plan(Op::Fetch(_)) => ("refresh-cw", "Fetch"),
         Action::Nav(Command::EditRemote(_)) => ("pencil", "Edit"),
         Action::Ref(_) => ("map-pin", "Locate"),
-        Action::Plan(Op::Switch(_)) => ("git-branch", "Switch"),
+        Action::Plan(Op::Checkout { track: None, .. }) => ("git-branch", "Switch"),
         Action::Run("Copy selected text") => ("copy", "Copy"),
         Action::Run("Select all code") => ("square-dashed", "Select all"),
         Action::Run("Copy patch lines") => ("file-code", "Copy patch"),

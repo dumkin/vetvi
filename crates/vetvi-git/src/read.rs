@@ -3,6 +3,7 @@
 mod files;
 mod graph;
 mod indexed;
+mod line_stats;
 pub(crate) mod native;
 mod process;
 mod reviews;
@@ -12,6 +13,7 @@ mod state;
 pub use files::*;
 pub use graph::*;
 pub use indexed::compare_indexed;
+pub use line_stats::{LineStat, LineStats, line_stats};
 pub(crate) use process::from_config as filter_settings;
 pub use process::{Cancellation, command};
 pub use reviews::*;

@@ -12,6 +12,7 @@ struct Running {
     key: String,
     kind: &'static str,
     keep_open: bool,
+    canceled_queue: bool,
     draft: Option<(String, String)>,
 }
 
@@ -76,6 +77,20 @@ impl Writes {
 }
 
 impl Vetvi {
+    /// Only a write already submitted to Git survives a change of view.
+    /// Report the canceled clicks in the original tab, even on success.
+    pub fn leave_index_preview(&mut self) {
+        if self.t.pending_index.take().is_some_and(|p| p.has_queue())
+            && let Some(job) = self
+                .writes
+                .running
+                .iter_mut()
+                .find(|job| job.generation == self.seq)
+        {
+            job.canceled_queue = true;
+        }
+    }
+
     pub fn writing(&self) -> bool {
         self.writes.running.iter().any(|job| {
             job.generation == self.seq
@@ -104,11 +119,7 @@ impl Vetvi {
         }
         // The inspector and the status bar already show the pending action.
         // A second, temporary banner would resize the whole workspace twice.
-        if self.t.pending_index.is_some() {
-            self.message.clear();
-        } else {
-            self.message = "Running Git…".into();
-        }
+        self.message.clear();
         cx.notify();
         let log = self.db.log_start(&self.t.key, operation.kind()).ok();
         let target = (!matches!(operation, Op::Init { .. }))
@@ -140,6 +151,7 @@ impl Vetvi {
             common,
             kind: operation.kind(),
             keep_open,
+            canceled_queue: false,
             draft,
         });
         let work = cx.background_spawn(async move {
@@ -167,12 +179,17 @@ impl Vetvi {
                             let _ = s.db.log_preview(id);
                         }
                         if s.seq == generation && s.t.key == job.key {
-                            s.t.pending_index = None;
+                            let canceled_queue = job.canceled_queue
+                                || s.t.pending_index.take().is_some_and(|p| p.has_queue());
                             if ui == s.ui_seq {
                                 s.pending = Some(operation);
                                 s.plan = Some(*plan);
                                 s.message.clear();
                                 s.dialog(Menu::Confirm { details: false }, w, cx);
+                                if canceled_queue {
+                                    s.message =
+                                        "Queue canceled. Review this operation separately.".into();
+                                }
                             } else {
                                 s.message = "Review canceled. No changes made.".into();
                             }
@@ -186,6 +203,9 @@ impl Vetvi {
                 let logged = log.is_some_and(|id| s.db.log_end(id, result.is_ok()).is_ok());
                 if s.seq == generation && s.t.key == job.key {
                     s.finish_write(operation, result, update, logged, w, cx);
+                    if job.canceled_queue {
+                        report_canceled_queue(&mut s.message);
+                    }
                 } else {
                     s.detached_result(job, result, logged, w, cx);
                 }
@@ -257,7 +277,11 @@ impl Vetvi {
         {
             self.pending_changes.refs = true;
         }
-        let message = format!("{} · {message}", job.kind);
+        let failed = failed || job.canceled_queue;
+        let mut message = format!("{} · {message}", job.kind);
+        if job.canceled_queue {
+            report_canceled_queue(&mut message);
+        }
         if self.t.key == job.key {
             self.pending_changes.refs = true;
             self.message = message;
@@ -275,6 +299,13 @@ impl Vetvi {
     }
 }
 
+fn report_canceled_queue(message: &mut String) {
+    if !message.is_empty() {
+        message.push_str(" · ");
+    }
+    message.push_str("Queued files skipped when you left the working tree.");
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Outcome, Running, Writes};
@@ -290,6 +321,7 @@ mod tests {
             key: "key".into(),
             kind: "Commit",
             keep_open: false,
+            canceled_queue: false,
             draft: None,
         });
         assert!(state.busy(Path::new("common")));

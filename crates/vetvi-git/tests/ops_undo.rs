@@ -35,15 +35,21 @@ fn direct_actions_require_the_displayed_index_and_preserve_risk_previews() -> Re
     let status = || vetvi_git::read::status(r.root());
     let p = plan(r.root(), stage())?;
     assert!(p.direct_for(&status()?)?);
+    assert!(p.confirmation().is_none());
     execute(p)?;
     let seen = status()?;
     assert!(plan(r.root(), commit("direct", false))?.direct_for(&seen)?);
     assert!(!plan(r.root(), commit("amend", true))?.direct_for(&seen)?);
     fs::write(&file, "three")?;
     let both = status()?;
-    assert!(!plan(r.root(), stage())?.direct_for(&both)?);
-    assert!(!plan(r.root(), Unstage(vec!["data".into()]))?.direct_for(&both)?);
-    assert!(!plan(r.root(), Discard(vec!["data".into()]))?.direct_for(&both)?);
+    for op in [stage(), Unstage(vec!["data".into()])] {
+        let ready = plan(r.root(), op)?;
+        assert!(ready.direct_for(&both)?);
+        assert!(ready.confirmation().is_none());
+    }
+    let discard = plan(r.root(), Discard(vec!["data".into()]))?;
+    assert!(!discard.direct_for(&both)?);
+    assert_eq!(discard.confirmation().unwrap().action, "Discard");
     r.git(&["add", "data"]);
     assert!(
         plan(r.root(), commit("stale", false))?
@@ -56,6 +62,126 @@ fn direct_actions_require_the_displayed_index_and_preserve_risk_previews() -> Re
             .direct_for(&seen)
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn explicit_local_forms_skip_only_redundant_previews() -> Result<()> {
+    if !isolated(Some("explicit_local_forms_skip_only_redundant_previews")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "base", "first");
+    let status = vetvi_git::read::status(root)?;
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let branch = |start: &str| CreateBranch {
+        name: "new".into(),
+        start: start.into(),
+        switch: true,
+    };
+    let tag = |target: &str, message: Option<String>| CreateTag {
+        name: "here".into(),
+        target: target.into(),
+        message,
+        sign: false,
+    };
+    let rename = |old: &str| RenameBranch {
+        old: old.into(),
+        new: "renamed".into(),
+    };
+    for op in [branch(&head), tag(&head, None), rename("main")] {
+        let p = plan(root, op)?;
+        assert!(p.direct_for(&status)?);
+        execute(p)?;
+        run(&r, Undo)?;
+        assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    }
+    r.git(&["branch", "other"]);
+    for op in [
+        branch("HEAD"),
+        tag("HEAD", None),
+        tag(&head, Some("message".into())),
+        rename("other"),
+    ] {
+        assert!(!plan(root, op)?.direct_for(&status)?);
+    }
+    fs::write(root.join("untracked"), "new")?;
+    assert!(!plan(root, branch(&head))?.direct_for(&status)?);
+    Ok(())
+}
+
+#[test]
+fn a_separate_draft_still_needs_review_when_undo_is_unsupported() -> Result<()> {
+    if !isolated(Some(
+        "a_separate_draft_still_needs_review_when_undo_is_unsupported",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("other", "keep", "initial");
+    r.commit("file", "base", "next");
+    r.git(&["update-index", "--skip-worktree", "other"]);
+    fs::write(root.join("file"), "draft")?;
+    r.git(&["add", "--", "file"]);
+    fs::write(root.join("file"), "working")?;
+    let status = vetvi_git::read::status(root)?;
+    for (op, label) in [
+        (Stage(vec!["file".into()]), "Stage"),
+        (Unstage(vec!["file".into()]), "Unstage"),
+    ] {
+        let p = plan(root, op)?;
+        assert!(!p.direct_for(&status)?);
+        let warning = p
+            .confirmation()
+            .context("Missing warning for a special index")?;
+        assert_eq!(warning.action, label);
+        assert!(warning.question.contains("Undo is unavailable"));
+    }
+    assert_eq!(r.git(&["show", ":file"]), "draft");
+    Ok(())
+}
+
+#[test]
+fn only_the_displayed_index_step_can_be_restored_immediately() -> Result<()> {
+    if !isolated(Some(
+        "only_the_displayed_index_step_can_be_restored_immediately",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "base", "initial");
+    let stage = || Stage(vec!["file".into()]);
+    let ready = |op, shown: &UndoStatus| {
+        plan(root, op)?.direct_with_history(&vetvi_git::read::status(root)?, Some(shown))
+    };
+    fs::write(root.join("file"), "draft")?;
+    run(&r, stage())?;
+    let earlier = undo_status(root)?;
+    fs::write(root.join("file"), "latest")?;
+    run(&r, stage())?;
+    let shown = undo_status(root)?;
+    assert_eq!(earlier.undo, shown.undo);
+    assert!(ready(Undo, &earlier).is_err());
+    assert!(!plan(root, Undo)?.direct_for(&vetvi_git::read::status(root)?)?);
+    assert!(ready(Undo, &shown)?);
+    run(&r, Undo)?;
+    assert_eq!(r.git(&["show", ":file"]), "draft");
+    assert!(ready(Redo, &undo_status(root)?)?);
+    run(&r, Redo)?;
+    assert_eq!(r.git(&["show", ":file"]), "latest");
+    run(&r, commit("second", false))?;
+    assert!(!ready(Undo, &undo_status(root)?)?);
+    run(
+        &r,
+        Reset {
+            target: "HEAD^".into(),
+            mode: ResetMode::Mixed,
+        },
+    )?;
+    assert!(!ready(Undo, &undo_status(root)?)?);
     Ok(())
 }
 

@@ -26,6 +26,8 @@ param(
     [switch]$Images,
     # Writes only in the new, isolated recovery fixture. Does not open the demo.
     [switch]$Recovery,
+    # Submit each local form exactly once in a new private checkout.
+    [switch]$LocalForms,
     # Only writes in a new 13-pair case-insensitive checkout.
     [switch]$Aliases,
     # Measure S/U in a fresh checkout, with one modified tracked file.
@@ -34,6 +36,10 @@ param(
     [ValidateSet('Minimal', 'FsCacheLfs')][string]$IndexConfig = 'Minimal',
     # Verify an unsuccessful Stage and the next successful retry in the same window.
     [switch]$IndexRollback,
+    # Exercise six consecutive pointer clicks in each direction on a fresh working tree.
+    [switch]$IndexBurst,
+    [ValidateSet('Files', 'Preview', 'Current', 'Keys', 'Edit', 'Resize', 'Bulk', 'Scroll', 'Overlap')][string]$BurstScenario = 'Files',
+    [ValidateRange(30, 1000)][int]$IndexInterval = 100,
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -93,6 +99,46 @@ public static class VetviSmoke {
         if (!PostMessage(hwnd, 0x020a, (IntPtr)distance, (IntPtr)location))
             throw new InvalidOperationException("Cannot scroll the Vetvi window.");
     }
+    // Use only the private window's message queue. Do not move the desktop
+    // cursor, capture other windows or inject system-wide mouse input.
+    static IntPtr Position(IntPtr hwnd, uint pid, int x, int y) {
+        Check(hwnd, pid);
+        var origin = new Point();
+        Rect size;
+        if (!ClientToScreen(hwnd, ref origin) || !GetClientRect(hwnd, out size))
+            throw new InvalidOperationException("Cannot locate the test window.");
+        x -= origin.x;
+        y -= origin.y;
+        if (x < 0 || x >= size.right || y < 0 || y >= size.bottom)
+            throw new InvalidOperationException("Target is outside the private window.");
+        return (IntPtr)((y << 16) | (x & 65535));
+    }
+    public static void WheelAt(IntPtr hwnd, uint pid, int x, int y, bool down) {
+        int point = Position(hwnd, pid, x, y).ToInt32();
+        Wheel(hwnd, pid, point & 65535, point >> 16, down);
+    }
+    public static void DragDivider(IntPtr hwnd, uint pid, int x, int y, int distance) {
+        IntPtr from = Position(hwnd, pid, x, y);
+        IntPtr to = Position(hwnd, pid, x, y + distance);
+        if (!PostMessage(hwnd, 0x0200, IntPtr.Zero, from) ||
+            !PostMessage(hwnd, 0x0201, (IntPtr)1, from))
+            throw new InvalidOperationException("Cannot start the divider drag.");
+        for (int i = 1; i <= 6; i++) {
+            System.Threading.Thread.Sleep(36);
+            if (!PostMessage(hwnd, 0x0200, (IntPtr)1, Position(hwnd, pid, x, y + distance * i / 6)))
+                throw new InvalidOperationException("Cannot move the divider.");
+        }
+        Check(hwnd, pid);
+        if (!PostMessage(hwnd, 0x0202, IntPtr.Zero, to))
+            throw new InvalidOperationException("Cannot release the divider.");
+    }
+    public static void PointAt(IntPtr hwnd, uint pid, int x, int y, bool click) {
+        IntPtr location = Position(hwnd, pid, x, y);
+        if (!PostMessage(hwnd, 0x0200, IntPtr.Zero, location) ||
+            (click && (!PostMessage(hwnd, 0x0201, (IntPtr)1, location) ||
+                       !PostMessage(hwnd, 0x0202, IntPtr.Zero, location))))
+            throw new InvalidOperationException("Cannot click a Vetvi row.");
+    }
     public static void Filter(IntPtr hwnd, uint pid, string text) {
         // WM_CHAR goes to the focused filter inside this window. It does
         // not depend on the installed keyboard layout or the menu order.
@@ -138,12 +184,15 @@ public static class VetviSmoke {
 '@
 }
 if ($CheckOnly) { Write-Output 'Windows capture helper compiled. No application launched.'; return }
-if (!$IndexCycles -and $IndexConfig -ne 'Minimal') { throw 'IndexConfig requires IndexCycles.' }
+if ($BurstScenario -ne 'Files' -and !$IndexBurst) { throw 'BurstScenario requires IndexBurst.' }
+if ($IndexBurst -and $IndexCycles) { throw 'Select one staging scenario.' }
+$indexTest = $IndexBurst -or ($IndexCycles -gt 0)
+if (!$indexTest -and $IndexConfig -ne 'Minimal') { throw 'Select a staging scenario.' }
 if (!$IndexCycles -and $IndexRollback) { throw 'IndexRollback requires IndexCycles.' }
 
 $root = Split-Path -Parent $PSScriptRoot
 $repo = Join-Path $root 'target\fixtures\demo'
-if (!$Images -and !$IndexCycles) {
+if (!$Images -and !$indexTest) {
     $manifest = Get-Content -LiteralPath "$repo.json" -Raw | ConvertFrom-Json
     if ($manifest.preset -ne 'demo' -or (Get-Item -LiteralPath $repo).LinkType -or
         (Get-Item -LiteralPath "$repo\.git" -Force).LinkType -or
@@ -157,12 +206,16 @@ $out = (New-Item -ItemType Directory -Path $Output).FullName
 $profileDir = Join-Path $out 'profile'
 $isolated = (New-Item -ItemType Directory -Path (Join-Path $out 'home')).FullName
 $helper = Join-Path $PSScriptRoot 'ui_fixture.py'
-if ([int]$Aliases.IsPresent + [int]$Recovery.IsPresent + [int]$Accessibility.IsPresent + [int]$Images.IsPresent + [int]($IndexCycles -gt 0) -gt 1) {
+if ([int]$Aliases.IsPresent + [int]$Recovery.IsPresent + [int]$LocalForms.IsPresent + [int]$Accessibility.IsPresent + [int]$Images.IsPresent + [int]$indexTest -gt 1) {
     throw 'Select one disposable scenario at a time.'
 }
 $fixtureArgs = @()
 if ($Images) {
     $fixtureArgs += '--images'
+    $repo = Join-Path $out 'sweep'
+}
+if ($IndexBurst) {
+    $fixtureArgs += if ($BurstScenario -eq 'Bulk') { '--bulk' } else { '--burst' }
     $repo = Join-Path $out 'sweep'
 }
 if ($IndexCycles) {
@@ -177,7 +230,7 @@ if ($Aliases) {
     python -B $helper aliases $out
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the private aliases fixture' }
 }
-if ($Recovery) {
+if ($Recovery -or $LocalForms) {
     $repo = Join-Path $out 'recovery'
     python -B $helper recovery $out
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the private recovery fixture' }
@@ -192,7 +245,7 @@ foreach ($key in @($start.Environment.Keys)) {
 }
 foreach ($key in @('HOME','USERPROFILE','XDG_CONFIG_HOME')) { $start.Environment[$key] = $isolated }
 $start.Environment['GIT_CONFIG_GLOBAL'] = Join-Path $isolated 'no-config'
-if ($IndexCycles -and $IndexConfig -eq 'FsCacheLfs') {
+if ($indexTest -and $IndexConfig -eq 'FsCacheLfs') {
     # Exercise the common Git for Windows settings without loading a user's
     # config. The generated tree has no LFS attributes or remote transfers.
     $config = Join-Path $isolated 'staging.gitconfig'
@@ -403,6 +456,11 @@ try {
     }
     Start-Sleep -Milliseconds $OpenDelay
     Save-VetviFrame '00-trust'
+    if ($IndexBurst) {
+        . "$PSScriptRoot/staging-burst.ps1"
+        Measure-VetviBurst
+        return
+    }
     Invoke-VetviKey 13 -Ctrl
     Start-Sleep -Milliseconds $OpenDelay
     if ($IndexCycles) {
@@ -460,6 +518,41 @@ try {
         Save-VetviFrame '05-independent-staged'
         python -B $helper independent $out
         if ($LASTEXITCODE -ne 0) { throw 'The independent file did not stage safely' }
+        return
+    }
+    if ($LocalForms) {
+        $tip = (Get-Content -LiteralPath "$repo\.git\refs\heads\main" -Raw).Trim()
+        function Invoke-VetviLocalForm($label, $value, $file, $expected, $phase) {
+            Invoke-VetviKey 75 -Ctrl
+            [VetviSmoke]::Filter($window, $app.Id, $label)
+            Start-Sleep -Milliseconds $Delay
+            Invoke-VetviKey 13
+            Invoke-VetviKey 65 -Ctrl
+            [VetviSmoke]::Filter($window, $app.Id, $value)
+            Start-Sleep -Milliseconds $Delay
+            Save-VetviFrame "input-$phase"
+            Invoke-VetviKey 13
+            # A second confirmation would leave the expected ref unchanged.
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while (!(Test-Path -LiteralPath $file) -or (Get-Content -LiteralPath $file -Raw).Trim() -ne $expected) {
+                if ($timer.Elapsed.TotalSeconds -gt 30) {
+                    Save-VetviFrame "$phase-error"
+                    throw "Submitting $label did not complete the operation"
+                }
+                Start-Sleep -Milliseconds 150
+            }
+            Start-Sleep -Milliseconds $OpenDelay
+            Save-VetviFrame "after-$phase"
+        }
+        $head = "$repo\.git\HEAD"
+        Invoke-VetviLocalForm 'Create tag' 'local-test' "$repo\.git\refs\tags\local-test" $tip 'tag'
+        Invoke-VetviLocalForm 'Rename branch' 'renamed' $head 'ref: refs/heads/renamed' 'rename'
+        Invoke-VetviLocalForm 'Create branch at revision' 'test/local' $head 'ref: refs/heads/test/local' 'create'
+        Invoke-VetviLocalForm 'Switch' 'renamed' $head 'ref: refs/heads/renamed' 'switch'
+        foreach ($ref in @('heads\renamed', 'heads\test\local', 'tags\local-test')) {
+            if ((Get-Content -LiteralPath "$repo\.git\refs\$ref" -Raw).Trim() -ne $tip) { throw "Wrong tip for $ref" }
+        }
+        if ((Get-Content -LiteralPath "$repo\sample.txt" -Raw).Trim() -ne 'tracked content') { throw 'Working file changed' }
         return
     }
     if ($Recovery) {

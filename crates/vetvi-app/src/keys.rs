@@ -138,9 +138,7 @@ impl Vetvi {
                 ex.pos += 1;
                 ex.clear_files();
             }
-            self.t
-                .files_scroll
-                .scroll_to_item(ex.pos, ScrollStrategy::Nearest);
+            self.t.reveal_file_row();
             self.preview_row(false, w, cx);
         } else {
             self.nav_arrow(open, w, cx);
@@ -402,6 +400,32 @@ impl Vetvi {
         cx: &mut Context<Self>,
     ) {
         use bindings::Navigation::*;
+        if self.t.focus == Focus::Files
+            && self.menu.is_none()
+            && self.t.pending_index.is_some()
+            && !self.t.viewing
+        {
+            let (ex, _) = self.t.displayed_files(self.tree);
+            let pos = ex.pos;
+            match action {
+                Rows {
+                    delta,
+                    extend: false,
+                } => {
+                    let next = pos
+                        .saturating_add_signed(delta)
+                        .min(ex.files.len().saturating_sub(1));
+                    self.t.pick_pending(self.tree, next, delta, false);
+                    return;
+                }
+                Activate => {
+                    self.t.pick_pending(self.tree, pos, 0, true);
+                    return;
+                }
+                Horizontal { .. } | Rows { .. } => return,
+                _ => {}
+            }
+        }
         match action {
             Rows { delta, .. } if matches!(self.menu, Some(Menu::Notice(..))) => {
                 self.scroll_dialog(delta)
@@ -535,9 +559,7 @@ impl Vetvi {
                             shift && self.t.working,
                             false,
                         );
-                        self.t
-                            .files_scroll
-                            .scroll_to_item(ex.pos, ScrollStrategy::Nearest);
+                        self.t.reveal_file_row();
                         self.preview_row(shift && self.t.working, w, cx);
                     }
                     Focus::Diff if self.t.reader.summary.image.is_some() => {

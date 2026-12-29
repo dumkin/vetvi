@@ -59,6 +59,7 @@ impl Changes {
 struct Pending {
     bits: AtomicU8,
     revision: AtomicU64,
+    input_revision: AtomicU64,
     last_index: Mutex<Option<Instant>>,
     stopped: AtomicBool,
     limited: AtomicBool,
@@ -97,6 +98,15 @@ impl Watch {
         move || pending.revision.load(Ordering::Acquire) == revision
     }
 
+    /// A queued file may wait behind our own index rename. Any worktree,
+    /// ref, configuration or rescan event invalidates that wait, even before
+    /// the debounced notification reaches the window.
+    pub fn input_revision(&self) -> Option<u64> {
+        let revision = self.pending.input_revision.load(Ordering::Acquire);
+        (!self.limited() && self.pending.bits.load(Ordering::Acquire) & (REFS | FILES) == 0)
+            .then_some(revision)
+    }
+
     pub fn start(repo: &Repo) -> Result<(Self, Receiver<Changes>)> {
         let (tx, rx) = async_channel::bounded(1);
         let (wake, signals) = mpsc::sync_channel(1);
@@ -117,6 +127,9 @@ impl Watch {
                 let bits = classify(&scope, &events, event);
                 if bits != 0 {
                     events.revision.fetch_add(1, Ordering::Release);
+                    if bits & (REFS | FILES) != 0 {
+                        events.input_revision.fetch_add(1, Ordering::Release);
+                    }
                     if bits & INDEX != 0 {
                         *events.last_index.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(Instant::now());
@@ -243,12 +256,15 @@ fn classify(repo: &Repo, pending: &Pending, event: notify::Result<Event>) -> u8 
     for path in event.paths {
         // ReadDirectoryChangesW also reports a last-write notification for
         // the *parent directory* on creation of index.lock, the writer lock
-        // and recovery refs. Their own events below carry the precise scope.
+        // and recovery refs. Git can also touch .git/info while checking
+        // sparse checkout. Their child events carry the precise scope.
         // Keep moves/removals, a .git file and any rescan authoritative.
         #[cfg(windows)]
         if matches!(event.kind, EventKind::Modify(ModifyKind::Any))
             && (path == repo.git_dir
                 || path == repo.common_dir
+                || path == repo.git_dir.join("info")
+                || path == repo.common_dir.join("info")
                 || path.starts_with(repo.common_dir.join("refs")))
             && path.is_dir()
         {
@@ -449,6 +465,24 @@ mod tests {
         assert_eq!(classify(&repo, &pending, Ok(rescan)), ALL);
         assert!(pending.limited.load(Ordering::Acquire));
     }
+    #[cfg(windows)]
+    #[test]
+    fn git_info_directory_noise_does_not_mask_changes_to_its_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = info(temp.path());
+        let pending = Pending::default();
+        let dir = repo.git_dir.join("info");
+        fs::create_dir_all(&dir).unwrap();
+        let modified = |path| Ok(Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path));
+        assert_eq!(classify(&repo, &pending, modified(dir.clone())), 0);
+        for name in ["attributes", "exclude", "sparse-checkout"] {
+            assert_eq!(classify(&repo, &pending, modified(dir.join(name))), ALL);
+        }
+        let removed =
+            Event::new(EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(dir);
+        assert_eq!(classify(&repo, &pending, Ok(removed)), ALL);
+    }
+
     #[test]
     fn linked_checkout_and_full_queue() {
         let mut repo = info(Path::new("tree"));
@@ -494,6 +528,7 @@ mod tests {
         assert!(unchanged());
         let check = watch.checkpoint();
         let started = Instant::now();
+        let inputs = watch.input_revision().unwrap();
         fs::write(&repo.index, "changed").unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -506,6 +541,7 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(!check());
+        assert_eq!(watch.input_revision(), Some(inputs));
         watch.observed_index(started);
         assert!(!watch.index_covered(), "index changed during a scan");
         watch.observed_index(Instant::now());
@@ -519,6 +555,7 @@ mod tests {
         fs::create_dir_all(repo.git_dir.join("refs/heads")).unwrap();
         fs::create_dir_all(repo.root.join("src")).unwrap();
         let (watch, events) = Watch::start(&repo).unwrap();
+        let inputs = watch.input_revision().unwrap();
         fs::write(repo.root.join("src/test.txt"), "edit").unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         loop {
@@ -532,6 +569,8 @@ mod tests {
             assert!(Instant::now() < until, "missing working-tree event");
             thread::sleep(Duration::from_millis(20));
         }
+        assert_ne!(watch.input_revision(), Some(inputs));
+        let after_edit = watch.pending.input_revision.load(Ordering::Acquire);
         fs::write(repo.git_dir.join("refs/heads/main"), "changed").unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         loop {
@@ -541,6 +580,7 @@ mod tests {
             assert!(Instant::now() < until, "missing reference event");
             thread::sleep(Duration::from_millis(20));
         }
+        assert_ne!(watch.input_revision(), Some(after_edit));
         drop(watch);
         assert!(events.is_closed());
     }
