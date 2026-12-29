@@ -20,6 +20,8 @@ Redo restores the recorded result, including the exact commit IDs. It does not r
 
 The preview and execution both check the repository state. Vetvi refuses a stale step, an unresolved conflict, a busy branch in another worktree or missing recovery objects. If an outside edit blocks recovery, preserve the edit first. For published history prefer **Revert**.
 
+Staging a regular file outside a submodule only affects the parent index. When there are no custom index or reference hooks, Vetvi uses Git's `--ignore-submodules=dirty` for that step and its recovery. Independent edits inside a submodule stay in place and do not prevent Undo. A different checked-out submodule commit or an edited gitlink still blocks stale recovery. Operations on a submodule itself, working file changes and older journal entries retain their original checks.
+
 If a hook or another Git client stages an unrelated file during an immediate Stage or Unstage, Vetvi may report **Undo unavailable**. Review the staged files before continuing. Restoring the entire previous index could remove the other change.
 
 If your staged draft differs from both HEAD and disk, Vetvi saves the previous index before replacing it. An unreadable journal or a failed snapshot stops the immediate write. When the repository cannot support Undo, check the warning before proceeding. If a concurrent change prevents recording the completed step, Vetvi reports the previous tree and tries to keep it under `refs/vetvi/undo/recovery/`. You can inspect a file with `git show <tree>:<path>`. These emergency references have no history entry and remain until removed manually.

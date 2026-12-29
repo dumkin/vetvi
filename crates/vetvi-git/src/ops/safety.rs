@@ -56,6 +56,7 @@ pub(super) struct Snapshot {
     pub unmerged: bool,
     pub evidence: Option<undo::Evidence>,
     pub builtin_index: bool,
+    pub parent_only: bool,
     pub custom_hooks: bool,
     pub native_verification: bool,
     pub stage_filters: Option<Vec<u8>>,
@@ -342,6 +343,7 @@ impl Snapshot {
             unmerged: false,
             evidence: None,
             builtin_index: false,
+            parent_only: false,
             custom_hooks: false,
             native_verification: false,
             stage_filters,
@@ -374,6 +376,23 @@ impl Snapshot {
             s.digest = h.finalize().into();
             return Ok((s, None));
         }
+        let mut local = false;
+        if let Some([_, config, index]) = &metadata {
+            let links = has_gitlinks(index);
+            // Keep the launcher for hooks, gitlinks and directory selections.
+            s.builtin_index = !may_run_hook(&s.common, config, "reference-transaction")
+                && !may_run_hook(&s.common, config, "post-index-change")
+                && (!links || unrelated_files(&git.root, op, index));
+            // Updating regular files in this index cannot modify the contents
+            // of a nested worktree. Git still compares each gitlink with HEAD
+            // and the checked-out child commit. Record this exact scope for
+            // recovery instead of tying Undo to unselected child edits.
+            s.parent_only = links && s.builtin_index && op.index_only();
+            local = s.builtin_index && !has_filters(config) && (!links || s.parent_only);
+        }
+        if matches!(op, Operation::Undo | Operation::Redo) {
+            s.parent_only = undo::parent_only(&s.git_dir, matches!(op, Operation::Redo))?;
+        }
         let status = &[
             "status",
             "--porcelain=v2",
@@ -386,20 +405,14 @@ impl Snapshot {
             "--no-renames",
             "-z",
             "--untracked-files=all",
-            "--ignore-submodules=none",
+            if s.parent_only {
+                "--ignore-submodules=dirty"
+            } else {
+                "--ignore-submodules=none"
+            },
         ];
         let native_status = native.is_some();
         let [raw, refs, config, index] = if let Some([refs, config, index]) = metadata {
-            // These hooks may need sh.exe and the full Git for Windows PATH.
-            // Unknown or custom hook locations always retain the launcher.
-            let links = has_gitlinks(&index);
-            // Status can enter an initialized child. An index update of a
-            // separate regular file cannot. Keep the full environment for
-            // directory and gitlink selections, filters and custom hooks.
-            s.builtin_index = !may_run_hook(&s.common, &config, "reference-transaction")
-                && !may_run_hook(&s.common, &config, "post-index-change")
-                && (!links || unrelated_files(&git.root, op, &index));
-            let local = s.builtin_index && !links && !has_filters(&config);
             let raw = match native {
                 Some(raw) => raw,
                 None => git.read_cmd(&Cmd::new(status).builtin_if(local))?,

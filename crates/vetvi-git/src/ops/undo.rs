@@ -340,6 +340,8 @@ struct Step {
     token: String,
     label: String,
     mode: Mode,
+    #[serde(default)]
+    parent_only: bool,
     before: End,
     after: End,
     refs: Vec<Delta>,
@@ -617,6 +619,14 @@ fn top(db: &Connection, redo: bool) -> Result<Option<Step>> {
         .transpose()
 }
 
+pub(super) fn parent_only(dir: &Path, redo: bool) -> Result<bool> {
+    if !dir.join(JOURNAL).try_exists()? {
+        return Ok(false);
+    }
+    Ok(top(&open(dir, false)?, redo)?
+        .is_some_and(|step| step.parent_only && step.mode == Mode::Index && step.refs.is_empty()))
+}
+
 fn objects(step: &Step) -> Result<BTreeSet<&String>> {
     ensure!(
         step.token.len() == 32 && step.token.bytes().all(|c| c.is_ascii_hexdigit()),
@@ -716,7 +726,8 @@ pub(super) fn finish(
     let kind = start.kind;
     if let Some(index) = start.index_read {
         ensure!(
-            old.head == now.head
+            old.parent_only == now.parent_only
+                && old.head == now.head
                 && old.branch == now.branch
                 && old.other_staged == now.other_staged
                 && index? == index_digest(now)?,
@@ -782,6 +793,7 @@ pub(super) fn finish(
         token: String::new(),
         label: op.kind().into(),
         mode: kind,
+        parent_only: old.parent_only,
         before: start.before,
         after,
         refs: changes(op, old, now)?,
@@ -916,7 +928,8 @@ pub(super) fn preview(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
     }
     let data = proof(s)?;
     ensure!(
-        data.state == from.state
+        s.parent_only == step.parent_only
+            && data.state == from.state
             && data.matches_other(&step)
             && s.branch == from.branch
             && s.head == from.head,
@@ -1143,7 +1156,8 @@ pub(super) fn restore(plan: &Plan) -> Result<String> {
     let (_, expected) = step.ends(redo);
     let actual = proof(&now)?;
     ensure!(
-        actual.state == expected.state
+        now.parent_only == step.parent_only
+            && actual.state == expected.state
             && actual.matches_other(&step)
             && now.head == expected.head
             && now.branch == expected.branch,

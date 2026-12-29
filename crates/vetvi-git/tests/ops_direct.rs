@@ -289,6 +289,55 @@ fn large_selections_check_the_last_file() -> Result<()> {
 }
 
 #[test]
+fn parent_index_recovery_leaves_nested_edits_alone_but_checks_the_gitlink() -> Result<()> {
+    if !isolated(Some(
+        "parent_index_recovery_leaves_nested_edits_alone_but_checks_the_gitlink",
+    )) {
+        return Ok(());
+    }
+    let child = Fixture::new();
+    child.commit("token", "old\n", "base");
+    let r = Fixture::new();
+    r.git(&["submodule", "add", child.root().to_str().unwrap(), "module"]);
+    r.commit("tracked", "old\n", "parent");
+    let root = r.root();
+    let token = root.join("module/token");
+    let linked = r.git(&["rev-parse", ":module"]);
+    fs::write(root.join("tracked"), "new\n")?;
+    fs::write(&token, "nested change\n")?;
+    let req = request(&r, Stage(vec!["tracked".into()]))?;
+    let Attempt::Applied(_, Some(update)) = req.run(&read::locate(root)?, || Ok(()))? else {
+        anyhow::bail!("Unexpected review or missing status");
+    };
+    assert_eq!(update.status.files.len(), 1);
+    // Only the parent index belongs to this action. The linked project
+    // may have independent edits before and after it.
+    fs::write(&token, "old\n")?;
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert_eq!(r.git(&["show", ":tracked"]), "old");
+    fs::write(&token, "another edit\n")?;
+    ops::execute(ops::plan(root, Redo)?)?;
+    assert_eq!(fs::read_to_string(token)?, "another edit\n");
+    assert_eq!(r.git(&["show", ":tracked"]), "new");
+    assert_eq!(r.git(&["rev-parse", ":module"]), linked);
+    r.git(&[
+        "-C",
+        "module",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-am",
+        "move child",
+    ]);
+    assert!(ops::plan(root, Undo).is_err());
+    assert_eq!(r.git(&["show", ":tracked"]), "new");
+    assert_eq!(r.git(&["rev-parse", ":module"]), linked);
+    Ok(())
+}
+
+#[test]
 fn a_dirty_child_keeps_git_status_without_relisting_the_parent_index() -> Result<()> {
     if !isolated(Some(
         "a_dirty_child_keeps_git_status_without_relisting_the_parent_index",
