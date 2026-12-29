@@ -313,7 +313,7 @@ impl Snapshot {
             observed_at = Some(std::time::Instant::now());
             let index =
                 if let Some(result) = crate::read::native::observe(&git.root, &config, display) {
-                    native = Some(result.raw);
+                    native = result.raw;
                     verified_tree = result.verified_tree;
                     result.index
                 } else {

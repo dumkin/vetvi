@@ -32,7 +32,7 @@ fn parity(fx: &Fixture) {
         )
         .unwrap();
         let index = git(fx.root(), ["ls-files", "--stage", "-v", "-z"]).unwrap();
-        assert_eq!(result.raw.as_bstr(), status.as_bstr());
+        assert_eq!(result.raw.unwrap().as_bstr(), status.as_bstr());
         assert_eq!(result.index.as_bstr(), index.as_bstr());
     }
 }
@@ -124,7 +124,12 @@ fn special_indexes_renames_and_custom_filters_return_to_git() {
     assert!(observe_fixture(&fx, true).is_none());
     fx.git(&["restore", "--staged", "--", "next"]);
     fx.git(&["mv", "a", "b"]);
-    assert!(observe_fixture(&fx, true).is_none());
+    let moved = observe_fixture(&fx, true).unwrap();
+    assert!(moved.raw.is_none());
+    assert_eq!(
+        moved.index,
+        git(fx.root(), ["ls-files", "--stage", "-v", "-z"]).unwrap()
+    );
     fx.git(&["mv", "b", "a"]);
     parity(&fx);
     fs::write(fx.root().join(".gitattributes"), "* filter=custom\n").unwrap();

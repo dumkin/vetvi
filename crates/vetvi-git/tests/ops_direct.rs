@@ -289,6 +289,52 @@ fn large_selections_check_the_last_file() -> Result<()> {
 }
 
 #[test]
+fn a_dirty_child_keeps_git_status_without_relisting_the_parent_index() -> Result<()> {
+    if !isolated(Some(
+        "a_dirty_child_keeps_git_status_without_relisting_the_parent_index",
+    )) {
+        return Ok(());
+    }
+    let child = Fixture::new();
+    child.commit("token", "old\n", "base");
+    let r = Fixture::new();
+    r.git(&["submodule", "add", child.root().to_str().unwrap(), "module"]);
+    r.commit("tracked", "old\n", "parent");
+    let root = r.root();
+    let token = root.join("module/token");
+    fs::write(&token, "nested changes\n")?;
+    fs::write(root.join("tracked"), "new\n")?;
+    let loc = read::locate(root)?;
+    for (op, staged) in [
+        (Stage(vec!["tracked".into()]), true),
+        (Unstage(vec!["tracked".into()]), false),
+    ] {
+        let req = request(&r, op)?;
+        activity::clear(None);
+        let Attempt::Applied(_, Some(update)) = req.run(&loc, || Ok(()))? else {
+            anyhow::bail!("Unexpected review or missing status");
+        };
+        let events = activity::events(None);
+        assert!(events.iter().any(|e| e.command == "status"));
+        assert!(!events.iter().any(|e| e.command == "ls-files"));
+        assert_eq!(
+            events.iter().filter(|e| e.command == "write-tree").count(),
+            usize::from(staged)
+        );
+        assert_eq!(update.status.files.len(), 1);
+        assert_eq!(update.status.files[0].staged(), staged);
+        assert!(update.status.same_changes(&read::status(root)?));
+        assert!(update.undo.undo.is_some());
+        assert_eq!(
+            r.git(&["rev-parse", ":module"]),
+            child.git(&["rev-parse", "HEAD"])
+        );
+        assert_eq!(fs::read_to_string(&token)?, "nested changes\n");
+    }
+    Ok(())
+}
+
+#[test]
 fn unrelated_move_allows_direct_files_and_hunks_but_keeps_the_index_guard() -> Result<()> {
     if !isolated(Some(
         "unrelated_move_allows_direct_files_and_hunks_but_keeps_the_index_guard",

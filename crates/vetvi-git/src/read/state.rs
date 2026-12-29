@@ -694,8 +694,13 @@ pub fn status(root: &Path) -> Result<Status> {
     let config = git(root, ["config", "--null", "--list"])?;
     let command = super::process::from_config(root, &config)?;
     if let Some(native) = super::native::observe(root, &config, true) {
-        let mut result = parse_status(&native.raw)?;
-        result.filters_disabled = command.1;
+        let mut result = if let Some(raw) = native.raw {
+            let mut status = parse_status(&raw)?;
+            status.filters_disabled = command.1;
+            status
+        } else {
+            read_status(command)?
+        };
         if !result.files.is_empty() {
             result.collisions = crate::ops::collisions_from_index(root, &native.index)?;
         }

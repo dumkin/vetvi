@@ -1,6 +1,7 @@
 //! Fast path for ordinary worktrees. Keep the byte format consumed by
-//! staged_proof and Undo identical to Git, or fall back to Git for the whole
-//! observation. Only immutable HEAD trees are cached. Always reopen the live
+//! staged_proof and Undo identical to Git. A verified logical index is also
+//! useful when Git needs to compute status (e.g. submodules or renames).
+//! Only immutable HEAD trees are cached. Always reopen the live
 //! index and compare it with the filesystem, including on a cache hit.
 mod settings;
 #[cfg(test)]
@@ -27,7 +28,7 @@ use std::{
 };
 
 pub(crate) struct Observation {
-    pub raw: Vec<u8>,
+    pub raw: Option<Vec<u8>>,
     pub index: Vec<u8>,
     pub verified_tree: Option<String>,
 }
@@ -65,6 +66,10 @@ fn base(repo: &Repository, id: ObjectId) -> Option<Arc<State>> {
 
 fn plain(entry: &Entry) -> bool {
     matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+}
+
+fn supported(entry: &Entry) -> bool {
+    (plain(entry) || entry.mode == Mode::COMMIT)
         && !entry.flags.intersects(
             Flags::ASSUME_VALID | Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE | Flags::STAGE_MASK,
         )
@@ -74,6 +79,7 @@ fn mode(entry: Option<&Entry>) -> &'static str {
     match entry {
         None => "000000",
         Some(e) if e.mode == Mode::FILE_EXECUTABLE => "100755",
+        Some(e) if e.mode == Mode::COMMIT => "160000",
         Some(_) => "100644",
     }
 }
@@ -85,7 +91,7 @@ fn logical_index(state: &State, cancel: &Cancellation) -> Option<Vec<u8>> {
     }
     let mut bytes = Vec::with_capacity(size);
     for entry in state.entries() {
-        if !plain(entry) || cancel.canceled() {
+        if !supported(entry) || cancel.canceled() {
             return None;
         }
         let path = entry.path(state).as_bytes();
@@ -262,10 +268,7 @@ pub(crate) fn observe(root: &Path, config: &[u8], display: bool) -> Option<Obser
     cancel.check().ok()?;
     let settings = settings::Settings::parse(root, config)?;
     let repo = settings.open(root)?;
-    let mut head = repo.head().ok()?;
-    let mut raw = settings.header(&repo, &head, display)?;
-    let _permit = Query::acquire().ok()?;
-    let id = head.peel_to_commit().ok()?.tree_id().ok()?.detach();
+    let permit = Query::acquire().ok()?;
     let index = repo.index().ok()?;
     // repo.index() verifies the checksum against the opened file. Do not
     // reopen its path: another client can atomically replace it meanwhile.
@@ -281,19 +284,40 @@ pub(crate) fn observe(root: &Path, config: &[u8], display: bool) -> Option<Obser
         return None;
     }
     let bytes = logical_index(&index, &cancel)?;
-    let tree = base(&repo, id)?;
-    let mut changes = Changes::default();
-    changes.staged(&tree, &index, &cancel)?;
-    // gix starts the worktree producer when creating the iterator. Check
-    // the recovery tree against this exact index while the scan runs.
-    let scan = Changes::start_worktree(&repo, index.clone(), &cancel)?;
-    let verified_tree = if !display && !changes.tracked.is_empty() {
+    // A gitlink is just a mode and an object ID in the logical index.
+    // Never infer its worktree state from those fields or enter the nested
+    // repository here. Git handles both populated and inactive submodules.
+    let scan = (|| {
+        if index.entries().iter().any(|e| !plain(e)) {
+            return None;
+        }
+        let mut head = repo.head().ok()?;
+        let id = head.peel_to_commit().ok()?.tree_id().ok()?.detach();
+        let tree = base(&repo, id)?;
+        let mut changes = Changes::default();
+        changes.staged(&tree, &index, &cancel)?;
+        let scan = Changes::start_worktree(&repo, index.clone(), &cancel)?;
+        Some((head, tree, changes, scan))
+    })();
+    // Check the cache-tree against this exact index while the scan runs.
+    let verified_tree = if !display
+        && scan
+            .as_ref()
+            .is_none_or(|(_, _, c, _)| !c.tracked.is_empty())
+    {
         existing_tree(&repo, &index, &bytes, &cancel)
     } else {
         None
     };
-    changes.worktree(scan, &cancel)?;
-    changes.append(&mut raw, &tree, &index, root, settings.filemode)?;
+    let raw = scan.and_then(|(head, tree, mut changes, scan)| {
+        changes.worktree(scan, &cancel)?;
+        // Computing upstream counts may acquire a query slot of its own.
+        drop(permit);
+        let mut raw = settings.header(&repo, &head, display)?;
+        changes.append(&mut raw, &tree, &index, root, settings.filemode)?;
+        Some(raw)
+    });
+    cancel.check().ok()?;
     Some(Observation {
         raw,
         index: bytes,
