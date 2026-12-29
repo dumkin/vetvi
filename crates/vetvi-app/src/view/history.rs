@@ -1457,6 +1457,8 @@ impl Vetvi {
                     .child(
                         txt(label.clone())
                             .id("graph-scope")
+                            .role(Role::Status)
+                            .accessibility_id("graph.scope")
                             .flex_1()
                             .min_w_0()
                             .text_color(rgb(c.gold))

@@ -602,8 +602,11 @@ impl Vetvi {
             .child(scope_button)
             .child(div().flex_1().min_w_0().mr_1().child(Input::new(&f.input)))
             .child(
-                txt(status)
+                txt(status.clone())
                     .id("match-count")
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .accessibility_id("graph.search.matches")
                     .text_size(px(12.))
                     .text_color(rgb(if count == 0 && !f.busy { c.gold } else { c.txt }))
                     .when(width > 440., |v| v.min_w(px(52.)).text_center())

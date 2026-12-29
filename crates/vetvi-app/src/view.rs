@@ -2245,7 +2245,14 @@ impl Render for Vetvi {
                     )
                 })
                 .when(!inline_notice && fetch_notice.is_none(), |v| {
-                    v.child(txt(status).text_color(rgb(c.link)))
+                    v.child(
+                        txt(status.clone())
+                            .id("workspace-status")
+                            .role(Role::Status)
+                            .aria_label(status)
+                            .accessibility_id("workspace.status")
+                            .text_color(rgb(c.link)),
+                    )
                 })
                 .when(self.t.history.busy(), |v| {
                     v.child(btn("Stop", "Stop locating", c, cx).h(px(22.)))
