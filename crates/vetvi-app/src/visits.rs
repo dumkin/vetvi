@@ -100,6 +100,14 @@ impl Visits {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Reading {
+    #[default]
+    Standard,
+    Continuous,
+    FromList,
+}
+
 pub struct Visit {
     root: PathBuf,
     key: String,
@@ -111,6 +119,8 @@ pub struct Visit {
     item: Option<FileItem>,
     version: String,
     raw_path: Option<Vec<u8>>,
+    filter: progress::Filter,
+    reading: Reading,
     focus: Focus,
     position: Option<Position>,
 }
@@ -369,6 +379,14 @@ impl Vetvi {
             linked: t.linked.as_ref().map(|p| p.work.clone()),
             item: t.item().cloned(),
             raw_path: t.status_file().map(|f| f.raw_path.clone()),
+            filter: t.progress.filter,
+            reading: if t.viewing && t.reader.continuous.is_some() {
+                Reading::Continuous
+            } else if t.viewing && t.reader.return_list.is_some() {
+                Reading::FromList
+            } else {
+                Reading::Standard
+            },
             version: self.mark_id(t.file),
             focus: t.focus,
             position: self.reader_position(),
@@ -542,9 +560,22 @@ impl Vetvi {
             return;
         };
         self.t.file = i;
+        if self.t.comparison.is_some() && self.t.progress.filter != point.filter {
+            self.t.progress.filter = point.filter;
+            // A file may have been marked read while visiting another view.
+            if !self.t.file_visible(i) {
+                self.t.progress.filter = progress::Filter::All;
+            }
+            self.t.build_files(self.tree);
+        }
         self.t.show_file(self.tree);
-        if let Some(pos) = point.position {
+        if point.reading == Reading::Continuous {
+            self.start_list(w, cx);
+        } else if let Some(pos) = point.position {
             self.reopen_at(i, pos, w, cx);
+            if point.reading == Reading::FromList && self.t.viewing && self.t.can_read_list() {
+                self.t.reader.return_list = self.fresh_list();
+            }
             if point.focus == Focus::Files {
                 self.t.focus = Focus::Files;
             }
@@ -637,6 +668,8 @@ mod tests {
             }),
             version: String::new(),
             raw_path: Some(b"a.txt".to_vec()),
+            filter: Default::default(),
+            reading: Default::default(),
             focus: super::Focus::Files,
             position: None,
         }

@@ -382,6 +382,20 @@ impl Vetvi {
         }
     }
 
+    /// Rebuild section order from the current file versions and filters.
+    /// A navigation bookmark must never retain pages of patch text.
+    pub fn fresh_list(&self) -> Option<List> {
+        let layout = if self.tree {
+            explorer::FileOrder::Tree
+        } else {
+            explorer::FileOrder::Source
+        };
+        let order = explorer::file_order(&self.t.files, &self.t.progress, layout);
+        let mut list = List::new(order, self.t.file)?;
+        list.go(list.current, 0, ScrollStrategy::Top);
+        Some(list)
+    }
+
     pub fn start_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.t.can_read_list() {
             self.message = if self.t.stale {
@@ -392,17 +406,9 @@ impl Vetvi {
             .into();
             return;
         }
-        let layout = if self.tree {
-            explorer::FileOrder::Tree
-        } else {
-            explorer::FileOrder::Source
-        };
-        let order = explorer::file_order(&self.t.files, &self.t.progress, layout);
-        let Some(mut list) = List::new(order, self.t.file) else {
-            return;
-        };
-        list.go(list.current, 0, ScrollStrategy::Top);
-        self.display_list(list, w, cx);
+        if let Some(list) = self.fresh_list() {
+            self.display_list(list, w, cx);
+        }
     }
 
     fn display_list(&mut self, mut list: List, w: &mut Window, cx: &mut Context<Self>) {
