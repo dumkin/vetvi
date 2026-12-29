@@ -144,6 +144,30 @@ fn a_separate_draft_still_needs_review_when_undo_is_unsupported() -> Result<()> 
 }
 
 #[test]
+fn staging_labels_keep_the_original_count_on_both_sides_of_undo() -> Result<()> {
+    if !isolated(Some(
+        "staging_labels_keep_the_original_count_on_both_sides_of_undo",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("tracked", "initial", "first");
+    fs::write(r.root().join("tracked"), "edit")?;
+    fs::write(r.root().join("private"), "new")?;
+    run(&r, Stage(vec!["tracked".into(), "private".into()]))?;
+    assert_eq!(
+        undo_status(r.root())?.undo.as_deref(),
+        Some("Stage 2 files")
+    );
+    run(&r, Unstage(vec!["private".into()]))?;
+    run(&r, Undo)?;
+    let labels = undo_status(r.root())?;
+    assert_eq!(labels.undo.as_deref(), Some("Stage 2 files"));
+    assert_eq!(labels.redo.as_deref(), Some("Unstage 1 file"));
+    Ok(())
+}
+
+#[test]
 fn only_the_displayed_index_step_can_be_restored_immediately() -> Result<()> {
     if !isolated(Some(
         "only_the_displayed_index_step_can_be_restored_immediately",

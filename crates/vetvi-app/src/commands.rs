@@ -1033,8 +1033,7 @@ impl Vetvi {
                 };
                 if undoable && (index_only || matches!(op, Op::Commit { .. })) {
                     let label = match &op {
-                        Op::Undo => "Previous staging restored".into(),
-                        Op::Redo => "Staging change reapplied".into(),
+                        Op::Undo | Op::Redo => self.message.clone(),
                         Op::Stage(paths) | Op::Unstage(paths) => {
                             let verb = if matches!(op, Op::Stage(_)) {
                                 "Staged"

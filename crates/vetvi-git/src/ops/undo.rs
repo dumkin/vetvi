@@ -714,6 +714,32 @@ fn addition_hash(git: &Git, path: &Path) -> Result<Digest32> {
     Ok(h.finalize().into())
 }
 
+// The journal outlives the current selection. Describe its exact scope
+// without saving paths, line contents or commit messages in display labels.
+fn label(op: &Operation) -> String {
+    match op {
+        Operation::Stage(paths) | Operation::Unstage(paths) => {
+            let verb = if matches!(op, Operation::Stage(_)) {
+                "Stage"
+            } else {
+                "Unstage"
+            };
+            let n = paths.len();
+            format!("{verb} {n} {}", if n == 1 { "file" } else { "files" })
+        }
+        Operation::Partial { chunk, lines } if !lines.is_empty() => {
+            let verb = match chunk.kind {
+                ChangeKind::Stage => "Stage",
+                ChangeKind::Unstage => "Unstage",
+                ChangeKind::Discard => "Discard",
+            };
+            let n = lines.len();
+            format!("{verb} {n} {}", if n == 1 { "line" } else { "lines" })
+        }
+        _ => op.kind().into(),
+    }
+}
+
 pub(super) fn finish(
     git: &Git,
     op: &Operation,
@@ -791,7 +817,7 @@ pub(super) fn finish(
     }
     let step = Step {
         token: String::new(),
-        label: op.kind().into(),
+        label: label(op),
         mode: kind,
         parent_only: old.parent_only,
         before: start.before,

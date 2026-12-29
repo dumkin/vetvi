@@ -317,8 +317,16 @@ impl Vetvi {
             } else {
                 cmd.to_string()
             };
-            let mut b = tool_help(ico, if labels { label } else { "" }, cmd, tip, c, cx)
-                .when(muted, |v| v.text_color(rgb(c.muted)));
+            let mut b = tool_help(
+                ico,
+                if labels { label } else { "" },
+                cmd,
+                tip.clone(),
+                c,
+                cx,
+            )
+            .when(c.reader, |v| v.aria_label(tip))
+            .when(muted, |v| v.text_color(rgb(c.muted)));
             if cmd == "Fetch all" {
                 b = b.on_mouse_down(
                     MouseButton::Right,
