@@ -392,10 +392,14 @@ impl Snapshot {
         let [raw, refs, config, index] = if let Some([refs, config, index]) = metadata {
             // These hooks may need sh.exe and the full Git for Windows PATH.
             // Unknown or custom hook locations always retain the launcher.
-            s.builtin_index = !has_gitlinks(&index)
-                && !may_run_hook(&s.common, &config, "reference-transaction")
-                && !may_run_hook(&s.common, &config, "post-index-change");
-            let local = s.builtin_index && !has_filters(&config);
+            let links = has_gitlinks(&index);
+            // Status can enter an initialized child. An index update of a
+            // separate regular file cannot. Keep the full environment for
+            // directory and gitlink selections, filters and custom hooks.
+            s.builtin_index = !may_run_hook(&s.common, &config, "reference-transaction")
+                && !may_run_hook(&s.common, &config, "post-index-change")
+                && (!links || unrelated_files(&git.root, op, &index));
+            let local = s.builtin_index && !links && !has_filters(&config);
             let raw = match native {
                 Some(raw) => raw,
                 None => git.read_cmd(&Cmd::new(status).builtin_if(local))?,
@@ -627,6 +631,39 @@ fn has_gitlinks(index: &[u8]) -> bool {
         .any(|row| row.get(2..9) == Some(b"160000 "))
 }
 
+fn unrelated_files(root: &Path, op: &Operation, index: &[u8]) -> bool {
+    if !op.index_only() {
+        return false;
+    }
+    let selected = paths(op);
+    if selected.is_empty()
+        || selected.iter().any(|p| {
+            validate_path(root, p).is_err()
+                || !fs::symlink_metadata(root.join(p)).is_ok_and(|m| m.is_file() && !is_link(&m))
+        })
+    {
+        return false;
+    }
+    let mut links = HashSet::new();
+    for row in index
+        .split(|&c| c == 0)
+        .filter(|row| row.get(2..9) == Some(b"160000 "))
+    {
+        let Some(link) = row
+            .splitn(2, |&b| b == b'\t')
+            .nth(1)
+            .and_then(|raw| native_path(raw).ok())
+        else {
+            return false;
+        };
+        links.insert(PathBuf::from(name_key(&link).as_ref()));
+    }
+    selected.iter().all(|p| {
+        p.ancestors()
+            .all(|prefix| !links.contains(Path::new(name_key(prefix).as_ref())))
+    })
+}
+
 fn has_filters(config: &[u8]) -> bool {
     config
         .split(|&b| b == 0)
@@ -668,7 +705,14 @@ fn display_status(
             .any(|f| f.index == 'A' || f.worktree == 'A');
     if native {
         result.filters_disabled = crate::read::filter_settings(root, config)?.1;
-    } else if rename || has_filters(config) || has_gitlinks(index) {
+    } else if rename
+        || has_filters(config)
+        // S<c><m><u> in porcelain v2. Only nested edits and untracked
+        // content are suppressed by --ignore-submodules=dirty.
+        || raw.split(|&c| c == 0).any(|row| {
+            matches!(row, [b'1' | b'u', b' ', _, _, b' ', b'S', _, m, u, ..] if (*m, *u) != (b'.', b'.'))
+        })
+    {
         result = crate::read::status_from_config(root, config)?;
     }
     if !result.files.is_empty() {
@@ -1047,6 +1091,23 @@ pub(super) fn switching(git: &Git, s: &Snapshot, target: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_independent_regular_paths_can_skip_the_submodule_launcher() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let index = b"H 160000 12345 0\tvendor/lib\0";
+        fs::create_dir_all(root.join("vendor/lib"))?;
+        fs::write(root.join("vendor/lib/inside"), "nested")?;
+        fs::write(root.join("vendor/library"), "outside")?;
+        let check = |name: &str| unrelated_files(root, &Operation::Stage(vec![name.into()]), index);
+        assert!(check("vendor/library"));
+        assert!(!check("vendor/missing"));
+        assert!(!check("vendor/lib"));
+        assert!(!check("vendor/lib/inside"));
+        assert!(!check("vendor"));
+        Ok(())
+    }
 
     #[test]
     fn only_identical_alias_free_path_lists_can_skip_directory_checks() -> Result<()> {
