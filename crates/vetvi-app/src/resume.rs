@@ -74,6 +74,9 @@ impl Vetvi {
             return;
         };
         if !self.t.working || book.checkout != Working::checkout(status) {
+            if self.t.working && book.reader.is_some() {
+                self.message = "Checkout changed. The previous file preview was closed.".into();
+            }
             return;
         }
         let found = self.t.files.iter().position(|item| {
@@ -90,6 +93,8 @@ impl Vetvi {
             if let Some(pos) = book.reader {
                 self.reopen_at(i, pos, w, cx);
             }
+        } else if book.reader.is_some() {
+            self.message = "The previous file is no longer in this staging group.".into();
         }
     }
 }

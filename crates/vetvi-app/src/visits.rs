@@ -52,6 +52,8 @@ struct Caret {
     #[serde(default)]
     top: Option<Viewport>,
     #[serde(default)]
+    source: Option<(bool, usize)>,
+    #[serde(default)]
     extra: Option<[u8; 32]>,
 }
 
@@ -117,6 +119,39 @@ fn visible_digest(diff: &Diff) -> [u8; 32] {
 }
 
 impl Caret {
+    fn source_at(diff: &Diff, split: bool, row: usize, right: bool) -> Option<(bool, usize)> {
+        (row..diff.count(split)).find_map(|i| {
+            let line = diff.row(split, i, right)?;
+            let old = line.old.is_some() && (line.new.is_none() || (split && !right));
+            Some((old, if old { line.old? } else { line.new? }))
+        })
+    }
+
+    /// On a changed patch the old row index might refer to an unrelated
+    /// hunk. Retain only a reading location, never a selection for editing.
+    fn relocate(self, t: &mut Tab, split: bool) -> &'static str {
+        t.reader.selection = None;
+        t.anchor = None;
+        t.reader.restore_offset = None;
+        t.reader.restore_top = None;
+        if let Some((old, number)) = self.source
+            && let Some((_, row)) = (0..t.diff.count(split))
+                .filter_map(|i| {
+                    let line = t.diff.row(split, i, !old)?;
+                    let n = if old { line.old? } else { line.new? };
+                    Some((n.abs_diff(number), i))
+                })
+                .min()
+        {
+            t.cursor = row;
+            t.right = split && !old;
+            t.code.scroll_to_item(row, ScrollStrategy::Center);
+            "File changed. Moved to the nearest available line and cleared the selection."
+        } else {
+            "File changed. The previous line is unavailable. Selection cleared."
+        }
+    }
+
     fn restore(self, t: &mut Tab, split: bool) -> bool {
         if self
             .extra
@@ -155,6 +190,11 @@ impl Vetvi {
                     pan: t.pan,
                     scroll: t.code.0.borrow().base_handle.offset(),
                     top: Viewport::capture(t),
+                    source: if t.reader.full.is_some() {
+                        Some(t.source_position(self.split))
+                    } else {
+                        Caret::source_at(&t.diff, self.split, t.cursor, t.right)
+                    },
                     extra: (t.reader.full.is_some() || t.reader.compact.is_some())
                         .then(|| visible_digest(&t.diff)),
                 };
@@ -168,6 +208,12 @@ impl Vetvi {
                             pan: original.pan,
                             scroll: original.scroll.0.borrow().base_handle.offset(),
                             top: None,
+                            source: Caret::source_at(
+                                &original.diff,
+                                original.split,
+                                original.cursor,
+                                original.right,
+                            ),
                             extra: t
                                 .reader
                                 .compact
@@ -310,32 +356,41 @@ impl Vetvi {
         let Some(pos) = t.reader.restore.take() else {
             return;
         };
-        if t.reader.full.is_some() {
+        if let Some(original) = &t.reader.full {
             if let Some(caret) = pos.full
-                && !caret.restore(t, false)
+                && (caret.source.is_some_and(|(old, _)| old != original.old)
+                    || !caret.restore(t, false))
             {
-                self.message = "File changed. Previous selection cleared.".into();
+                self.message = caret.relocate(t, false).into();
             }
             return;
         }
-        if t.patch
+        let changed = t
+            .patch
             .as_ref()
-            .is_none_or(|p| Sha256::digest(p.text.as_bytes())[..] != pos.digest)
+            .is_none_or(|p| Sha256::digest(p.text.as_bytes())[..] != pos.digest);
+        if !t.diff.lines.is_empty()
+            && matches!(pos.context, 23 | 75 | 200 | 500 | 2000)
+            && t.reader.context != pos.context
         {
-            self.message = "File changed. Previous selection cleared.".into();
-            return;
-        }
-        if matches!(pos.context, 23 | 75 | 200 | 500 | 2000) && t.reader.context != pos.context {
             let amount = pos.context;
             t.reader.restore = Some(pos);
             self.read_context(amount, w, cx);
             return;
         }
-        if !pos.patch.restore(t, self.split) {
-            self.message = "File changed. Previous selection cleared.".into();
-            return;
+        if changed || !pos.patch.restore(t, self.split) {
+            self.message = pos.patch.relocate(t, self.split).into();
         }
-        if pos.full.is_some() {
+        if let Some(full) = pos.full
+            && !t.diff.lines.is_empty()
+        {
+            if full
+                .source
+                .is_some_and(|(old, _)| old != t.source_position(self.split).0)
+            {
+                self.message = "The previous side is unavailable. Showing the updated diff.".into();
+                return;
+            }
             t.reader.restore = Some(pos);
             self.toggle_file_view(w, cx);
         }
@@ -346,6 +401,39 @@ impl Vetvi {
 mod tests {
     use super::{Caret, Diff, Tab, Viewport, restore_scroll, source, visible_digest};
     use gpui::{ScrollStrategy, point, px};
+
+    #[test]
+    fn changed_patch_uses_the_nearest_source_line_without_retargeting_the_selection() {
+        let previous = Diff::parse("@@ -55 +56 @@\n-old\n+new\n");
+        let mut tab = Tab {
+            diff: Diff::parse("@@ -4 +4 @@\n-x\n+y\n@@ -57 +59 @@\n-a\n+b\n").into(),
+            anchor: Some(1),
+            ..Default::default()
+        };
+        let mut caret = Caret {
+            cursor: 1,
+            right: true,
+            anchor: Some(1),
+            selection: None,
+            pan: 0,
+            scroll: Default::default(),
+            top: None,
+            extra: None,
+            source: Caret::source_at(&previous, true, 1, true),
+        };
+        assert_eq!(caret.source, Some((false, 56)));
+        caret.relocate(&mut tab, true);
+        assert!(tab.anchor.is_none() && tab.reader.selection.is_none());
+        assert!(tab.right);
+        assert_eq!(tab.diff.row(true, tab.cursor, true).unwrap().new, Some(59));
+        caret.source = Caret::source_at(&previous, false, 1, false);
+        assert_eq!(caret.source, Some((true, 55)));
+        caret.relocate(&mut tab, false);
+        assert_eq!(
+            tab.diff.row(false, tab.cursor, false).unwrap().old,
+            Some(57)
+        );
+    }
 
     #[test]
     fn file_view_restores_line_52_at_the_top_and_line_82_selected() {
@@ -360,6 +448,7 @@ mod tests {
         tab.code.scroll_to_item(0, ScrollStrategy::Center);
         let caret = Caret {
             cursor: 81,
+            source: Some((false, 82)),
             anchor: Some(81),
             right: false,
             pan: 0,
@@ -390,6 +479,7 @@ mod tests {
         };
         let mut caret = Caret {
             cursor: usize::MAX,
+            source: None,
             anchor: Some(usize::MAX),
             right: true,
             pan: 0,

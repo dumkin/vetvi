@@ -627,10 +627,19 @@ impl Vetvi {
         }
         self.t.status = Some(status);
         if reload {
-            let (row, side) = (self.t.cursor, self.t.right);
+            let position = self.reader_position();
+            let mode = self
+                .t
+                .reader
+                .full
+                .as_ref()
+                .map_or(self.split, |file| file.split);
             self.t.stale = false;
             self.load_file(self.t.file, false, w, cx);
-            self.t.restore_cursor = Some((row, Some(side)));
+            if self.t.viewing {
+                self.split = mode;
+                self.t.reader.restore = position;
+            }
         } else if !changed
             && self.t.stale
             && self.t.regular_patch(self.ignore)
