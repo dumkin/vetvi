@@ -464,6 +464,26 @@ impl Tab {
         }
         key.split_once('/').map_or(key.as_str(), |v| v.1).into()
     }
+    pub fn history_scope(&self) -> Option<String> {
+        if self.solo.is_some() {
+            Some(format!("Solo · {}", self.solo_caption()))
+        } else if self.hidden.is_empty() {
+            None
+        } else {
+            let (visible, total) = self.explorer.refs;
+            Some(format!("Filtered · {visible} of {total} refs"))
+        }
+    }
+    pub fn head_outside_scope(&self, head: &str) -> bool {
+        // A missing result in a partial page says nothing about reachability.
+        !head.is_empty()
+            && (self.solo.is_some() || !self.hidden.is_empty())
+            && !self.loading
+            && !self.more
+            && self.history.start.visible_offset() == 0
+            && self.health.issue().is_none()
+            && !self.graph.positions.contains_key(head)
+    }
     pub fn current_tree(&self, tree: &read::Worktree) -> bool {
         same_path(&self.path, &tree.path)
     }
@@ -1642,6 +1662,26 @@ mod tests {
         assert!(reopened.labels.contains_key("cc"));
         reopened.toggle_visibility("Local/feature");
         assert!(reopened.nav_visible("Local/feature/a"));
+    }
+    #[test]
+    fn only_a_complete_filtered_graph_can_exclude_head() {
+        let mut t = fixture();
+        assert!(t.history_scope().is_none());
+        assert!(!t.head_outside_scope("aa"));
+        t.solo = Some("Remote/origin/feature/a".into());
+        assert_eq!(
+            t.history_scope().as_deref(),
+            Some("Solo · origin/feature/a")
+        );
+        t.graph.append("dd", &[]);
+        t.more = true;
+        assert!(!t.head_outside_scope("aa"));
+        t.more = false;
+        t.loading = false;
+        assert!(!t.head_outside_scope("dd"));
+        assert!(t.head_outside_scope("aa"));
+        t.graph.append("aa", &[]);
+        assert!(!t.head_outside_scope("aa"));
     }
     #[test]
     fn stash_worktree_and_tag_solo_never_add_unrelated_heads() {

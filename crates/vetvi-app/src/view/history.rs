@@ -700,7 +700,7 @@ fn current_work_row(
     } else {
         rest + refs + tracks.width
     };
-    let jump = !head.is_empty() && room >= 200.;
+    let jump = !head.is_empty() && room >= 200. && !s.t.head_outside_scope(&head);
     let hash = jump && room >= 365.;
     let budget = room
         - if hash {
@@ -1433,17 +1433,65 @@ impl Vetvi {
                     .child(txt(format!("From commit #{}", skipped + 1)).text_color(rgb(c.muted))),
             );
         }
-        if self.t.pin.is_some() || self.t.solo.is_some() || !self.t.hidden.is_empty() {
+        if let Some(scope) = self.t.history_scope() {
+            let head = self.t.repo.as_ref().and_then(|r| r.head.as_deref());
+            let outside = head.is_some_and(|id| self.t.head_outside_scope(id));
+            let label = if outside {
+                format!("{scope} · HEAD outside this history")
+            } else {
+                scope
+            };
+            container = container.child(
+                line()
+                    .h(px(30.))
+                    .px_2()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .bg(rgb(tint(c.panel, c.gold, 7)))
+                    .text_size(px(12.))
+                    .child(icon(if self.t.solo.is_some() {
+                        "circle-dot"
+                    } else {
+                        "list-filter"
+                    }))
+                    .child(
+                        txt(label.clone())
+                            .id("graph-scope")
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(c.gold))
+                            .aria_label(label.clone())
+                            .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx)),
+                    )
+                    .when(
+                        !self.t.bare()
+                            && head.is_some_and(|id| !self.t.graph.positions.contains_key(id)),
+                        |v| {
+                            v.child(
+                                tool(
+                                    "folder",
+                                    if width > 420. { "Working tree" } else { "" },
+                                    "Working tree",
+                                    c,
+                                    cx,
+                                )
+                                .px_1(),
+                            )
+                        },
+                    )
+                    .when(
+                        self.t.solo.is_some() && !self.t.hidden.is_empty() && width > 480.,
+                        |v| v.child(btn("Stop solo", "Stop solo", c, cx).px_1()),
+                    )
+                    .child(btn("Show all", "Show all", c, cx).px_1()),
+            );
+        }
+        if let Some(id) = self.t.pin.clone() {
             container = container.child(
                 line()
                     .bg(rgb(c.panel))
-                    .when_some(self.t.pin.clone(), |v, id| {
-                        v.child(btn("Base", "Pin base", c, cx).child(mono(short(&id).to_owned())))
-                            .child(btn("Compare to selection", "Quick compare", c, cx))
-                    })
-                    .when(self.t.solo.is_some() || !self.t.hidden.is_empty(), |v| {
-                        v.child(btn("Filtered · Show all", "Show all", c, cx))
-                    }),
+                    .child(btn("Base", "Pin base", c, cx).child(mono(short(&id).to_owned())))
+                    .child(btn("Compare to selection", "Quick compare", c, cx)),
             );
         }
         if self.t.commits.is_empty() {
