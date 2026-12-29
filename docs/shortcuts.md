@@ -50,7 +50,7 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 - **Enter** goes from a commit to files, then from a file to its patch. **N/P** changes files. **]** and **[** move by hunk. **D** switches split and unified views. **F** toggles file view. **Alt+C** expands context, **Alt+Shift+C** reduces it, **Alt+Z** toggles wrap and **Alt+L** chooses a language.
 - In a patch, **/** searches visible patch content and **Alt+Shift+F** searches the full file. Use **F3** and **Shift+F3** to repeat. **Alt+B** follows a line to its commit and **Alt+F** opens file history.
 - In split view choose a side with **Left/Right**. Select with Shift and the movement keys. **Ctrl+C** copies code. **Ctrl+Shift+C** copies patch lines with markers. **Ctrl+A** selects code in the active pane.
-- **Space** marks a file reviewed. **Alt+V** filters review progress. **Ctrl+Shift+E** resumes a review and **Shift+F5** updates it after refs move. **Esc** closes the patch. An active modal or search field takes precedence.
+- Click a file count such as **3 modified** to show just those files in the inspector and continuous review. Click it again to show all files. **Space** marks a file reviewed. **Alt+V** filters review progress. **Ctrl+Shift+E** resumes a review and **Shift+F5** updates it after refs move. **Esc** closes the patch. An active modal or search field takes precedence.
 
 ### Read multiple files without leaving the diff
 

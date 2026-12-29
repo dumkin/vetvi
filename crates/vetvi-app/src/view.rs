@@ -919,6 +919,8 @@ impl Vetvi {
         let (total, changes) = t.preview_summary();
         let count = if pending_files.is_some() {
             String::new()
+        } else if let progress::Filter::Kind(kind) = t.progress.filter {
+            format!("{} of {total}", changes.count(kind))
         } else if t.progress.reviewed == 0 && t.progress.changed == 0 {
             total
         } else {
@@ -927,10 +929,12 @@ impl Vetvi {
         if pending_files.is_none() && changes.total() > 0 {
             let description = changes::description(changes, c);
             panel = panel.child(
-                changes::summary(changes, width - 18., c)
+                changes::summary(changes, width - 18., t, c, cx)
                     .id("change-summary")
                     .aria_label(description.clone())
-                    .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+                    .when(t.comparison.is_none(), |v| {
+                        v.tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+                    })
                     .px_2()
                     .pt_2()
                     .overflow_hidden(),
@@ -976,6 +980,7 @@ impl Vetvi {
                                 .saturating_sub(t.progress.reviewed + t.progress.changed)
                         ),
                         Filter::Changed => format!("{} changed", t.progress.changed),
+                        Filter::Kind(_) => filter.title().to_owned(),
                     };
                     v.child(
                         tool_help("list-filter", "", "Filter review", summary, c, cx)

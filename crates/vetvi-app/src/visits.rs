@@ -549,7 +549,7 @@ impl Vetvi {
     }
 
     pub fn reopen_at(&mut self, i: usize, pos: Position, w: &mut Window, cx: &mut Context<Self>) {
-        if self.t.files.get(i).is_none_or(|f| f.conflict) || !self.t.progress.visible(i) {
+        if self.t.files.get(i).is_none_or(|f| f.conflict) || !self.t.file_visible(i) {
             return;
         }
         self.ignore = pos.ignore;

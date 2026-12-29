@@ -353,7 +353,7 @@ impl Tab {
             && !self.review_loading
             && self.pending_index.is_none()
             && (self.working || self.linked.is_some() || self.comparison.is_some())
-            && (0..self.files.len()).any(|i| self.progress.visible(i))
+            && (0..self.files.len()).any(|i| self.file_visible(i))
     }
 }
 

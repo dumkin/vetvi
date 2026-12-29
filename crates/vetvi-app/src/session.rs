@@ -1432,7 +1432,7 @@ impl Vetvi {
         let Some(item) = self.t.files.get(i).cloned() else {
             return;
         };
-        if !self.t.progress.visible(i) {
+        if !self.t.file_visible(i) {
             return;
         }
         self.t.restore_cursor = None;

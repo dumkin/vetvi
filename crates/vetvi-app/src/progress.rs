@@ -50,6 +50,7 @@ pub enum Filter {
     All,
     Unread,
     Changed,
+    Kind(explorer::Change),
 }
 impl Filter {
     pub fn title(self) -> &'static str {
@@ -57,13 +58,21 @@ impl Filter {
             Self::All => "All files",
             Self::Unread => "Unreviewed",
             Self::Changed => "Changed since review",
+            Self::Kind(kind) => match kind {
+                explorer::Change::Modified => "Modified files",
+                explorer::Change::Added => "Added files",
+                explorer::Change::Deleted => "Deleted files",
+                explorer::Change::Renamed => "Renamed files",
+                explorer::Change::Copied => "Copied files",
+                explorer::Change::Conflict => "Conflicted files",
+            },
         }
     }
     pub fn next(self) -> Self {
         match self {
             Self::All => Self::Unread,
             Self::Unread => Self::Changed,
-            Self::Changed => Self::All,
+            Self::Changed | Self::Kind(_) => Self::All,
         }
     }
 }
@@ -175,11 +184,12 @@ impl Progress {
     fn state(&self, i: usize) -> State {
         self.states.get(i).copied().unwrap_or_default()
     }
-    pub fn visible(&self, i: usize) -> bool {
+    pub fn visible(&self, i: usize, status: char) -> bool {
         match self.filter {
             Filter::All => true,
             Filter::Changed => self.changed(i),
             Filter::Unread => self.state(i) == State::New,
+            Filter::Kind(kind) => explorer::Change::from_status(status) == kind,
         }
     }
     pub fn changed(&self, i: usize) -> bool {
@@ -279,8 +289,8 @@ impl Vetvi {
             self.start_list(w, cx);
             return;
         }
-        if !self.t.progress.visible(self.t.file) {
-            if let Some(i) = (0..self.t.files.len()).find(|&i| self.t.progress.visible(i)) {
+        if !self.t.file_visible(self.t.file) {
+            if let Some(i) = (0..self.t.files.len()).find(|&i| self.t.file_visible(i)) {
                 self.t.file = i;
                 if self.t.viewing {
                     self.open_file(i, w, cx)
@@ -309,7 +319,7 @@ impl Vetvi {
             || self.t.review_loading
             || self.t.updates.refreshing
             || matches!(self.t.request, Some(Review::Worktree(_)))
-            || !self.t.progress.visible(self.t.file)
+            || !self.t.file_visible(self.t.file)
             || (self.t.focus == Focus::Files
                 && !matches!(
                     self.t.explorer.files.get(self.t.explorer.pos),
@@ -359,7 +369,7 @@ impl Vetvi {
             }
             if let Some(i) = (1..len)
                 .map(|d| (self.t.file + d) % len)
-                .find(|&i| self.t.progress.visible(i) && !self.marked(i))
+                .find(|&i| self.t.file_visible(i) && !self.marked(i))
             {
                 self.open_file(i, w, cx);
             } else {
@@ -392,9 +402,9 @@ impl Vetvi {
     pub fn adjacent_file(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
         let i = self.t.file;
         let index = if forward {
-            (i + 1..self.t.files.len()).find(|&j| self.t.progress.visible(j))
+            (i + 1..self.t.files.len()).find(|&j| self.t.file_visible(j))
         } else {
-            (0..i).rev().find(|&j| self.t.progress.visible(j))
+            (0..i).rev().find(|&j| self.t.file_visible(j))
         };
         if let Some(i) = index {
             // X11 can report auto-repeat as fresh key presses. Keep isolated
@@ -449,11 +459,16 @@ mod tests {
         let mut restored = Progress::restore(&stored, &files);
         assert_eq!((restored.reviewed, restored.changed), (119, 1));
         restored.filter = Filter::Unread;
-        assert_eq!((0..180).filter(|i| restored.visible(*i)).count(), 60);
+        assert_eq!(
+            (0..180)
+                .filter(|i| restored.visible(*i, files[*i].status))
+                .count(),
+            60
+        );
         restored.filter = Filter::Changed;
         assert_eq!(
             (0..180)
-                .filter(|i| restored.visible(*i))
+                .filter(|i| restored.visible(*i, files[*i].status))
                 .collect::<Vec<_>>(),
             [81]
         );

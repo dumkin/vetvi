@@ -174,12 +174,57 @@ pub(super) fn compact(changes: Changes, width: f32, c: Paint) -> Div {
 }
 
 /// Prefer full labels in the inspector. Preserve the counts on narrow panels.
-pub(super) fn summary(changes: Changes, width: f32, c: Paint) -> Div {
+pub(super) fn summary(changes: Changes, width: f32, t: &Tab, c: Paint, cx: &Context<Vetvi>) -> Div {
+    use progress::Filter;
     let needed = changes
         .groups()
-        .map(|(kind, n)| 30. + 7. * (kind.presentation(c).1.len() as f32 + n.ilog10() as f32 + 2.))
+        .map(|(kind, n)| 38. + 7. * (kind.presentation(c).1.len() as f32 + n.ilog10() as f32 + 2.))
         .sum::<f32>();
-    badges(changes, width >= needed, c).flex_wrap()
+    if t.comparison.is_none() {
+        return badges(changes, width >= needed, c).flex_wrap();
+    }
+    line()
+        .gap_1()
+        .flex_wrap()
+        .children(changes.groups().map(|(kind, n)| {
+            let filter = Filter::Kind(kind);
+            let active = t.progress.filter == filter;
+            let (glyph, label, color) = kind.presentation(c);
+            let help = if active {
+                format!("{n} {label} · Show all files")
+            } else {
+                format!("Show only {label} files · {n}")
+            };
+            line()
+                .id(("filter-change", kind as usize))
+                .role(Role::Button)
+                .aria_label(help.clone())
+                .aria_toggled(active.into())
+                .accessibility_id(format!("review.filter.{label}"))
+                .px_1()
+                .h(px(24.))
+                .gap_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(active, |v| v.bg(rgb(c.select)))
+                .hover(move |v| v.bg(rgb(c.hover)))
+                .child(line().text_color(rgb(color)).child(icon(glyph)))
+                .child(if width >= needed {
+                    format!("{n} {label}")
+                } else {
+                    n.to_string()
+                })
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    let next = if s.t.progress.filter == filter {
+                        Filter::All
+                    } else {
+                        filter
+                    };
+                    s.progress_filter(next, w, cx);
+                    cx.notify();
+                }))
+                .tooltip(move |w, cx| Tooltip::new(help.clone()).build(w, cx))
+        }))
 }
 
 fn badges(changes: Changes, verbose: bool, c: Paint) -> Div {

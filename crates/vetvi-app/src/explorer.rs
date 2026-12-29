@@ -86,6 +86,9 @@ impl Changes {
     pub fn total(&self) -> usize {
         self.0.iter().sum()
     }
+    pub fn count(&self, kind: Change) -> usize {
+        self.0[kind as usize]
+    }
     pub fn groups(&self) -> impl Iterator<Item = (Change, usize)> {
         use Change::*;
         [Modified, Added, Deleted, Renamed, Copied, Conflict]
@@ -497,6 +500,11 @@ impl Tab {
             _ => (0, 0),
         }
     }
+    pub fn file_visible(&self, i: usize) -> bool {
+        self.files
+            .get(i)
+            .is_some_and(|item| self.progress.visible(i, item.status))
+    }
     pub fn build_files(&mut self, tree: bool) {
         let order = if tree {
             FileOrder::Tree
@@ -556,8 +564,8 @@ pub(super) fn file_order(
 ) -> Vec<usize> {
     let tree = matches!(layout, FileOrder::Tree);
     let mut order = Vec::with_capacity(files.len());
-    for i in 0..files.len() {
-        if progress.visible(i) {
+    for (i, item) in files.iter().enumerate() {
+        if progress.visible(i, item.status) {
             order.push(i);
         }
     }
@@ -955,6 +963,30 @@ mod tests {
         assert_eq!(tab.explorer.files.len(), 6);
         assert!(!tab.explorer.has_folders);
         assert_eq!(tab.explorer.changes, counts);
+        tab.progress.filter = crate::progress::Filter::Kind(Change::Modified);
+        for tree in [true, false] {
+            tab.build_files(tree);
+            let selected = tab
+                .explorer
+                .files
+                .iter()
+                .filter_map(|row| {
+                    if let FileRow::File(i, _) = row {
+                        Some(*i)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(selected.len(), counts.count(Change::Modified));
+            assert!(
+                selected
+                    .iter()
+                    .all(|&i| tab.file_visible(i) && tab.files[i].status == 'M')
+            );
+            assert_eq!(tab.explorer.changes, counts);
+        }
+        assert_eq!(tab.progress.filter.next(), crate::progress::Filter::All);
         tab.progress.filter = crate::progress::Filter::Changed;
         tab.build_files(true);
         assert!(tab.explorer.files.is_empty());
