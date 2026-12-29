@@ -29,7 +29,14 @@ pub struct Direct {
 
 impl Direct {
     pub fn new(op: &Operation, status: &Status) -> Option<Self> {
+        // A clean local checkout has no editable inputs. Tracking a remote
+        // or carrying local changes still goes through the full preview.
+        let local_checkout = matches!(op, Operation::Checkout { track: None, .. })
+            && status.head.is_some()
+            && status.branch.is_some()
+            && status.files.is_empty();
         if !(op.index_only()
+            || local_checkout
             || matches!(
                 op,
                 Operation::Commit {
@@ -80,6 +87,14 @@ impl Direct {
             return Ok(Attempt::Review(Box::new(plan)));
         }
         recheck()?;
+        if let Operation::Checkout {
+            name,
+            tip,
+            track: None,
+        } = &plan.op
+        {
+            verify_switch(&plan.git, name, tip, before)?;
+        }
         ensure!(
             &crate::read::locate(&location.root)? == location
                 && history::detect(&location.git_dir)?.is_none()
@@ -90,6 +105,42 @@ impl Direct {
             apply_checked(&plan, &CloneControl::default(), plan.op.index_only())?;
         Ok(Attempt::Applied(message, update))
     }
+}
+
+/// Recheck the exact tip and a clean worktree after preparation. In
+/// particular, do not silently carry an unrelated edit across branches.
+/// Git still enforces checkout exclusions, worktree occupancy and
+/// --no-overwrite-ignore at the actual switch.
+fn verify_switch(git: &Git, name: &str, tip: &str, before: &Snapshot) -> Result<()> {
+    let (target, status) = std::thread::scope(|scope| -> Result<_> {
+        let target = scope.spawn(|| git.commit_oid(&format!("refs/heads/{name}")));
+        let raw = git.read(&[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--no-ahead-behind",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ]);
+        Ok((
+            target
+                .join()
+                .map_err(|_| anyhow::anyhow!("Branch check interrupted."))??,
+            raw?,
+        ))
+    })?;
+    ensure!(target == tip, "Branch moved. Refresh before switching.");
+    let oid = format!("# branch.oid {}", before.oid()?);
+    let branch = format!("# branch.head {}", before.branch()?);
+    let mut records = status.split(|&b| b == 0).filter(|r| !r.is_empty());
+    ensure!(
+        records.clone().any(|r| r == oid.as_bytes())
+            && records.clone().any(|r| r == branch.as_bytes())
+            && records.all(|r| r.starts_with(b"# ")),
+        "Working tree changed. Refresh before switching."
+    );
+    Ok(())
 }
 
 // Watchers can coalesce or miss events. Compare the actual files across

@@ -54,6 +54,89 @@ fn apply(r: &Fixture, op: Operation) -> Result<Status> {
 }
 
 #[test]
+fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Result<()> {
+    if !isolated(Some(
+        "clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "one", "first");
+    r.git(&["branch", "topic"]);
+    r.commit("file", "two", "second");
+    let loc = read::locate(root)?;
+    let tip = r.git(&["rev-parse", "topic"]);
+    let op = Checkout {
+        name: "topic".into(),
+        tip: tip.clone(),
+        track: None,
+    };
+    let clean = read::status(root)?;
+    let tracking = Checkout {
+        name: "other".into(),
+        tip: tip.clone(),
+        track: Some("refs/remotes/origin/topic".into()),
+    };
+    assert!(Direct::new(&tracking, &clean).is_none());
+    let run = || Direct::new(&op, &clean).unwrap();
+
+    assert!(
+        run()
+            .run(&loc, || {
+                r.git(&["branch", "-f", "topic", "HEAD"]);
+                Ok(())
+            })
+            .is_err()
+    );
+    r.git(&["branch", "-f", "topic", &tip]);
+    assert!(
+        run()
+            .run(&loc, || {
+                fs::write(root.join("new"), "private")?;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(Direct::new(&op, &read::status(root)?).is_none());
+    assert!(matches!(run().run(&loc, || Ok(()))?, Attempt::Review(_)));
+    assert_eq!(fs::read(root.join("new"))?, b"private");
+    fs::remove_file(root.join("new"))?;
+    assert!(
+        run()
+            .run(&loc, || {
+                fs::write(root.join("file"), "private")?;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("file"))?, b"private");
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    r.git(&["restore", "file"]);
+    activity::clear(None);
+    assert!(matches!(
+        run().run(&loc, || Ok(()))?,
+        Attempt::Applied(_, None)
+    ));
+    for command in ["check-ref-format", "ls-tree", "switch"] {
+        assert_eq!(
+            activity::events(None)
+                .iter()
+                .filter(|e| e.command == command)
+                .count(),
+            1,
+            "{command}"
+        );
+    }
+    assert_eq!(r.git(&["branch", "--show-current"]), "topic");
+    assert_eq!(fs::read(root.join("file"))?, b"one");
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    assert_eq!(fs::read(root.join("file"))?, b"two");
+    Ok(())
+}
+
+#[test]
 fn regular_stage_and_unstage_do_not_launch_status_or_list_the_index() -> Result<()> {
     if !isolated(Some(
         "regular_stage_and_unstage_do_not_launch_status_or_list_the_index",
