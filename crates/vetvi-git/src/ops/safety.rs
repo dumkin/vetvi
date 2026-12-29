@@ -774,6 +774,7 @@ fn display_status(
             result
         }
     };
+    result.author = crate::read::CommitAuthor::configured(config);
     if !result.files.is_empty() {
         result.collisions = collisions_from_index(root, index)?;
     }

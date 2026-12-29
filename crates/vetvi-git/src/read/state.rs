@@ -478,6 +478,8 @@ fn query_refs(root: &Path, upstream: &str) -> Result<Vec<Reference>> {
 #[derive(Debug, Clone, Default)]
 pub struct Status {
     pub(crate) staged_proof: Option<[u8; 32]>,
+    /// Configured author for a new commit. Amend can retain a different author.
+    pub author: Option<CommitAuthor>,
     pub branch: Option<String>,
     pub head: Option<String>,
     pub upstream: Option<String>,
@@ -487,6 +489,49 @@ pub struct Status {
     pub files: Vec<StatusFile>,
     pub collisions: Vec<Vec<String>>,
     pub filters_disabled: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommitAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+impl std::fmt::Debug for CommitAuthor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CommitAuthor(..)")
+    }
+}
+
+impl CommitAuthor {
+    // Use the effective config already queried for status, including includes
+    // and worktree overrides. Don't guess identity from the OS or remote URL.
+    pub(crate) fn configured(config: &[u8]) -> Option<Self> {
+        let (mut name, mut email, mut author, mut address) = (None, None, None, None);
+        for item in config.split(|&b| b == 0) {
+            let mut fields = item.splitn(2, |&b| b == b'\n');
+            let slot = match fields.next()? {
+                b"user.name" => &mut name,
+                b"user.email" => &mut email,
+                b"author.name" => &mut author,
+                b"author.email" => &mut address,
+                _ => continue,
+            };
+            *slot = Some(fields.next().unwrap_or_default());
+        }
+        let text = |bytes: &[u8]| {
+            let s = std::str::from_utf8(bytes).ok()?.trim();
+            (!s.is_empty()
+                && s.len() <= 512
+                && !s.contains(['<', '>'])
+                && !s.chars().any(char::is_control))
+            .then(|| s.to_owned())
+        };
+        Some(Self {
+            name: text(author.or(name)?)?,
+            email: text(address.or(email)?)?,
+        })
+    }
 }
 
 impl Status {
@@ -770,12 +815,14 @@ pub fn status(root: &Path) -> Result<Status> {
         } else {
             read_status(command)?
         };
+        result.author = CommitAuthor::configured(&config);
         if !result.files.is_empty() {
             result.collisions = crate::ops::collisions_from_index(root, &native.index)?;
         }
         return Ok(result);
     }
     let mut result = read_status(command)?;
+    result.author = CommitAuthor::configured(&config);
     if !result.files.is_empty() {
         result.collisions = collisions(root)?;
     }

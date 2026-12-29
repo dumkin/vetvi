@@ -209,6 +209,22 @@ fn special_indexes_and_custom_filters_return_to_git() {
 }
 
 #[test]
+fn configured_author_uses_last_values_without_logging_contact_details() {
+    use crate::read::CommitAuthor;
+    let config = b"user.name\nOld\0user.email\nold@example.org\0author.email\nnew@example.org\0user.name\nNew\0";
+    let author = CommitAuthor::configured(config).unwrap();
+    assert_eq!(author.name, "New");
+    assert_eq!(author.email, "new@example.org");
+    assert_eq!(format!("{author:?}"), "CommitAuthor(..)");
+    assert!(CommitAuthor::configured(b"user.name\nNo Email\0").is_none());
+    assert!(CommitAuthor::configured(b"user.name\nName\0user.email\none\ntwo\0").is_none());
+    assert!(
+        CommitAuthor::configured(b"user.name\nName\0user.email\nvalid@x\0author.email\n\0")
+            .is_none()
+    );
+}
+
+#[test]
 fn exact_moves_match_git_and_ambiguous_candidates_fall_back() {
     if !isolated(Some(
         "read::native::tests::exact_moves_match_git_and_ambiguous_candidates_fall_back",

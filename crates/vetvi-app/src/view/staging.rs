@@ -3,6 +3,19 @@
 use super::*;
 use gpui_kit::base::A11yDisabledExt;
 
+const SUBJECT_GUIDE: usize = 72;
+
+fn subject_length(message: &str) -> usize {
+    message
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .chars()
+        .count()
+}
+
 impl Vetvi {
     pub(super) fn work_heading(&self, st: &read::Status, c: Paint, cx: &Context<Self>) -> Div {
         let n = self.t.work_count(st);
@@ -378,6 +391,9 @@ impl Vetvi {
     pub(super) fn commit_area(&self, editor_height: f32, c: Paint, cx: &Context<Self>) -> Div {
         let t = &self.t;
         let count = t.displayed_files(self.tree).0.staged;
+        let message = self.draft.read(cx).value();
+        let length = subject_length(&message);
+        let author = t.status.as_ref().and_then(|s| s.author.as_ref());
         let mut area = col()
             .flex_shrink_0()
             .border_t_1()
@@ -421,7 +437,49 @@ impl Vetvi {
                         Tooltip::new("Sign this commit with your Git signing key").build(w, cx)
                     }),
                 )
-                .child(fill()),
+                .child(fill())
+                .when_some(author.filter(|_| !self.amend), |row, author| {
+                    let tip = format!("Configured author · {} <{}>", author.name, author.email);
+                    row.child(
+                        line()
+                            .id("commit-author")
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .gap_1()
+                            .px_1()
+                            .h(px(24.))
+                            .text_size(px(12.))
+                            .text_color(rgb(c.muted))
+                            .aria_label(tip.clone())
+                            .child(icon("user-round"))
+                            .child(txt(author.name.clone()).min_w_0().max_w(px(145.)))
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+                    )
+                })
+                .when(self.draft_key.is_some(), |row| {
+                    let color = if length > SUBJECT_GUIDE {
+                        c.gold
+                    } else {
+                        c.muted
+                    };
+                    row.child(
+                        line()
+                            .id("commit-length")
+                            .flex_none()
+                            .px_1()
+                            .h(px(24.))
+                            .aria_label(format!(
+                                "Subject length: {length} characters, {SUBJECT_GUIDE} recommended"
+                            ))
+                            .accessibility_id("commit.subject_length")
+                            .text_color(rgb(color))
+                            .child(mono(format!("{length}/{SUBJECT_GUIDE}")))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Subject length · 72 characters recommended")
+                                    .build(w, cx)
+                            }),
+                    )
+                }),
         );
         let has_changes = count > 0 || self.amend;
         let title = if self.amend {
@@ -441,7 +499,7 @@ impl Vetvi {
             Some("Refresh the working tree first.")
         } else if !has_changes {
             Some("Stage at least one file or change first.")
-        } else if self.draft_key.is_none() || self.draft.read(cx).value().trim().is_empty() {
+        } else if self.draft_key.is_none() || message.trim().is_empty() {
             Some("Enter a commit message first.")
         } else if t.pending_index.is_some() || self.writing() || self.busy {
             Some("Wait for the index to update.")
@@ -474,5 +532,18 @@ impl Vetvi {
                 .child(txt(title).flex_shrink(1.))
                 .a11y_disabled(reason.is_some()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subject_length;
+
+    #[test]
+    fn subject_counts_characters_not_bytes_or_the_body() {
+        assert_eq!(subject_length(" \r\n \t"), 0);
+        assert_eq!(subject_length("\r\nFix 🦉\r\n\r\nLong body"), 5);
+        assert_eq!(subject_length("café  \nmore"), 4);
+        assert_eq!(subject_length(&"a".repeat(73)), 73);
     }
 }
