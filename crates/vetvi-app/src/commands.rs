@@ -397,6 +397,7 @@ impl Vetvi {
     ) {
         let entries = commands
             .iter()
+            .filter(|&&label| label != "Swap sides" || self.t.swappable())
             .map(|&label| (self.binding_label(label), Action::Run(label)))
             .collect();
         if matches!(title, "Commit & branch actions" | "File actions") {
@@ -2541,6 +2542,9 @@ impl Vetvi {
                 w,
                 cx,
             ),
+            "Quick compare" if self.t.pin.is_none() && oid == h && !self.t.bare() => {
+                self.review(Review::Worktree(Mode::Combined), w, cx);
+            }
             "Quick compare" => self.review(
                 if let Some(base) = self.t.pin.clone() {
                     Review::Trees {
@@ -2573,6 +2577,9 @@ impl Vetvi {
                 ],
             ),
             "Comparison mode" => self.comparison_mode(w, cx),
+            "Swap sides" if !self.t.swappable() => {
+                self.message = "Swap sides is available for tree and branch comparisons.".into();
+            }
             "Swap sides" => match self.t.request.clone() {
                 Some(Review::Branch { base, tip, .. }) => self.review(
                     Review::Branch {
@@ -2586,7 +2593,7 @@ impl Vetvi {
                 Some(Review::Trees { from, to }) => {
                     self.review(Review::Trees { from: to, to: from }, w, cx)
                 }
-                _ => self.message = "Choose two trees or branches first".into(),
+                _ => {}
             },
             "Resume review" => self.restore_review(w, cx),
             "Reset review marks" => self.clear_marks(w, cx),

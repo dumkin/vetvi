@@ -110,6 +110,16 @@ impl Report {
 }
 
 impl Tab {
+    pub fn swappable(&self) -> bool {
+        !self.working
+            && !self.review_loading
+            && matches!(
+                self.request,
+                Some(Review::Branch { .. } | Review::Trees { .. })
+            )
+            && self.comparison.is_some()
+    }
+
     pub fn has_comparison(&self) -> bool {
         self.comparison.is_some()
             && matches!(

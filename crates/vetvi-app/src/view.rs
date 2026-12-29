@@ -801,18 +801,19 @@ impl Vetvi {
                     if let Some(n) = &cmp.notice {
                         details = details.child(div().text_color(rgb(c.gold)).child(n.clone()));
                     }
-                    details =
-                        details.child(
-                            line()
-                                .when(cmp.push_state != Some(read::PushState::Unknown), |v| {
+                    details = details.child(
+                        line()
+                            .when(
+                                !matches!(cmp.request, Review::Worktree(_))
+                                    && cmp.push_state != Some(read::PushState::Unknown),
+                                |v| {
                                     v.child(btn("Commits", "Compare commits", c, cx).child(
                                         format!("+{}  −{}", cmp.commits.len(), cmp.incoming.len()),
                                     ))
-                                })
-                                .when(cmp.push_state.is_none(), |v| {
-                                    v.child(btn("Swap sides", "Swap sides", c, cx))
-                                }),
-                        );
+                                },
+                            )
+                            .when(pair, |v| v.child(btn("Swap sides", "Swap sides", c, cx))),
+                    );
                     if let Some(state) = cmp.push_state {
                         use read::PushState;
                         let status = match state {

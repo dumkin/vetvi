@@ -57,6 +57,10 @@ impl Tab {
                 .as_ref()
                 .is_some_and(|c| matches!(c.request, Review::Branch { .. }) && c.bases.len() > 1),
             "Stop solo" => self.solo.is_some(),
+            "Swap sides" => self.swappable(),
+            "Comparison mode" => {
+                self.swappable() || matches!(self.request, Some(Review::Selection { .. }))
+            }
             "Show all" => self.solo.is_some() || !self.hidden.is_empty(),
             "Update review" => self.has_comparison() && !self.updates.refreshing,
             "Reset review marks" => {
@@ -99,6 +103,9 @@ mod tests {
             "Clear selection",
             "Update review",
             "Compare moved revisions",
+            "Compare tips",
+            "Swap sides",
+            "Comparison mode",
         ] {
             assert!(map::spec(title).is_some());
             assert!(!tab.offers_action(title), "{title}");

@@ -40,9 +40,7 @@ fn quick(a: &Action) -> Option<Tile> {
         Action::Run("Copy path") => ("copy", "Copy path"),
         Action::Run("File history") => ("file-clock", "History"),
         Action::Run("Blame line") => ("git-commit-horizontal", "Blame"),
-        Action::Run("Compare") | Action::Review(Review::Branch { .. }) => {
-            ("git-compare", "Compare")
-        }
+        Action::Run("Compare") => ("git-compare", "Compare"),
         Action::Run("Copy SHA") => ("copy", "Copy SHA"),
         Action::Run("Create branch") => ("git-branch-plus", "Branch"),
         Action::Run("Create branch here") => ("git-branch-plus", "Branch here"),

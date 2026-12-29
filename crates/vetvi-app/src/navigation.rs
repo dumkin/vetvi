@@ -1318,21 +1318,30 @@ impl Vetvi {
                             ),
                         );
                     }
-                    add(
-                        "Compare with HEAD",
-                        Action::Review(Review::Branch {
-                            base: head.clone(),
-                            tip: r.full_name.clone(),
-                            merge_base: None,
-                        }),
-                    );
-                    add(
-                        "Compare trees with HEAD",
-                        Action::Review(Review::Trees {
-                            from: head,
-                            to: r.full_name.clone(),
-                        }),
-                    );
+                    if r.oid == head {
+                        if !self.t.bare() {
+                            add(
+                                "Compare HEAD → Working tree",
+                                Action::Run("All tracked changes"),
+                            );
+                        }
+                    } else if self.t.head().is_some() {
+                        add(
+                            &format!("Compare branch · merge base → {}", r.name),
+                            Action::Review(Review::Branch {
+                                base: head.clone(),
+                                tip: r.full_name.clone(),
+                                merge_base: None,
+                            }),
+                        );
+                        add(
+                            &format!("Compare trees · HEAD → {}", r.name),
+                            Action::Review(Review::Trees {
+                                from: head,
+                                to: r.full_name.clone(),
+                            }),
+                        );
+                    }
                     add(
                         "Pin as comparison base",
                         Action::Nav(Command::Pin(r.oid.clone())),
