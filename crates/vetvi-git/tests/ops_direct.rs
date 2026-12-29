@@ -97,6 +97,52 @@ fn regular_stage_and_unstage_do_not_launch_status_or_list_the_index() -> Result<
 }
 
 #[test]
+fn exact_replacement_and_added_line_only_preserve_an_independent_staged_rule() -> Result<()> {
+    if !isolated(Some(
+        "exact_replacement_and_added_line_only_preserve_an_independent_staged_rule",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let file = r.root().join("rules");
+    let base = "007 original\nkeep\n056 old\nkeep\n099 old";
+    r.commit("rules", &format!("{base}\n"), "rules");
+    let staged = base.replace("original", "staged");
+    fs::write(&file, format!("{staged}\n"))?;
+    r.git(&["add", "rules"]);
+    let working = format!("{}\n", staged.replace("old", "new"));
+    fs::write(&file, &working)?;
+    let transfer = |kind, pair| -> Result<()> {
+        let chunk = change_chunks(r.root(), Path::new("rules"), kind)?.remove(0);
+        let lines: Vec<_> = chunk
+            .text
+            .lines()
+            .enumerate()
+            .filter_map(|(i, line)| (line == "+056 new" || pair && line == "-056 old").then_some(i))
+            .collect();
+        assert_eq!(lines.len(), if pair { 2 } else { 1 });
+        apply(&r, Partial { chunk, lines })?;
+        Ok(())
+    };
+    transfer(ChangeKind::Stage, true)?;
+    assert_eq!(
+        r.git(&["show", ":rules"]),
+        staged.replace("056 old", "056 new")
+    );
+    transfer(ChangeKind::Unstage, true)?;
+    assert_eq!(r.git(&["show", ":rules"]), staged);
+    transfer(ChangeKind::Stage, false)?;
+    assert_eq!(
+        r.git(&["show", ":rules"]),
+        staged.replace("056 old", "056 old\n056 new")
+    );
+    ops::execute(ops::plan(r.root(), Undo)?)?;
+    assert_eq!(r.git(&["show", ":rules"]), staged);
+    assert_eq!(fs::read_to_string(file)?, working);
+    Ok(())
+}
+
+#[test]
 fn immediate_files_lines_commit_and_recovery() -> Result<()> {
     if !isolated(Some("immediate_files_lines_commit_and_recovery")) {
         return Ok(());

@@ -35,6 +35,7 @@ impl AfterIndex {
 #[derive(Clone, Copy)]
 pub(crate) enum PatchEdit {
     Line { right: bool },
+    Replacement { right: bool },
     Hunk,
     DiscardHunk,
 }
@@ -65,6 +66,18 @@ impl PatchTarget {
         let staged = t.item()?.mode == Some(Mode::Staged);
         let row = self.row;
         let (command, selection) = match self.edit {
+            PatchEdit::Replacement { right } => {
+                t.replacement(split, row, right)?;
+                t.right = right;
+                (
+                    if staged {
+                        "Unstage replacement"
+                    } else {
+                        "Stage replacement"
+                    },
+                    None,
+                )
+            }
             PatchEdit::Line { right } => {
                 // Never fall back to the other half of a split replacement.
                 let idx = source::index(&t.diff, split, row, right)?;
@@ -149,6 +162,39 @@ impl Tab {
         !self.viewing || self.file != index || self.collision || self.stale
     }
 
+    /// A pair is only unambiguous when the entire run between context
+    /// lines is exactly one deletion and one addition in the same hunk.
+    pub(crate) fn replacement(
+        &self,
+        split: bool,
+        row: usize,
+        right: bool,
+    ) -> Option<(usize, [usize; 2])> {
+        let i = source::index(&self.diff, split, row, right)?;
+        let lines = &self.diff.lines;
+        let first = match lines.get(i)?.kind {
+            '-' => i,
+            '+' => i.checked_sub(1)?,
+            _ => return None,
+        };
+        let old = lines.get(first)?;
+        let new = lines.get(first + 1)?;
+        if old.kind != '-'
+            || new.kind != '+'
+            || old.hunk != new.hunk
+            || first
+                .checked_sub(1)
+                .and_then(|prev| lines.get(prev))
+                .is_some_and(|line| matches!(line.kind, '+' | '-'))
+            || lines
+                .get(first + 2)
+                .is_some_and(|line| matches!(line.kind, '+' | '-'))
+        {
+            return None;
+        }
+        Some((old.hunk, [old.offset, new.offset]))
+    }
+
     pub(crate) fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
         let stash = k == "Stash selected files";
         let whole_file = matches!(k, "Stage file" | "Unstage file");
@@ -180,6 +226,7 @@ impl Tab {
                 if self.focus == Focus::Files
                     && selected.is_empty()
                     && !k.ends_with("hunk")
+                    && !k.ends_with("replacement")
                     && !k.ends_with("lines") =>
             {
                 Some(key)
@@ -257,6 +304,15 @@ impl Tab {
         }
         let staged = action == "Unstage";
         if self.can_edit_hunk(ignore) {
+            if self.patch_selection(split).is_none()
+                && self.replacement(split, self.cursor, self.right).is_some()
+            {
+                commands.push(if staged {
+                    "Unstage replacement"
+                } else {
+                    "Stage replacement"
+                });
+            }
             if self.patch_selection(split).is_some() {
                 commands.push(if staged {
                     "Unstage lines"
@@ -532,6 +588,45 @@ mod tests {
         }
         meta.old_oid = "b".repeat(40);
         assert!(!tab.matches_open_patch(&meta, &patch));
+    }
+
+    #[test]
+    fn replacement_is_one_exact_pair_in_both_layouts_and_directions() {
+        let mut t = editable();
+        for (split, row, right) in [
+            (true, 6, true),
+            (true, 6, false),
+            (false, 7, false),
+            (false, 8, false),
+        ] {
+            let pair = PatchTarget::new(&t.diff, split, row, PatchEdit::Replacement { right });
+            t.files[0].mode = Some(Mode::Unstaged);
+            assert_eq!(pair.select(&mut t, split, false), Some("Stage replacement"));
+            assert!(
+                t.patch_commands(false, split)
+                    .contains(&"Stage replacement")
+            );
+            assert_eq!(t.replacement(split, t.cursor, t.right), Some((1, [1, 2])));
+            t.files[0].mode = Some(Mode::Staged);
+            assert_eq!(
+                pair.select(&mut t, split, false),
+                Some("Unstage replacement")
+            );
+            assert_eq!(t.replacement(split, t.cursor, t.right), Some((1, [1, 2])));
+            t.stale = true;
+            assert!(pair.select(&mut t, split, false).is_none());
+            t.stale = false;
+        }
+        for (split, row, right) in [
+            (true, 2, true),
+            (true, 2, false),
+            (false, 2, false),
+            (false, 3, false),
+            (false, 4, false),
+        ] {
+            let target = PatchTarget::new(&t.diff, split, row, PatchEdit::Replacement { right });
+            assert!(target.select(&mut t, split, false).is_none());
+        }
     }
 
     #[test]

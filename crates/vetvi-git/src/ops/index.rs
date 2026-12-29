@@ -208,8 +208,9 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Res
     git.read_cmd(&cmd.clone().arg("--check"))?;
     let p = Prepared::new(
         format!(
-            "{:?} {changes} changed lines in {}",
+            "{:?} {changes} changed {} in {}",
             chunk.kind,
+            if changes == 1 { "line" } else { "lines" },
             chunk.path.display()
         ),
         cmd,

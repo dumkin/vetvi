@@ -1295,7 +1295,7 @@ impl Vetvi {
             }
         };
         let discard = k.starts_with("Discard");
-        let partial = k.ends_with("hunk") || k.ends_with("lines");
+        let partial = k.ends_with("hunk") || k.ends_with("lines") || k.ends_with("replacement");
         if partial && (bulk || paths.len() != 1) {
             self.message = "Open one modified file to select individual lines.".into();
             return;
@@ -1328,6 +1328,17 @@ impl Vetvi {
                 return;
             }
             let (hunk, lines) = match self.t.patch_selection(self.split) {
+                selection if k.ends_with("replacement") => {
+                    let t = &self.t;
+                    let Some((hunk, pair)) = t
+                        .replacement(self.split, t.cursor, t.right)
+                        .filter(|_| selection.is_none() && t.can_edit_hunk(self.ignore))
+                    else {
+                        self.message = "Choose an isolated one-line replacement.".into();
+                        return;
+                    };
+                    (hunk, pair.to_vec())
+                }
                 Some(sel) if !k.ends_with("hunk") => {
                     match sel.changed_lines(&self.t.diff, self.split) {
                         Ok(value) => value,
@@ -2817,9 +2828,21 @@ impl Vetvi {
                     Err(e) => s.message = e.to_string(),
                 },
             ),
-            "Stage" | "Unstage" | "Stage file" | "Unstage file" | "Stage all" | "Unstage all"
-            | "Stage hunk" | "Unstage hunk" | "Discard" | "Discard hunk" | "Stage lines"
-            | "Unstage lines" | "Discard lines" => self.file_op(k, w, cx),
+            "Stage"
+            | "Unstage"
+            | "Stage file"
+            | "Unstage file"
+            | "Stage all"
+            | "Unstage all"
+            | "Stage hunk"
+            | "Unstage hunk"
+            | "Discard"
+            | "Discard hunk"
+            | "Stage lines"
+            | "Unstage lines"
+            | "Discard lines"
+            | "Stage replacement"
+            | "Unstage replacement" => self.file_op(k, w, cx),
             "Amend" => self.toggle_amend(w, cx),
             "Sign commit" => self.sign = !self.sign,
             "Commit" => {

@@ -474,18 +474,92 @@ impl Vetvi {
                     .h_full()
                     .border_r_1()
                     .border_color(rgb(c.edge));
+                let mut pair_tools = None;
                 if show_controls {
                     let mut slot = line().w(px(EDIT_GUTTER)).justify_center();
                     if !t.stale && matches!(l.kind, '+' | '-') {
                         let group = SharedString::from(format!("edit-line-{id}"));
-                        let title = if staged {
-                            "Unstage this line"
-                        } else {
-                            "Stage this line"
+                        let title = match (staged, l.kind) {
+                            (false, '+') => "Stage added line only  +1",
+                            (false, _) => "Stage removed line only  −1",
+                            (true, '+') => "Unstage added line only  +1",
+                            (true, _) => "Unstage removed line only  −1",
                         };
                         cell = cell.group(group.clone());
-                        slot = slot.child(
-                            button_base(("stage-line", id), edit(PatchEdit::Line { right }), c, cx)
+                        if t.replacement(split, i, right).is_some() {
+                            // Borrow the line-number space on hover. Both
+                            // scopes are visible before the user clicks and
+                            // neither button covers code or changes its width.
+                            let action = |key: &'static str,
+                                          kind,
+                                          label: &'static str,
+                                          tip: &'static str,
+                                          w: f32,
+                                          primary| {
+                                button_base((key, id), edit(kind), c, cx)
+                                    .aria_label(tip)
+                                    .px_0()
+                                    .w(px(w))
+                                    .h(px(height - 2.))
+                                    .justify_center()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(if primary {
+                                        action_color
+                                    } else {
+                                        tint(c.bg, action_color, 15)
+                                    }))
+                                    .text_color(rgb(if primary { c.bg } else { action_color }))
+                                    .hover(move |v| {
+                                        v.bg(rgb(tint(action_color, c.txt, 18)))
+                                            .text_color(rgb(c.bg))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(label)
+                                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                            };
+                            let pair_title = if staged {
+                                "Unstage replacement  −1 +1"
+                            } else {
+                                "Stage replacement  −1 +1"
+                            };
+                            pair_tools = Some(
+                                line()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .h_full()
+                                    .gap(px(2.))
+                                    .bg(rgb(gutter))
+                                    .opacity(0.)
+                                    .group_hover(group, |v| v.opacity(1.))
+                                    .child(action(
+                                        "stage-pair",
+                                        PatchEdit::Replacement { right },
+                                        "−1 +1",
+                                        pair_title,
+                                        44.,
+                                        true,
+                                    ))
+                                    .child(action(
+                                        "stage-line",
+                                        PatchEdit::Line { right },
+                                        if l.kind == '+' { "+1" } else { "−1" },
+                                        title,
+                                        26.,
+                                        false,
+                                    )),
+                            );
+                        } else {
+                            slot = slot.child(
+                                button_base(
+                                    ("stage-line", id),
+                                    edit(PatchEdit::Line { right }),
+                                    c,
+                                    cx,
+                                )
                                 .aria_label(title)
                                 .px_0()
                                 .w(px(EDIT_GUTTER - 2.))
@@ -499,7 +573,8 @@ impl Vetvi {
                                 .group_hover(group, |v| v.opacity(1.))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .tooltip(move |w, cx| Tooltip::new(title).build(w, cx)),
-                        );
+                            );
+                        }
                     }
                     numbers = numbers.child(slot);
                 }
@@ -520,6 +595,9 @@ impl Vetvi {
                             .flex_shrink_0(),
                         );
                     }
+                }
+                if let Some(tools) = pair_tools {
+                    numbers = numbers.relative().child(tools);
                 }
                 let sign = if !continuation && matches!(l.kind, '+' | '-') {
                     l.kind.to_string()

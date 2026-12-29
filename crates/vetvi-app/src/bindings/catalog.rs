@@ -426,6 +426,8 @@ pub const CATALOG: &[Command] = &[
     command("changes.unstage_hunk", "Unstage hunk", WORKINGDIFF, "alt+u"),
     command("changes.discard_hunk", "Discard hunk", WORKINGDIFF, ""),
     command("changes.stage_lines", "Stage lines", WORKINGDIFF, ""),
+    command("changes.stage_replacement", "Stage replacement", WORKINGDIFF, "alt+j"),
+    command("changes.unstage_replacement", "Unstage replacement", WORKINGDIFF, "alt+shift+j"),
     command("changes.unstage_lines", "Unstage lines", WORKINGDIFF, ""),
     command("changes.discard_lines", "Discard lines", WORKINGDIFF, ""),
     command("changes.message", "Edit commit message", WORKING, "c"),

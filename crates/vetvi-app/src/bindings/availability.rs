@@ -17,8 +17,16 @@ impl Vetvi {
             }
             "Retry saving reviews" => self.t.progress.unavailable || self.unsaved_marks.pending(),
             "Last fetch" => self.transfers.report(&self.t.path).is_some(),
-            "Stage file" | "Stage hunk" | "Stage lines" | "Unstage file" | "Unstage hunk"
-            | "Unstage lines" | "Discard hunk" | "Discard lines" => self
+            "Stage file"
+            | "Stage hunk"
+            | "Stage lines"
+            | "Unstage file"
+            | "Unstage hunk"
+            | "Unstage lines"
+            | "Discard hunk"
+            | "Discard lines"
+            | "Stage replacement"
+            | "Unstage replacement" => self
                 .t
                 .patch_commands(self.ignore, self.split)
                 .contains(&title),
