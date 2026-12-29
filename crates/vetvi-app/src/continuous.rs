@@ -1,0 +1,761 @@
+//! One virtual list for a review. Only visible sections and a small
+//! lookahead ask Git for data. Remember row counts when evicting text so
+//! scrolling back over a large review doesn't move the scrollbar thumb.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::{collections::VecDeque, ops::Range};
+
+const MAX_PREVIEW_BYTES: usize = 512 * 1024;
+const MAX_LINES: usize = 4096;
+const CACHE_BYTES: usize = 12 * 1024 * 1024;
+const CACHE_PAGES: usize = 96;
+
+/// Prefix sums of section heights. The initial estimate is a file header
+/// and a placeholder. Replacing a preview and locating a row both cost
+/// O(log files), including a jump to the last file in a large comparison.
+struct Heights(Vec<usize>);
+
+impl Heights {
+    fn new(count: usize) -> Self {
+        Self((1..=count).map(|i| 2 * i.isolate_lowest_one()).collect())
+    }
+
+    fn start(&self, mut i: usize) -> usize {
+        let mut total = 0;
+        while i > 0 {
+            total += self.0[i - 1];
+            i &= i - 1;
+        }
+        total
+    }
+
+    fn resize(&mut self, index: usize, height: usize) {
+        let mut i = index + 1;
+        let old = self.start(i) - self.start(index);
+        while i <= self.0.len() {
+            self.0[i - 1] = self.0[i - 1] - old + height;
+            i += i.isolate_lowest_one();
+        }
+    }
+
+    /// Requires a nonempty list. Clamp a stale scroll offset after collapse.
+    fn at(&self, mut row: usize) -> (usize, usize) {
+        let mut i = 0;
+        let mut step = self.0.len().next_power_of_two();
+        while step > 0 {
+            let next = i + step;
+            if next < self.0.len() && self.0[next - 1] <= row {
+                i = next;
+                row -= self.0[i - 1];
+            }
+            step >>= 1;
+        }
+        (i, row)
+    }
+}
+
+#[derive(Default)]
+pub struct Page {
+    pub diff: Diff,
+    pub counts: Option<(usize, usize)>,
+    pub note: String,
+    pub source: Option<String>,
+    digest: [u8; 32],
+    bytes: usize,
+}
+
+impl Page {
+    fn message(note: impl Into<String>) -> Self {
+        Self {
+            note: note.into(),
+            ..Default::default()
+        }
+    }
+
+    fn prepare(patch: read::Patch, file: read::Change, ignore: bool) -> Self {
+        let mut page = Page {
+            source: file.original_path.clone(),
+            ..Default::default()
+        };
+        if patch.binary {
+            page.note = "Binary file · Open the file for a preview".into();
+            return page;
+        }
+        if !patch.truncated {
+            page.counts = Some((patch.additions, patch.deletions));
+        }
+        page.digest = Sha256::digest(patch.text.as_bytes()).into();
+        // Stop at a complete line. Never parse a fragment of a long line
+        // as code or let a generated artifact consume the whole budget.
+        let mut end = 0;
+        for line in patch.text.split_inclusive('\n').take(MAX_LINES) {
+            if end + line.len() > MAX_PREVIEW_BYTES {
+                break;
+            }
+            end += line.len();
+        }
+        page.diff = Diff::parse(&patch.text[..end]);
+        page.note = if end < patch.text.len() || patch.truncated {
+            "Limited preview · Open the file for more"
+        } else if patch.invalid_utf8 {
+            "Some characters could not be decoded"
+        } else if !page.diff.lines.is_empty() {
+            ""
+        } else if file.gitlink() {
+            "Submodule · Open the file for details"
+        } else if file.old_oid == file.new_oid && file.original_path.is_some() {
+            "Moved without content changes"
+        } else if file.old_mode != file.new_mode {
+            "File mode changed"
+        } else if ignore {
+            "No changes with whitespace ignored"
+        } else {
+            "No textual changes"
+        }
+        .into();
+        // Large minified lines belong in the full reader. Preserve row
+        // numbers and the digest of the full patch for exact navigation.
+        for line in &mut page.diff.lines {
+            if line.text.len() > 4096 {
+                line.text.truncate(line.text.floor_char_boundary(4096));
+                line.text.push('…');
+                line.text.shrink_to_fit();
+            }
+        }
+        page.bytes = page
+            .diff
+            .lines
+            .iter()
+            .map(|line| line.text.capacity() + 224)
+            .sum();
+        page
+    }
+
+    fn rows(&self) -> usize {
+        1 + self.diff.lines.len() + usize::from(!self.note.is_empty())
+    }
+}
+
+pub struct Section {
+    pub file: usize,
+    pub collapsed: bool,
+    pub page: Option<Box<Page>>,
+    height: usize,
+}
+
+pub struct List {
+    pub sections: Vec<Section>,
+    pub scroll: UniformListScrollHandle,
+    pub current: usize,
+    pub offset: usize,
+    heights: Heights,
+    pending: Option<usize>,
+    lru: VecDeque<usize>,
+    bytes: usize,
+    pub viewport: Range<usize>,
+    pub row_height: f32,
+}
+
+impl List {
+    fn new(order: Vec<usize>, file: usize) -> Option<Self> {
+        if order.is_empty() {
+            return None;
+        }
+        let current = order.iter().position(|i| *i == file).unwrap_or(0);
+        let heights = Heights::new(order.len());
+        let sections = order
+            .into_iter()
+            .map(|file| Section {
+                file,
+                collapsed: false,
+                page: None,
+                height: 2,
+            })
+            .collect();
+        Some(Self {
+            sections,
+            heights,
+            current,
+            offset: 0,
+            scroll: Default::default(),
+            viewport: 0..0,
+            row_height: 0.,
+            pending: None,
+            lru: VecDeque::new(),
+            bytes: 0,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.heights.start(self.sections.len())
+    }
+
+    pub fn locate(&self, row: usize) -> (usize, usize) {
+        self.heights.at(row.min(self.len() - 1))
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.heights.start(self.current) + self.offset
+    }
+
+    fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
+        self.current = i;
+        self.offset = if self.sections[i].collapsed {
+            0
+        } else {
+            offset.min(self.sections[i].height - 1)
+        };
+        self.scroll.scroll_to_item(self.cursor(), strategy);
+        self.sections[i].file
+    }
+
+    fn touch(&mut self, i: usize) {
+        if let Some(pos) = self.lru.iter().position(|&v| v == i) {
+            self.lru.remove(pos);
+        }
+        self.lru.push_back(i);
+    }
+
+    fn request(&mut self, range: Range<usize>) -> Option<usize> {
+        self.viewport = range.clone();
+        if self.pending.is_some() {
+            return None;
+        }
+        let a = self.locate(range.start).0;
+        let b = self.locate(range.end.saturating_sub(1)).0;
+        // Only look ahead past a large diff once its end is in sight.
+        let edge = self.heights.start(b + 1);
+        let ahead = if edge <= range.end.saturating_add(40) {
+            2
+        } else {
+            0
+        };
+        let last = (b + ahead).min(self.sections.len() - 1);
+        let selected = &self.sections[self.current];
+        let mut next =
+            (range.contains(&self.cursor()) && !selected.collapsed && selected.page.is_none())
+                .then_some(self.current);
+        for i in a..=last {
+            if self.sections[i].collapsed {
+                continue;
+            }
+            if self.sections[i].page.is_some() {
+                self.touch(i);
+            } else if next.is_none() && i - a < CACHE_PAGES {
+                next = Some(i);
+            }
+        }
+        self.pending = next;
+        next
+    }
+
+    fn resize(&mut self, i: usize, rows: usize) {
+        let (first, within) = self.locate(self.viewport.start);
+        let top = self.heights.start(first);
+        self.heights.resize(i, rows);
+        if self.current == i {
+            self.offset = self.offset.min(rows - 1);
+        }
+        // A section read can finish after the user has scrolled past it.
+        // Keep the current source line at its fractional pixel offset.
+        if i < first && self.row_height > 0. {
+            let next = self.heights.start(first);
+            let handle = self.scroll.0.borrow();
+            let base = &handle.base_handle;
+            let mut point = base.offset();
+            point.y += px((top as f32 - next as f32) * self.row_height);
+            base.set_offset(point);
+            let start = next + within;
+            self.viewport = start..start + self.viewport.len();
+        }
+    }
+
+    fn install(&mut self, i: usize, page: Page) {
+        self.pending = None;
+        let size = page.bytes;
+        let height = page.rows();
+        let item = &mut self.sections[i];
+        item.page = Some(Box::new(page));
+        item.height = height;
+        if !item.collapsed {
+            self.resize(i, height);
+        }
+        if i < self.current && !self.viewport.is_empty() && self.cursor() >= self.viewport.end {
+            self.scroll
+                .scroll_to_item(self.cursor(), ScrollStrategy::Top);
+        }
+        self.touch(i);
+        self.bytes += size;
+        while self.lru.len() > CACHE_PAGES || self.bytes > CACHE_BYTES && self.lru.len() > 1 {
+            let Some(old) = self.lru.pop_front() else {
+                break;
+            };
+            if let Some(page) = self.sections[old].page.take() {
+                self.bytes -= page.bytes;
+            }
+        }
+    }
+}
+
+/// A deep link refers to a line in the exact bytes rendered in the list.
+/// Resolve it only after the regular reader has loaded the file again.
+pub struct Link {
+    pub file: usize,
+    digest: [u8; 32],
+    index: usize,
+}
+
+impl Link {
+    fn locate(&self, patch: &read::Patch, diff: &Diff, split: bool) -> Option<(usize, bool)> {
+        if Sha256::digest(patch.text.as_bytes())[..] != self.digest {
+            return None;
+        }
+        let line = diff.lines.get(self.index)?;
+        if !split {
+            return Some((self.index, false));
+        }
+        let right = line.kind != '-';
+        let row = diff
+            .pairs
+            .iter()
+            .position(|(l, r)| (if right { *r } else { *l }) == Some(self.index))?;
+        Some((row, right))
+    }
+}
+
+impl Tab {
+    pub fn follow_link(&mut self, split: bool) -> bool {
+        let Some(link) = self.reader.link.take() else {
+            return true;
+        };
+        let Some((row, right)) = self
+            .patch
+            .as_ref()
+            .filter(|_| self.file == link.file)
+            .and_then(|patch| link.locate(patch, &self.diff, split))
+        else {
+            self.reader.return_list = None;
+            return false;
+        };
+        self.cursor = row;
+        self.right = right;
+        self.code.scroll_to_item(row, ScrollStrategy::Center);
+        true
+    }
+
+    pub fn can_read_list(&self) -> bool {
+        !self.stale
+            && !self.collision
+            && !self.review_loading
+            && self.pending_index.is_none()
+            && (self.working || self.linked.is_some() || self.comparison.is_some())
+            && (0..self.files.len()).any(|i| self.progress.visible(i))
+    }
+}
+
+impl Vetvi {
+    pub fn refresh_list(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
+        let previous = self
+            .t
+            .item()
+            .and_then(|f| self.t.status_file().map(|s| (f.mode, s.raw_path.clone())));
+        let files = Tab::working_files(&status);
+        let file = previous.as_ref().and_then(|(mode, path)| {
+            files
+                .iter()
+                .position(|f| f.mode == *mode && status.files[f.index].raw_path == *path)
+        });
+        self.t.file = file.unwrap_or_else(|| self.t.file.min(files.len().saturating_sub(1)));
+        self.t.files = files;
+        self.t.status = Some(status);
+        self.t.stale = false;
+        self.t.build_files(self.tree);
+        if self.t.files.is_empty() {
+            self.run("Back to graph", w, cx);
+        } else {
+            self.start_list(w, cx);
+        }
+    }
+
+    pub fn start_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.t.can_read_list() {
+            self.message = if self.t.stale {
+                "Reload the working tree before opening a continuous review."
+            } else {
+                "Choose a revision or working tree with visible files."
+            }
+            .into();
+            return;
+        }
+        let layout = if self.tree {
+            explorer::FileOrder::Tree
+        } else {
+            explorer::FileOrder::Source
+        };
+        let order = explorer::file_order(&self.t.files, &self.t.progress, layout);
+        let Some(mut list) = List::new(order, self.t.file) else {
+            return;
+        };
+        list.go(list.current, 0, ScrollStrategy::Top);
+        self.display_list(list, w, cx);
+    }
+
+    fn display_list(&mut self, mut list: List, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_file_view();
+        self.next_patch();
+        self.t.clear_patch();
+        self.finder = None;
+        self.t.after_index = None;
+        self.t.work_resume = None;
+        self.t.restore_cursor = None;
+        self.t.explorer.clear_files();
+        self.t.viewing = true;
+        self.t.focus = Focus::Diff;
+        self.t.file = list.sections[list.current].file;
+        self.t.show_file(self.tree);
+        self.t.pan = 0;
+        self.t.cursor = 0;
+        list.pending = None;
+        self.t.reader.continuous = Some(list);
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    pub fn return_to_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.t.can_read_list() {
+            return;
+        }
+        if let Some(list) = self.t.reader.return_list.take() {
+            self.display_list(list, w, cx);
+        } else {
+            self.start_list(w, cx);
+        }
+    }
+
+    /// Run at most one read at a time per reader. The measured row is a
+    /// layout probe, not a request for the first file after every jump.
+    pub fn read_visible(
+        &mut self,
+        range: Range<usize>,
+        height: f32,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if range.is_empty() || range == (0..1) || self.t.stale {
+            return;
+        }
+        let Some(list) = self.t.reader.continuous.as_mut() else {
+            return;
+        };
+        list.row_height = height;
+        if !range.contains(&list.cursor()) {
+            let (i, offset) = list.locate(range.start);
+            list.current = i;
+            list.offset = offset;
+            let file = list.sections[i].file;
+            if self.t.file != file {
+                self.t.file = file;
+                self.t.show_file(self.tree);
+                cx.notify();
+            }
+        }
+        let Some(list) = self.t.reader.continuous.as_mut() else {
+            return;
+        };
+        let Some(section) = list.request(range) else {
+            return;
+        };
+        let index = list.sections[section].file;
+        let Some(item) = self.t.files.get(index).cloned() else {
+            return;
+        };
+        let linked = self.t.linked.as_ref().map(|p| p.work.clone());
+        let trusted = linked
+            .as_ref()
+            .is_none_or(|p| self.db.trusted(&p.root, &p.key));
+        let root = linked
+            .as_ref()
+            .map_or_else(|| self.t.path.clone(), |p| p.root.clone());
+        let file = self
+            .t
+            .linked
+            .as_ref()
+            .map(|p| &p.status)
+            .or(self.t.status.as_ref())
+            .and_then(|status| status.files.get(item.index))
+            .cloned();
+        let comparison = self.t.comparison.clone();
+        let ignore = self.ignore;
+        let seq = self.patch_seq;
+        self.read_worker(
+            &self.reads.patch,
+            w,
+            cx,
+            move || {
+                if item.conflict {
+                    return Ok(Page::message(
+                        "Unresolved conflict · Open to inspect both sides",
+                    ));
+                }
+                if item.collision {
+                    return Ok(Page::message(
+                        "Ambiguous path · Review the path collision first",
+                    ));
+                }
+                anyhow::ensure!(trusted, "Open that worktree to review trust first.");
+                if let Some(work) = linked {
+                    work.verify()?;
+                }
+                if let Some(mode) = item.mode {
+                    let file = file.context("The working tree changed. Refresh to retry.")?;
+                    let (patch, f) = read::working_patch(&root, mode, &file, ignore, 3)?;
+                    return Ok(Page::prepare(patch, f, ignore));
+                }
+                let c = comparison.context("Choose a comparison.")?;
+                let f = c.files.get(item.index).context("File changed.")?;
+                let patch = read::patch(&root, &c, f, ignore)?;
+                Ok(Page::prepare(patch, f.clone(), ignore))
+            },
+            move |s, result, _, _| {
+                if s.patch_seq != seq || s.t.stale {
+                    return;
+                }
+                if let Some(list) = s.t.reader.continuous.as_mut()
+                    && list.pending == Some(section)
+                    && list.sections.get(section).is_some_and(|p| p.file == index)
+                {
+                    let page = result
+                        .unwrap_or_else(|e| Page::message(format!("Preview unavailable · {e}")));
+                    list.install(section, page);
+                }
+            },
+        );
+    }
+
+    pub fn toggle_section(&mut self, section: usize, seq: u64, cx: &mut Context<Self>) {
+        if self.patch_seq != seq {
+            return;
+        }
+        let Some(list) = self.t.reader.continuous.as_mut() else {
+            return;
+        };
+        let Some(item) = list.sections.get_mut(section) else {
+            return;
+        };
+        item.collapsed = !item.collapsed;
+        let count = if item.collapsed { 1 } else { item.height };
+        list.resize(section, count);
+        self.t.file = list.go(section, 0, ScrollStrategy::Nearest);
+        self.t.focus = Focus::Diff;
+        self.t.show_file(self.tree);
+        cx.notify();
+    }
+
+    pub fn list_step(&mut self, delta: isize, files: bool) {
+        let Some(list) = self.t.reader.continuous.as_mut() else {
+            return;
+        };
+        self.t.file = if files {
+            let i = list
+                .current
+                .saturating_add_signed(delta)
+                .min(list.sections.len() - 1);
+            list.go(i, 0, ScrollStrategy::Top)
+        } else {
+            let (i, offset) = list.locate(list.cursor().saturating_add_signed(delta));
+            list.go(i, offset, ScrollStrategy::Nearest)
+        };
+        self.t.show_file(self.tree);
+    }
+
+    pub fn list_jump(&mut self, file: usize) {
+        if let Some(list) = self.t.reader.continuous.as_mut()
+            && let Some(i) = list.sections.iter().position(|s| s.file == file)
+        {
+            self.t.file = list.go(i, 0, ScrollStrategy::Top);
+            self.t.focus = Focus::Files;
+            self.t.show_file(self.tree);
+        }
+    }
+
+    pub fn inspect_row(
+        &mut self,
+        row: Option<(usize, usize, u64)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.t.stale {
+            self.message = "Reload to inspect the updated file.".into();
+            return;
+        }
+        let Some(list) = self.t.reader.continuous.as_mut() else {
+            return;
+        };
+        let (i, offset, seq) = row.unwrap_or((list.current, list.offset, self.patch_seq));
+        if self.patch_seq != seq || i >= list.sections.len() {
+            return;
+        }
+        let section = &list.sections[i];
+        let file = section.file;
+        let Some(item) = self.t.files.get(file) else {
+            return;
+        };
+        if item.collision {
+            self.run("Path collisions", w, cx);
+            return;
+        }
+        if item.conflict {
+            self.t.file = file;
+            self.t.show_file(self.tree);
+            if self.t.linked.is_some() {
+                self.message = "Open the linked worktree to resolve its conflicts.".into();
+            } else {
+                self.run("Resolve conflict", w, cx);
+            }
+            return;
+        }
+        let link = section.page.as_ref().and_then(|p| {
+            let index = offset.checked_sub(1)?;
+            p.diff.lines.get(index)?;
+            Some(Link {
+                file,
+                index,
+                digest: p.digest,
+            })
+        });
+        list.current = i;
+        list.offset = offset;
+        let list = self.t.reader.continuous.take();
+        self.open_file(file, w, cx);
+        if self.t.viewing {
+            self.t.reader.link = link;
+            self.t.reader.return_list = list;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CACHE_BYTES, Heights, Link, List, Page, read};
+
+    #[test]
+    fn heights_track_mixed_fold_and_load_operations_including_a_large_jump() {
+        let mut expected = vec![2; 147];
+        let mut h = Heights::new(expected.len());
+        for (i, new) in [(146, 200), (0, 11), (61, 1), (127, 614), (61, 6), (127, 1)] {
+            h.resize(i, new);
+            expected[i] = new;
+            let mut row = 0;
+            for (i, &count) in expected.iter().enumerate() {
+                assert_eq!(h.start(i), row);
+                for offset in 0..count {
+                    assert_eq!(h.at(row), (i, offset));
+                    row += 1;
+                }
+            }
+            assert_eq!(h.start(expected.len()), row);
+        }
+        let mut big = Heights::new(100_000);
+        big.resize(42, 2048);
+        assert_eq!(big.at(202045), (99999, 1));
+    }
+
+    fn patch(text: &str) -> read::Patch {
+        read::Patch {
+            text: text.into(),
+            bytes: text.into(),
+            binary: false,
+            truncated: false,
+            additions: 1,
+            deletions: 1,
+            invalid_utf8: false,
+            filters_disabled: false,
+        }
+    }
+
+    fn file() -> read::Change {
+        read::Change {
+            path: "lib/code".into(),
+            raw_path: b"lib/code".to_vec(),
+            original_path: None,
+            raw_original_path: None,
+            status: 'M',
+            old_oid: "abc".into(),
+            new_oid: "def".into(),
+            old_mode: "100644".into(),
+            new_mode: "100644".into(),
+        }
+    }
+
+    #[test]
+    fn loading_prioritizes_the_destination_skips_collapsed_files_and_queues_one_read() {
+        let mut list = List::new((0..800).collect(), 798).unwrap();
+        assert_eq!(list.request(1580..1600), Some(798));
+        assert_eq!(list.request(1580..1600), None);
+        list.install(798, Page::message("Binary"));
+        list.sections[790].collapsed = true;
+        list.resize(790, 1);
+        assert_eq!(list.request(1580..1599), Some(791));
+        let patch = patch("@@ -1 +1 @@\n-before\n+after\n");
+        list.install(791, Page::prepare(patch, file(), false));
+        assert_eq!(list.locate(list.cursor()), (798, 0));
+        assert_eq!(list.len(), 1601);
+    }
+
+    #[test]
+    fn evicted_sections_keep_their_size_but_not_their_bytes() {
+        let mut list = List::new((0..110).collect(), 0).unwrap();
+        for i in 0..110 {
+            let mut page = Page::prepare(patch("@@ -1 +1 @@\n-x\n+y\n"), file(), false);
+            page.bytes = CACHE_BYTES / 4;
+            list.install(i, page);
+        }
+        assert_eq!(list.len(), 440);
+        assert_eq!(list.bytes, CACHE_BYTES);
+        assert!(list.sections[0].page.is_none());
+        assert_eq!(list.locate(5), (1, 1));
+        assert_eq!(list.request(0..30), Some(0));
+        assert!(list.sections[109].page.is_some());
+    }
+
+    #[test]
+    fn jump_to_old_and_new_line_checks_content_and_resolves_the_split_side() {
+        let original = patch("@@ -8 +8 @@\n-one\n+two\n");
+        let page = Page::prepare(original.clone(), file(), false);
+        let mut link = Link {
+            file: 1,
+            digest: page.digest,
+            index: 1,
+        };
+        assert_eq!(link.locate(&original, &page.diff, true), Some((1, false)));
+        link.index = 2;
+        assert_eq!(link.locate(&original, &page.diff, true), Some((1, true)));
+        assert_eq!(link.locate(&original, &page.diff, false), Some((2, false)));
+        let edited = patch("@@ -8 +8 @@\n-one\n+three\n");
+        assert_eq!(link.locate(&edited, &page.diff, false), None);
+    }
+
+    #[test]
+    fn binary_moves_and_large_or_incomplete_files_always_have_a_body() {
+        let mut binary = patch("binary");
+        binary.binary = true;
+        let page = Page::prepare(binary, file(), false);
+        assert_eq!(page.rows(), 2);
+        assert!(page.counts.is_none());
+        let mut moved = file();
+        moved.original_path = Some("old/code".into());
+        moved.new_oid = moved.old_oid.clone();
+        let page = Page::prepare(patch(""), moved, false);
+        assert!(page.note.starts_with("Moved"));
+        let large = format!("@@ -0,0 +1 @@\n+{}", "я".repeat(300_000));
+        let page = Page::prepare(patch(&large), file(), false);
+        assert_eq!(page.diff.lines.len(), 1);
+        assert!(page.note.starts_with("Limited"));
+        let mut truncated = patch("@@ -1 +1 @@\n-abc");
+        truncated.truncated = true;
+        let page = Page::prepare(truncated, file(), true);
+        assert!(page.counts.is_none());
+        assert_eq!(page.rows(), 4);
+        assert_eq!(Page::prepare(patch(""), file(), true).rows(), 2);
+    }
+}

@@ -63,7 +63,7 @@ pub(crate) fn available(t: &Tab, title: &str) -> Option<bool> {
         | "Copy patch lines"
         | "Select all code"
         | "Blame line"
-            if image.is_some() =>
+            if image.is_some() || t.reader.continuous.is_some() && title != "Toggle whitespace" =>
         {
             Some(false)
         }

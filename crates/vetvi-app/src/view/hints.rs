@@ -260,6 +260,13 @@ impl Vetvi {
                 ("Pin recent repository", "Pin"),
                 ("Repository actions", "Actions"),
             ]
+        } else if self.t.reader.continuous.is_some() {
+            &[
+                ("Next file", "Next file"),
+                ("Previous file", "Previous file"),
+                ("Continuous review", "Open file"),
+                ("Back to graph", "Close"),
+            ]
         } else if self.t.viewing && self.t.reader.summary.image.is_some() {
             &[
                 ("Next file", "Next file"),

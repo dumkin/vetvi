@@ -38,7 +38,11 @@ impl Vetvi {
         }
     }
     pub fn advance_focus(&mut self, reverse: bool) {
-        if self.t.viewing && self.split && self.t.reader.summary.image.is_none() {
+        if self.t.viewing
+            && self.split
+            && self.t.reader.summary.image.is_none()
+            && self.t.reader.continuous.is_none()
+        {
             let (focus, right) =
                 cycle_split(self.t.focus, self.t.right, self.info_visible, reverse);
             if self.t.right != right {
@@ -82,6 +86,10 @@ impl Vetvi {
         self.queue_preview(i, show, w, cx);
     }
     pub fn queue_preview(&mut self, i: usize, show: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if show && self.t.reader.continuous.is_some() {
+            self.list_jump(i);
+            return;
+        }
         self.leave_file_view();
         self.t.file = i;
         self.t.viewing = show;
@@ -405,6 +413,22 @@ impl Vetvi {
         cx: &mut Context<Self>,
     ) {
         use bindings::Navigation::*;
+        if self.t.reader.continuous.is_some() && self.menu.is_none() && self.t.focus == Focus::Diff
+        {
+            match action {
+                Rows { delta, .. } => return self.list_step(delta, false),
+                Activate => return self.inspect_row(None, w, cx),
+                Horizontal { right, .. } => {
+                    if let Some(list) = self.t.reader.continuous.as_ref()
+                        && list.sections[list.current].collapsed == right
+                    {
+                        self.toggle_section(list.current, self.patch_seq, cx);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.t.focus == Focus::Files
             && self.menu.is_none()
             && self.t.pending_index.is_some()
@@ -441,6 +465,8 @@ impl Vetvi {
                 if self.t.history.busy() {
                     self.t.stop_jump();
                     self.message.clear();
+                } else if self.t.reader.return_list.is_some() && self.t.can_read_list() {
+                    self.return_to_list(w, cx);
                 } else if self.t.viewing {
                     self.run("Back to graph", w, cx);
                 } else if self.finder.is_some() {

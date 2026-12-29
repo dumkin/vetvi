@@ -496,6 +496,41 @@ fn junctions<'a>(files: &'a [FileItem], order: &[usize]) -> HashSet<(&'static st
         .collect()
 }
 
+pub(super) fn file_order(
+    files: &[FileItem],
+    progress: &progress::Progress,
+    layout: FileOrder,
+) -> Vec<usize> {
+    let tree = matches!(layout, FileOrder::Tree);
+    let mut order = Vec::with_capacity(files.len());
+    for i in 0..files.len() {
+        if progress.visible(i) {
+            order.push(i);
+        }
+    }
+    if !matches!(layout, FileOrder::Source) {
+        order.sort_by(|&a, &b| {
+            let x = &files[a];
+            let y = &files[b];
+            let rank = |f: &FileItem| match f.section() {
+                "Conflicts" => 0,
+                "Unstaged" => 1,
+                "Untracked" => 2,
+                "Staged" => 3,
+                _ => 4,
+            };
+            rank(x).cmp(&rank(y)).then_with(|| {
+                if tree {
+                    x.path.split('/').cmp(y.path.split('/'))
+                } else {
+                    x.path.cmp(&y.path)
+                }
+            })
+        });
+    }
+    order
+}
+
 impl Explorer {
     pub(super) fn pane(&self, staged: bool) -> FilePane {
         let split = self.staged_start.unwrap_or(self.files.len());
@@ -535,33 +570,10 @@ impl Explorer {
         ex.changes = Changes::default();
         // The inspector summarizes the entire comparison. Folder counts
         // below describe the paths that passed the review filter.
-        let mut order = Vec::with_capacity(files.len());
-        for (i, f) in files.iter().enumerate() {
+        for f in files {
             ex.changes.add(f.status);
-            if progress.visible(i) {
-                order.push(i);
-            }
         }
-        if !matches!(layout, FileOrder::Source) {
-            order.sort_by(|&a, &b| {
-                let x = &files[a];
-                let y = &files[b];
-                let rank = |f: &FileItem| match f.section() {
-                    "Conflicts" => 0,
-                    "Unstaged" => 1,
-                    "Untracked" => 2,
-                    "Staged" => 3,
-                    _ => 4,
-                };
-                rank(x).cmp(&rank(y)).then_with(|| {
-                    if tree {
-                        x.path.split('/').cmp(y.path.split('/'))
-                    } else {
-                        x.path.cmp(&y.path)
-                    }
-                })
-            });
-        }
+        let order = file_order(files, progress, layout);
         let junctions = if tree {
             junctions(files, &order)
         } else {

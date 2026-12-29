@@ -446,6 +446,7 @@ pub const CATALOG: &[Command] = &[
     command("review.revisions", "Compare moved revisions", REPO, ""),
     command("review.mark", "Mark reviewed", REVIEW, "space"),
     command("review.filter", "Filter review", REVIEW, "alt+v"),
+    command("review.continuous", "Continuous review", REPO, "alt+a"),
     command("review.all", "All review files", REVIEW, ""),
     command("review.new", "Unreviewed", REVIEW, ""),
     command("review.changed", "Changed since review", REVIEW, ""),

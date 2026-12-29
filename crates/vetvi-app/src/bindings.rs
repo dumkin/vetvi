@@ -532,6 +532,11 @@ impl Vetvi {
         }
         if let Some(action) = cmd.navigation {
             self.navigate_key(action, w, cx);
+        } else if cmd.title == "Back to graph"
+            && self.t.reader.return_list.is_some()
+            && self.t.can_read_list()
+        {
+            self.return_to_list(w, cx);
         } else {
             let anchor = self.keyboard_anchor.get();
             self.run(cmd.title, w, cx);

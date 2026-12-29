@@ -25,6 +25,9 @@ impl Hit {
 }
 #[derive(Default)]
 pub(crate) struct Reader {
+    pub continuous: Option<continuous::List>,
+    pub return_list: Option<continuous::List>,
+    pub link: Option<continuous::Link>,
     pub(super) find: Option<super::patch_search::PatchSearch>,
     pub restore: Option<visits::Position>,
     pub restore_offset: Option<Point<Pixels>>,

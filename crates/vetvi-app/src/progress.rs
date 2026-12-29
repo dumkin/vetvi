@@ -274,6 +274,11 @@ impl Vetvi {
         self.t.progress.filter = filter;
         self.info_visible = true;
         self.t.build_files(self.tree);
+        self.t.reader.return_list = None;
+        if self.t.reader.continuous.is_some() && self.t.can_read_list() {
+            self.start_list(w, cx);
+            return;
+        }
         if !self.t.progress.visible(self.t.file) {
             if let Some(i) = (0..self.t.files.len()).find(|&i| self.t.progress.visible(i)) {
                 self.t.file = i;

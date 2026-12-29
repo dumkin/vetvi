@@ -1,6 +1,7 @@
 mod changes;
 mod confirmation;
 mod conflict;
+mod continuous_review;
 mod controls;
 use controls::{
     Paint, SCRIM, btn, button, button_base, call, check_option, col, drag_label, fill, icon, line,
@@ -993,6 +994,9 @@ impl Vetvi {
     }
     fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
         use gpui_kit::base::A11yDisabledExt;
+        if self.t.reader.continuous.is_some() {
+            return self.continuous_view(width, c, cx);
+        }
         let show_controls = self.t.show_hunk_controls(self.ignore);
         let reader = &mut self.t.reader;
         reader.columns = reader.metrics.widths[match self.prefs.tab {

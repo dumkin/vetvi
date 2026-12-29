@@ -107,7 +107,11 @@ impl Vetvi {
             t.file_preview = None;
             // Keep coordinates instead of pinning the full text and syntax
             // cache per tab. Mutable files are revalidated on re-entry.
-            if t.viewing && (t.working || t.resume.is_some()) || t.reader.summary.image.is_some() {
+            if t.viewing && (t.working || t.resume.is_some())
+                || t.reader.summary.image.is_some()
+                || t.reader.continuous.is_some()
+                || t.reader.return_list.is_some()
+            {
                 t.viewing = false;
                 t.clear_patch();
                 t.stale = t.working;
@@ -611,6 +615,10 @@ impl Vetvi {
     // Refresh the tree without moving an open diff to another path or group.
     // Never silently retarget a user's selection onto edited lines.
     fn reconcile_file(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.reader.continuous.is_some() {
+            self.refresh_list(status, w, cx);
+            return;
+        }
         let changed =
             self.t.status.as_ref().is_none_or(|old| {
                 !old.same_changes(&status) || old.collisions != status.collisions
@@ -1535,6 +1543,10 @@ impl Vetvi {
                             }
                         }
                         s.restore_reader(w, cx);
+                        if !s.t.follow_link(s.split) {
+                            s.message =
+                                "This file changed. Showing the current diff from the top.".into();
+                        }
                     }
                     Err(e) => {
                         s.t.focus = Focus::Files;

@@ -371,7 +371,7 @@ impl Vetvi {
                 t.files.get(index)?,
             ))
         });
-        let patch = t.viewing && index == t.file;
+        let patch = t.viewing && t.reader.continuous.is_none() && index == t.file;
         let multiple = !t.explorer.selected_files.is_empty()
             && (clicked.is_none() || t.explorer.selected_files.contains(&index));
         let folder = match t.explorer.files.get(t.explorer.pos) {

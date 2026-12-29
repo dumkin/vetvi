@@ -200,8 +200,21 @@ fn badges(changes: Changes, verbose: bool, c: Paint) -> Div {
 
 pub(super) fn file_controls(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
     let folders = s.tree && s.t.explorer.has_folders;
-    let labels = width >= if folders { 309. } else { 275. };
+    let labels = width >= if folders { 341. } else { 307. };
     let mut bar = line().gap(px(2.));
+    if s.t.can_read_list() {
+        let active = s.t.reader.continuous.is_some();
+        let hint = if active {
+            "Open the current file"
+        } else {
+            "Continuous review · Scroll through all visible changes"
+        };
+        bar = bar.child(
+            tool_help("book-open", "", "Continuous review", hint, c, cx)
+                .px_1()
+                .when(active, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
+        );
+    }
     if folders {
         bar = bar
             .child(tool("chevrons-up-down", "", "Expand all folders", c, cx).px_1())

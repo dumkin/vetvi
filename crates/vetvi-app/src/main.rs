@@ -4,6 +4,7 @@ mod bindings;
 mod brand;
 mod columns;
 mod commands;
+mod continuous;
 mod diagnostics;
 mod drafts;
 mod explorer;

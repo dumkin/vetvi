@@ -1567,6 +1567,11 @@ impl Vetvi {
                     self.t.explorer.extend_selection(pos, m.shift, add);
                     self.t.focus = Focus::Files;
                     self.queue_preview(i, false, w, cx);
+                } else if self.t.reader.continuous.is_some() {
+                    self.list_jump(i);
+                    if enter {
+                        self.inspect_row(None, w, cx);
+                    }
                 } else if self.t.pick_file(i, pos, enter) {
                     self.load_file(i, false, w, cx);
                 }
@@ -2011,6 +2016,16 @@ impl Vetvi {
                 w,
                 cx,
             ),
+            "Continuous review" => {
+                if self.t.reader.continuous.is_some() {
+                    self.inspect_row(None, w, cx);
+                } else {
+                    self.return_to_list(w, cx);
+                }
+            }
+            "Next file" | "Previous file" if self.t.reader.continuous.is_some() => {
+                self.list_step(if k == "Next file" { 1 } else { -1 }, true);
+            }
             "Next file" | "Previous file" => self.adjacent_file(k == "Next file", w, cx),
             "Previous conflict" | "Next conflict" => self.action(
                 Action::MoveBlock(if k == "Next conflict" { 1 } else { -1 }),
@@ -2253,6 +2268,10 @@ impl Vetvi {
                 self.tree = !self.tree;
                 self.t.build_files(self.tree);
                 self.t.reveal_file_row();
+                if self.t.reader.continuous.is_some() {
+                    self.start_list(w, cx);
+                }
+                self.t.reader.return_list = None;
                 self.save("tree", if self.tree { "yes" } else { "no" });
             }
             "Collapse all folders" | "Expand all folders" => {
@@ -2263,7 +2282,9 @@ impl Vetvi {
             "Toggle whitespace" => {
                 self.ignore = !self.ignore;
                 if self.t.viewing {
-                    if self.t.collision
+                    if self.t.reader.continuous.is_some() {
+                        self.start_list(w, cx);
+                    } else if self.t.collision
                         && let Some(f) = &self.t.patch_file
                     {
                         self.action(
@@ -2317,6 +2338,7 @@ impl Vetvi {
             "Stop locating" => self.t.stop_jump(),
             "Back to graph" if self.t.history.busy() => self.t.stop_jump(),
             "Back to graph" => {
+                self.t.reader.return_list = None;
                 // A temporary full-width diff must not leave keyboard focus
                 // (or the selected working file) behind a hidden inspector.
                 self.info_visible = true;

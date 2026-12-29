@@ -47,6 +47,14 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 - In split view choose a side with **Left/Right**. Select with Shift and the movement keys. **Ctrl+C** copies code. **Ctrl+Shift+C** copies patch lines with markers. **Ctrl+A** selects code in the active pane.
 - **Space** marks a file reviewed. **Alt+V** filters review progress. **Ctrl+Shift+E** resumes a review and **Shift+F5** updates it after refs move. **Esc** closes the patch. An active modal or search field takes precedence.
 
+### Read multiple files without leaving the diff
+
+Use the book button beside **Path / Tree** or press **Alt+A** to start **Continuous review**. The list follows the active review filter and keeps staged and unstaged changes separate. Each heading shows the path and available line counts. Collapse a file with its chevron. Binary files and large patches have a short preview.
+
+- Scroll or use the arrow keys to read across file boundaries. **N** and **P** jump to the next and previous file. Select a file in the inspector to jump directly to it.
+- Click a line or press **Enter** to inspect it in the regular reader, including split view, image comparison and staging tools. **Esc** returns to the list, then closes it. **Alt+A** switches between the current file and the list.
+- A line opens at its previous position only if the patch is still the same. If the working tree changes, reload it before continuing.
+
 ## Compare images
 
 | Key | Action |
