@@ -2202,6 +2202,8 @@ impl Render for Vetvi {
                 Focus::Graph => "Graph",
                 Focus::Refs => "Branches",
                 Focus::Files => "Files",
+                Focus::Diff if self.t.reader.continuous.is_some() => "Continuous review",
+                Focus::Diff if self.t.reader.full.is_some() => "File",
                 Focus::Diff if self.t.reader.summary.image.is_some() => "Image diff",
                 Focus::Diff if !self.split => "Diff",
                 Focus::Diff if self.t.right => "Diff · New",

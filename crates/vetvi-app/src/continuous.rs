@@ -205,7 +205,11 @@ impl List {
         } else {
             offset.min(self.sections[i].height - 1)
         };
-        self.scroll.scroll_to_item(self.cursor(), strategy);
+        if matches!(strategy, ScrollStrategy::Top) {
+            self.scroll.scroll_to_item_strict(self.cursor(), strategy);
+        } else {
+            self.scroll.scroll_to_item(self.cursor(), strategy);
+        }
         self.sections[i].file
     }
 
