@@ -1,3 +1,4 @@
+mod authors;
 mod changes;
 mod confirmation;
 mod conflict;
@@ -1048,6 +1049,7 @@ impl Vetvi {
         } else {
             0.
         };
+        let available = available - authors::width(reader.full.as_ref(), width);
         let ts = cx.text_system();
         let advance = ts
             .em_advance(ts.resolve_font(&font(mono_font())), px(self.font))
@@ -1352,6 +1354,31 @@ impl Vetvi {
                                 }),
                         )
                 })
+                .when(
+                    !t.collision && (width > 930. || full && width > 480.),
+                    |v| {
+                        let reading = t.reader.full.as_ref().is_some_and(|f| f.annotating);
+                        let active =
+                            reading || t.reader.full.as_ref().is_some_and(|f| f.origins.is_some());
+                        v.child(
+                            tool(
+                                "list",
+                                if reading {
+                                    "Reading…"
+                                } else if width > 700. {
+                                    "Authors"
+                                } else {
+                                    ""
+                                },
+                                "File authors",
+                                c,
+                                cx,
+                            )
+                            .aria_toggled(active.into())
+                            .when(active, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
+                        )
+                    },
+                )
                 .when(!full && t.reader.context > 3, |v| {
                     v.child(tool("chevrons-down-up", "", "Collapse context", c, cx))
                 })
@@ -1455,7 +1482,10 @@ impl Vetvi {
                 .px_2()
                 .gap_2()
                 .bg(rgb(c.select))
-                .child(mono(format!("L{}", a.line)).text_color(rgb(c.muted)));
+                .child(
+                    mono(format!("{} · L{}", if a.old { from } else { to }, a.line))
+                        .text_color(rgb(c.muted)),
+                );
             if let Some(commit) = &a.commit {
                 strip = strip
                     .child(

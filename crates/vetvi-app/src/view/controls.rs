@@ -309,6 +309,7 @@ pub(super) fn tool(
         "Find in patch" => "Find in this view",
         "File history" => "File history · Follow renames",
         "Blame line" => "Show who changed this line",
+        "File authors" => "Show line authors for the selected side of the file",
         "Collapse context" => "Return to three lines of context",
         "Word wrap" => "Wrap long lines",
         "Toggle whitespace" => "Ignore whitespace changes",

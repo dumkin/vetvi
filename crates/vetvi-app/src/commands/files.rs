@@ -470,7 +470,7 @@ impl Vetvi {
             } else {
                 commands.push("File history");
                 if text {
-                    commands.push("Blame line");
+                    commands.extend(["Blame line", "File authors"]);
                 }
             }
         }

@@ -156,6 +156,8 @@ impl Visit {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Position {
     split: bool,
+    #[serde(default)]
+    authors: bool,
     ignore: bool,
     wrap: bool,
     context: usize,
@@ -355,6 +357,11 @@ impl Vetvi {
                 };
                 Position {
                     split,
+                    authors: t
+                        .reader
+                        .full
+                        .as_ref()
+                        .is_some_and(|v| v.annotating || v.origins.is_some()),
                     full,
                     patch,
                     ignore: self.ignore,
@@ -604,11 +611,15 @@ impl Vetvi {
             return;
         };
         if let Some(original) = &t.reader.full {
+            let resume_authors = pos.authors && !original.annotating && original.origins.is_none();
             if let Some(caret) = pos.full
                 && (caret.source.is_some_and(|(old, _)| old != original.old)
                     || !caret.restore(t, false))
             {
                 self.message = caret.relocate(t, false).into();
+            }
+            if resume_authors {
+                self.toggle_authors(w, cx);
             }
             return;
         }

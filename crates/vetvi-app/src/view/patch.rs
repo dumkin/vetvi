@@ -276,6 +276,8 @@ impl Vetvi {
     ) -> Stateful<Div> {
         let t = &self.t;
         let (i, continuation) = t.reader.wrap.row(visual);
+        let origins = t.reader.full.as_ref().and_then(|f| f.origins.as_ref());
+        let credit = origins.and_then(|origins| origins.credit(i + 1));
         let split = self.split;
         let height = (self.density - 5.).max(self.font + 5.);
         let staged = t.item().is_some_and(|item| item.mode == Some(Mode::Staged));
@@ -336,7 +338,11 @@ impl Vetvi {
                     // Hunk headers span both sides. Keep the user's selected
                     // side in the announcement as they move between hunks.
                     let side = if head { t.right } else { right };
-                    let label = spoken_line(l, split, side, continuation);
+                    let mut label = spoken_line(l, split, side, continuation);
+                    if origins.is_some() && !continuation {
+                        label.push_str(" · ");
+                        label.push_str(credit.map_or("Uncommitted", |v| v.author.as_str()));
+                    }
                     el.role(Role::ListItem)
                         .accessibility_id(format!(
                             "diff.{}.{}",
@@ -478,6 +484,16 @@ impl Vetvi {
                     .border_r_1()
                     .border_color(rgb(c.edge));
                 let mut pair_tools = None;
+                if origins.is_some() {
+                    numbers = numbers.child(authors::column(
+                        id,
+                        credit,
+                        continuation,
+                        authors::width(t.reader.full.as_ref(), width),
+                        c,
+                        cx,
+                    ));
+                }
                 if show_controls {
                     let mut slot = line().w(px(EDIT_GUTTER)).justify_center();
                     if !t.stale && matches!(l.kind, '+' | '-') {

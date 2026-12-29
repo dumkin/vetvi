@@ -98,7 +98,8 @@ fn group(action: &Action) -> usize {
         | Action::Run("Show all" | "Solo" | "Hide branch") => 0,
         Action::Copy(_)
         | Action::Run(
-            "Copy SHA" | "Copy path" | "Copy original path" | "File history" | "Blame line",
+            "Copy SHA" | "Copy path" | "Copy original path" | "File history" | "Blame line"
+            | "File authors",
         ) => 2,
         Action::Plan(
             Op::RemoveRemote(_)

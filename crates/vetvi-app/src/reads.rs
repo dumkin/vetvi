@@ -7,6 +7,7 @@ pub(crate) struct Reads {
     pub session: read::Cancellation,
     pub status: read::Cancellation,
     pub patch: read::Cancellation,
+    pub authors: read::Cancellation,
     pub review: read::Cancellation,
     pub history: read::Cancellation,
     stats: read::Cancellation,
@@ -18,6 +19,7 @@ impl Drop for Reads {
         self.session.cancel();
         self.status.cancel();
         self.patch.cancel();
+        self.authors.cancel();
         self.review.cancel();
         self.history.cancel();
         self.stats.cancel();
@@ -37,6 +39,7 @@ impl Vetvi {
     pub fn next_patch(&mut self) {
         self.patch_seq += 1;
         std::mem::take(&mut self.reads.patch).cancel();
+        std::mem::take(&mut self.reads.authors).cancel();
     }
     pub fn next_status(&mut self) {
         self.status_seq += 1;

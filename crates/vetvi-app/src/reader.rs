@@ -4,9 +4,13 @@ use super::*;
 use anyhow::ensure;
 use std::collections::HashMap;
 use vetvi_core::diff::Line;
+mod origins;
 
 pub struct Original {
     pub old: bool,
+    pub origins: Option<read::LineOrigins>,
+    pub annotating: bool,
+    ends_lf: bool,
     pub split: bool,
     pub diff: Arc<Diff>,
     pub cursor: usize,
@@ -88,6 +92,7 @@ pub fn compact_selection(
 impl Vetvi {
     pub fn leave_file_view(&mut self) {
         if let Some(prev) = self.t.reader.full.take() {
+            std::mem::take(&mut self.reads.authors).cancel();
             self.split = prev.split;
             self.t.diff = prev.diff;
             self.t.cursor = prev.cursor;
@@ -108,6 +113,10 @@ impl Vetvi {
             self.highlight_patch(w, cx);
             return;
         }
+        self.open_full(false, w, cx);
+    }
+
+    fn open_full(&mut self, authors: bool, w: &Window, cx: &mut Context<Self>) {
         if !self.t.viewing || self.t.patch.is_none() || self.t.collision {
             return;
         }
@@ -131,9 +140,10 @@ impl Vetvi {
             w,
             cx,
             move || {
-                let diff = as_diff(&target.content()?)?;
+                let bytes = target.content()?;
+                let diff = as_diff(&bytes)?;
                 let metrics = source::Metrics::measure(&diff);
-                Ok((diff, metrics))
+                Ok((diff, metrics, bytes.ends_with(b"\n")))
             },
             move |s, result, w, cx| {
                 if seq != s.patch_seq || !s.t.viewing {
@@ -144,11 +154,14 @@ impl Vetvi {
                         s.t.reader.restore = None;
                         s.message = format!("File view: {e:#}");
                     }
-                    Ok((diff, metrics)) => {
+                    Ok((diff, metrics, ends_lf)) => {
                         let t = &mut s.t;
                         t.reader.stop();
                         t.reader.full = Some(Original {
                             old,
+                            ends_lf,
+                            origins: None,
+                            annotating: false,
                             split: s.split,
                             diff: std::mem::replace(&mut t.diff, Arc::new(diff)),
                             cursor: t.cursor,
@@ -170,6 +183,9 @@ impl Vetvi {
                         s.refresh_text_search(cx);
                         s.highlight_patch(w, cx);
                         s.restore_reader(w, cx);
+                        if authors {
+                            s.toggle_authors(w, cx);
+                        }
                     }
                 }
             },
@@ -358,15 +374,7 @@ impl Vetvi {
             return;
         }
         let root = root.to_owned();
-        let path = t
-            .working_history_path()
-            .filter(|_| !t.collision)
-            .unwrap_or_else(|| if old { file.old_path() } else { &file.raw_path })
-            .to_vec();
-        let revision = t
-            .comparison
-            .as_ref()
-            .and_then(|c| if old { c.from.clone() } else { c.to.clone() });
+        let location = t.blame_location(file, old);
         let seq = self.patch_seq;
         let Some(text) = source::code(&t.diff, self.split, t.cursor, t.right) else {
             self.message = "Choose a source line to see who changed it.".into();
@@ -374,21 +382,27 @@ impl Vetvi {
         };
         let text = text.to_owned();
         let target = t.target_file(self.split);
-        let added = matches!(file.status, 'A' | '?') || item.mode == Some(Mode::Untracked);
+        let snapshot = t.reader.full.as_ref().map(|v| (t.diff.clone(), v.ends_lf));
         self.read_worker(
             &self.reads.patch,
             w,
             cx,
             move || {
                 let target = target?;
-                if let Some(oid) = revision {
+                let path = location.path;
+                if let Some(oid) = location.revision {
                     target.verify()?;
                     return read::blame_bytes(&root, &oid, &path, line).map(Some);
                 }
-                if added {
+                if location.added {
                     return Ok(None);
                 }
-                let bytes = target.content()?;
+                let bytes = if let Some((diff, ends_lf)) = snapshot {
+                    target.verify()?;
+                    origins::contents(&diff, ends_lf)
+                } else {
+                    target.content()?
+                };
                 let actual = bytes
                     .split(|b| *b == b'\n')
                     .nth(line - 1)

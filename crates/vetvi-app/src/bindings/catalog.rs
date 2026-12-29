@@ -463,6 +463,7 @@ pub const CATALOG: &[Command] = &[
     command("file.history", "File history", FILE, "alt+f"),
     command("file.editor", "Open in editor", FILE, "alt+e"),
     command("file.blame", "Blame line", PATCH, "alt+b"),
+    command("file.authors", "File authors", PATCH, "alt+shift+l"),
 
     // diff
     command("diff.find", "Find in patch", PATCH, "/ mod+f"),

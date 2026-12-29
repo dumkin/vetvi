@@ -280,6 +280,7 @@ impl Vetvi {
                 ("Previous file", "Previous file"),
                 ("Find in patch", "Find"),
                 ("Blame line", "Blame"),
+                ("File authors", "Authors"),
                 ("Copy selected text", "Copy"),
             ]
         } else if self.t.working {

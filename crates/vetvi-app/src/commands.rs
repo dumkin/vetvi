@@ -2242,6 +2242,7 @@ impl Vetvi {
             "Copy patch lines" => self.copy_diff(true, w, cx),
             "Select all code" => self.select_code(),
             "File view" => self.toggle_file_view(w, cx),
+            "File authors" => self.toggle_authors(w, cx),
             "Expand context" | "Collapse context" => {
                 self.context_lines(k == "Expand context", w, cx)
             }
