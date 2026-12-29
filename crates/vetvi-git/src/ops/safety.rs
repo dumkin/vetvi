@@ -745,27 +745,34 @@ fn display_status(
     // The read-only UI disables external filters, detects renames and ignores
     // dirty submodules. Reuse the config and index even when a dedicated
     // display status is necessary.
-    let mut result = crate::read::parse_status(raw)?;
-    let rename = result
-        .files
-        .iter()
-        .any(|f| f.index == 'D' || f.worktree == 'D')
-        && result
+    let mut result = if native {
+        if let Some(mut status) = crate::read::native_status(raw) {
+            status.filters_disabled = crate::read::filter_settings(root, config)?.1;
+            status
+        } else {
+            crate::read::status_from_config(root, config)?
+        }
+    } else {
+        let result = crate::read::parse_status(raw)?;
+        let rename = result
             .files
             .iter()
-            .any(|f| f.index == 'A' || f.worktree == 'A');
-    if native && !rename {
-        result.filters_disabled = crate::read::filter_settings(root, config)?.1;
-    } else if rename
-        || has_filters(config)
+            .any(|f| f.index == 'D' || f.worktree == 'D')
+            && result
+                .files
+                .iter()
+                .any(|f| f.index == 'A' || f.worktree == 'A');
         // S<c><m><u> in porcelain v2. Only nested edits and untracked
         // content are suppressed by --ignore-submodules=dirty.
-        || raw.split(|&c| c == 0).any(|row| {
+        let dirty_child = raw.split(|&c| c == 0).any(|row| {
             matches!(row, [b'1' | b'u', b' ', _, _, b' ', b'S', _, m, u, ..] if (*m, *u) != (b'.', b'.'))
-        })
-    {
-        result = crate::read::status_from_config(root, config)?;
-    }
+        });
+        if rename || has_filters(config) || dirty_child {
+            crate::read::status_from_config(root, config)?
+        } else {
+            result
+        }
+    };
     if !result.files.is_empty() {
         result.collisions = collisions_from_index(root, index)?;
     }

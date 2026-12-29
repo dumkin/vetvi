@@ -174,9 +174,9 @@ fn host_ignores_and_diff_only_attributes_match_git() {
 }
 
 #[test]
-fn special_indexes_renames_and_custom_filters_return_to_git() {
+fn special_indexes_and_custom_filters_return_to_git() {
     if !isolated(Some(
-        "read::native::tests::special_indexes_renames_and_custom_filters_return_to_git",
+        "read::native::tests::special_indexes_and_custom_filters_return_to_git",
     )) {
         return;
     }
@@ -193,7 +193,8 @@ fn special_indexes_renames_and_custom_filters_return_to_git() {
     fx.git(&["restore", "--staged", "--", "next"]);
     fx.git(&["mv", "a", "b"]);
     let moved = observe_fixture(&fx, true).unwrap();
-    assert!(moved.raw.is_none());
+    let status = crate::read::native_status(moved.raw.as_deref().unwrap()).unwrap();
+    assert_eq!(status.files[0].original_path.as_deref(), Some("a"));
     assert_eq!(
         moved.index,
         git(fx.root(), ["ls-files", "--stage", "-v", "-z"]).unwrap()
@@ -205,6 +206,54 @@ fn special_indexes_renames_and_custom_filters_return_to_git() {
     assert!(observe_fixture(&fx, true).is_none());
     assert!(crate::read::status(fx.root()).unwrap().filters_disabled);
     assert!(!fx.root().join("unexpected").exists());
+}
+
+#[test]
+fn exact_moves_match_git_and_ambiguous_candidates_fall_back() {
+    if !isolated(Some(
+        "read::native::tests::exact_moves_match_git_and_ambiguous_candidates_fall_back",
+    )) {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.commit("old page", "hello\n", "first");
+    fx.commit("api", "another\n", "second");
+    fx.commit("empty", "", "empty blob");
+    fx.commit("duplicate", "hello\n", "same blob");
+    fx.git(&["mv", "old page", "about us"]);
+    fx.git(&["mv", "api", "z"]);
+    fx.git(&["mv", "empty", "blank"]);
+    let verify = |exact| {
+        let native = observe_fixture(&fx, true).unwrap();
+        let status = crate::read::native_status(&native.raw.unwrap());
+        assert_eq!(status.is_some(), exact);
+        let expected = git(
+            fx.root(),
+            [
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--renames",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ],
+        )
+        .unwrap();
+        let expected = crate::read::parse_status(&expected).unwrap();
+        let actual = crate::read::status(fx.root()).unwrap();
+        assert_eq!(actual.files, expected.files);
+        assert_eq!(actual.staged_proof, expected.staged_proof);
+    };
+    verify(true);
+    fs::write(fx.root().join("z"), "also edited").unwrap();
+    verify(false);
+    fx.git(&["restore", "z"]);
+    fx.git(&["mv", "duplicate", "tie"]);
+    verify(false);
+    fs::write(fx.root().join("tie"), "changed").unwrap();
+    fx.git(&["add", "tie"]);
+    verify(false);
 }
 
 #[test]

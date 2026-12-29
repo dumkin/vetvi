@@ -119,16 +119,9 @@ struct Changes {
 impl Changes {
     // Both indices are already sorted by Git path bytes. Walk once and
     // allocate only for paths that differ. Never infer a rename.
-    fn staged(
-        &mut self,
-        base: &State,
-        index: &State,
-        cancel: &Cancellation,
-        detect_renames: bool,
-    ) -> Option<()> {
+    fn staged(&mut self, base: &State, index: &State, cancel: &Cancellation) -> Option<()> {
         let mut old = base.entries().iter().peekable();
         let mut new = index.entries().iter().peekable();
-        let (mut added, mut deleted) = (false, false);
         loop {
             if cancel.canceled() {
                 return None;
@@ -151,23 +144,16 @@ impl Changes {
                     if !plain(old.next()?) {
                         return None;
                     }
-                    deleted = true;
                     (a, 'D')
                 }
                 (_, Some(b)) => {
                     if !plain(new.next()?) {
                         return None;
                     }
-                    added = true;
                     (b, 'A')
                 }
                 _ => return None,
             };
-            // Planning uses --no-renames. Only the display must ask Git
-            // to pair additions with deletions and compute similarity.
-            if detect_renames && added && deleted {
-                return None;
-            }
             self.tracked.insert(path.to_vec(), (code, '.'));
         }
         Some(())
@@ -280,7 +266,7 @@ fn executable_mode(_: &Path, _: &[u8]) -> Option<&'static str> {
 }
 
 pub(crate) fn observe(root: &Path, config: &[u8], display: bool) -> Option<Observation> {
-    collect(root, config, display, true, |_| false)
+    collect(root, config, display, |_| false)
 }
 
 /// The journal compares raw additions and deletions even after a write.
@@ -291,14 +277,13 @@ pub(crate) fn observe_index(
     display: bool,
     parent_only: impl FnOnce(&[u8]) -> bool,
 ) -> Option<Observation> {
-    collect(root, config, display, false, parent_only)
+    collect(root, config, display, parent_only)
 }
 
 fn collect(
     root: &Path,
     config: &[u8],
     display: bool,
-    detect_renames: bool,
     parent_only: impl FnOnce(&[u8]) -> bool,
 ) -> Option<Observation> {
     let cancel = Cancellation::current().unwrap_or_default();
@@ -332,7 +317,7 @@ fn collect(
         let id = head.peel_to_commit().ok()?.tree_id().ok()?.detach();
         let tree = base(&repo, id)?;
         let mut changes = Changes::default();
-        changes.staged(&tree, &index, &cancel, detect_renames)?;
+        changes.staged(&tree, &index, &cancel)?;
         let scan = Changes::start_worktree(&repo, index.clone(), &cancel)?;
         Some((head, tree, changes, scan, linked))
     })();

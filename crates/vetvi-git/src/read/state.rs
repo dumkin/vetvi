@@ -706,12 +706,65 @@ pub(crate) fn parse_status(bytes: &[u8]) -> Result<Status> {
     Ok(status)
 }
 
+/// Convert a native --no-renames snapshot into a display list, keeping
+/// the proof of every original path. Only pair a complete, one-to-one
+/// set of identical blobs. Leave similarity, copies and ties to Git.
+pub(crate) fn native_status(raw: &[u8]) -> Option<Status> {
+    let mut status = parse_status(raw).ok()?;
+    let files = &mut status.files;
+    if !files.iter().any(|f| f.index == 'D') || !files.iter().any(|f| f.index == 'A') {
+        return Some(status);
+    }
+    let mut deleted = HashMap::new();
+    let mut added = Vec::new();
+    let records = raw
+        .split(|&b| b == 0)
+        .filter(|row| !row.is_empty() && row[0] != b'#');
+    for (i, row) in records.enumerate() {
+        let file = files.get(i)?;
+        if !matches!(file.index, 'D' | 'A') {
+            continue;
+        }
+        if file.worktree != '.' || added.len() + deleted.len() >= 8192 {
+            return None;
+        }
+        // Native records always have regular modes and full object IDs.
+        let mut fields = row.splitn(9, |&b| b == b' ').skip(3);
+        let (head, index, work) = (fields.next()?, fields.next()?, fields.next()?);
+        let (before, after) = (fields.next()?, fields.next()?);
+        if file.index == 'D' {
+            if deleted.insert(before, (head, i)).is_some() {
+                return None;
+            }
+        } else if index == work {
+            added.push((after, index, i));
+        } else {
+            return None;
+        }
+    }
+    if added.len() != deleted.len() {
+        return None;
+    }
+    for (oid, mode, to) in added {
+        let (old_mode, from) = deleted.remove(oid)?;
+        if old_mode != mode {
+            return None;
+        }
+        let old = std::mem::take(&mut files[from].path);
+        let bytes = std::mem::take(&mut files[from].raw_path);
+        files[to].index = 'R';
+        files[to].original_path = Some(old);
+        files[to].raw_original_path = Some(bytes);
+    }
+    files.retain(|f| f.index != 'D');
+    Some(status)
+}
+
 pub fn status(root: &Path) -> Result<Status> {
     let config = git(root, ["config", "--null", "--list"])?;
     let command = super::process::from_config(root, &config)?;
     if let Some(native) = super::native::observe(root, &config, true) {
-        let mut result = if let Some(raw) = native.raw {
-            let mut status = parse_status(&raw)?;
+        let mut result = if let Some(mut status) = native.raw.as_deref().and_then(native_status) {
             status.filters_disabled = command.1;
             status
         } else {

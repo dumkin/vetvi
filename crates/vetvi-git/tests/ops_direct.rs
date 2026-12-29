@@ -603,14 +603,14 @@ fn unrelated_move_allows_direct_files_and_hunks_but_keeps_the_index_guard() -> R
     let stage = || Stage(vec!["settings".into()]);
     let unstage = || Unstage(vec!["settings".into()]);
     let status = apply(&r, stage())?;
-    // One display read to pair the rename and one independent parity
-    // check in apply(). No status subprocess is needed for either journal snapshot.
+    // Pair the exact move without an extra Git process in the journal,
+    // refreshed file list or independent read in apply().
     assert_eq!(
         activity::events(None)
             .iter()
             .filter(|e| e.command == "status")
             .count(),
-        2
+        0
     );
     assert_eq!(r.git(&["show", ":settings"]), "new");
     assert!(
