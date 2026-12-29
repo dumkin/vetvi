@@ -243,6 +243,19 @@ impl Vetvi {
             .gap(px(3.))
             .child(tool("arrow-left", "", "Back", c, cx))
             .child(tool("arrow-right", "", "Forward", c, cx))
+            .when_some(self.strip.parent(&self.t.path), |bar, root| {
+                let tip = format!("Return to parent repository · {}", display_path(root));
+                bar.child(
+                    button("module-parent", Action::Open(root.clone()), c, cx)
+                        .aria_label(tip.clone())
+                        .max_w(px(132.))
+                        .text_color(rgb(c.link))
+                        .child(icon("boxes"))
+                        .when(width >= 1150., |b| b.child(txt(name(root))))
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+                )
+                .child(line().text_color(rgb(c.muted)).child(icon("chevron-right")))
+            })
             .child(
                 tool("folder", "", "Repositories", c, cx)
                     .max_w(px(150.))

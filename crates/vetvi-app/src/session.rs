@@ -568,12 +568,19 @@ impl Vetvi {
                                     s.message = format!("Submodules unavailable: {error:#}")
                                 }
                             }
+                            s.strip.modules(
+                                &s.t.path,
+                                s.t.modules.iter().filter_map(|m| m.root.as_deref()),
+                            );
                             s.t.rebuild_nav();
                         },
                     );
-                } else if !s.t.modules.is_empty() {
-                    s.t.modules.clear();
-                    s.t.rebuild_nav();
+                } else {
+                    s.strip.modules(&s.t.path, std::iter::empty());
+                    if !s.t.modules.is_empty() {
+                        s.t.modules.clear();
+                        s.t.rebuild_nav();
+                    }
                 }
             },
         );

@@ -40,6 +40,9 @@ impl Group {
 pub struct TabStrip {
     // MRU order. An entry here never confers trust or starts a Git read.
     sites: Vec<Site>,
+    // In-memory breadcrumbs come from inspected gitlinks, never from a
+    // common path prefix. A nested independent project is not a submodule.
+    parents: HashMap<PathBuf, PathBuf>,
     pub groups: Vec<Group>,
 }
 
@@ -106,6 +109,7 @@ impl TabStrip {
 
     pub fn rebuild(&mut self, paths: &[PathBuf], grouped: bool) {
         self.sites.retain(|s| paths.contains(&s.root));
+        self.parents.retain(|_, root| paths.contains(root));
         let by_root: HashMap<_, _> = self
             .sites
             .iter()
@@ -149,6 +153,17 @@ impl TabStrip {
         self.groups.iter().find(|g| g.current == path)
     }
 
+    pub fn modules<'a>(&mut self, root: &Path, children: impl Iterator<Item = &'a Path>) {
+        self.parents.retain(|_, p| p != root);
+        for child in children.filter(|p| *p != root && p.starts_with(root)) {
+            self.parents.insert(child.to_owned(), root.to_owned());
+        }
+    }
+
+    pub fn parent(&self, path: &Path) -> Option<&PathBuf> {
+        self.parents.get(path)
+    }
+
     /// History is scoped to one Git directory, including intentionally split
     /// tabs. Sites are stored in visit order, independent of pin or drag order.
     pub fn previous(&self, path: &Path) -> Option<&Path> {
@@ -189,6 +204,23 @@ mod tests {
             git_dir: Path::new(path).join(".git"),
             bare: false,
         }
+    }
+
+    #[test]
+    fn a_breadcrumb_requires_an_inspected_child_and_an_open_parent() {
+        let mut strip = TabStrip::default();
+        let parent = Path::new("atlas");
+        let child = parent.join("vendor").join("icons");
+        let project = parent.join("other");
+        strip.modules(parent, [child.as_path(), Path::new("outside")].into_iter());
+        assert_eq!(strip.parent(&child).map(PathBuf::as_path), Some(parent));
+        assert!(strip.parent(&project).is_none());
+        assert!(strip.parent(Path::new("outside")).is_none());
+        strip.modules(parent, std::iter::empty());
+        assert!(strip.parent(&child).is_none());
+        strip.modules(parent, std::iter::once(child.as_path()));
+        strip.rebuild(std::slice::from_ref(&child), true);
+        assert!(strip.parent(&child).is_none());
     }
 
     #[test]
