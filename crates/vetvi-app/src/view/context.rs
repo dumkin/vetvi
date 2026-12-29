@@ -81,6 +81,19 @@ pub(crate) fn arrange(title: &str, items: &mut [(String, Action)]) -> usize {
 
 fn group(action: &Action) -> usize {
     match action {
+        Action::Run(
+            "Stage"
+            | "Unstage"
+            | "Stage file"
+            | "Unstage file"
+            | "Stage hunk"
+            | "Unstage hunk"
+            | "Stage lines"
+            | "Unstage lines"
+            | "Stage replacement"
+            | "Unstage replacement"
+            | "Resolve conflict",
+        ) => 0,
         Action::Nav(Command::Toggle(_) | Command::Solo(_))
         | Action::Run("Show all" | "Solo" | "Hide branch") => 0,
         Action::Copy(_)
@@ -172,6 +185,14 @@ impl Vetvi {
         let viewport = w.viewport_size();
         let hits = self.filtered(cx);
         let tiles = self.tile_count(cx);
+        let file = (title == "File actions")
+            .then(|| self.file_menu_context())
+            .flatten();
+        let header = if file.is_some() {
+            (self.font + 16.).max(32.)
+        } else {
+            0.
+        };
         let count = hits.len().saturating_sub(tiles);
         let max_label = self
             .options
@@ -181,7 +202,13 @@ impl Vetvi {
             .unwrap_or(0) as f32;
         let width = (max_label * self.font * 0.49 + 60.)
             .clamp(
-                if tiles > 0 { 290. } else { 226. },
+                if file.is_some() {
+                    316.
+                } else if tiles > 0 {
+                    290.
+                } else {
+                    226.
+                },
                 if title == "Branch actions" {
                     540.
                 } else {
@@ -190,8 +217,10 @@ impl Vetvi {
             )
             .min((f32::from(viewport.width) - 12.).max(1.));
         let row = (self.font + 16.).max(30.);
-        let edges =
-            12. + if tiles > 0 { 62. } else { 0. } + if self.fields.is_empty() { 0. } else { 40. };
+        let edges = header
+            + 12.
+            + if tiles > 0 { 62. } else { 0. }
+            + if self.fields.is_empty() { 0. } else { 40. };
         let max_rows = ((f32::from(viewport.height) - edges - 16.) / row)
             .floor()
             .clamp(
@@ -217,6 +246,43 @@ impl Vetvi {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        if let Some((section, path)) = file {
+            let color = match section.as_str() {
+                "Staged" => c.green,
+                "Unstaged" | "Untracked" => c.gold,
+                "Conflicts" => c.red,
+                _ => c.link,
+            };
+            let hint = format!("{section} · {path}");
+            let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+            card = card.child(
+                line()
+                    .id("file-menu-heading")
+                    .role(Role::Label)
+                    .aria_label(hint.clone())
+                    .accessibility_id("inspector.file.menu")
+                    .px_2()
+                    .gap_1()
+                    .h(px(header))
+                    .pb_1()
+                    .text_size(px(12.))
+                    .child(
+                        txt(section)
+                            .text_color(rgb(color))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(txt(name.to_owned()).flex_shrink(1.).min_w_0())
+                    .when(!dir.is_empty(), |v| {
+                        v.child(
+                            txt(dir.to_owned())
+                                .text_color(rgb(c.muted))
+                                .flex_shrink(3.)
+                                .min_w_0(),
+                        )
+                    })
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
+            );
+        }
         if tiles > 0 {
             let mut strip = line().h(px(62.)).pb(px(6.)).gap_1();
             for &i in &hits[..tiles] {
@@ -390,6 +456,30 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Action, arrange, origin};
+    #[test]
+    fn file_actions_prioritize_staging_and_isolate_discard() {
+        let mut items = [
+            "Open in editor",
+            "Copy path",
+            "File history",
+            "Discard",
+            "Stage",
+            "Terminal here",
+        ]
+        .map(|name| (name.to_owned(), Action::Run(name)));
+        assert_eq!(arrange("File actions", &mut items), 2);
+        assert_eq!(
+            items.map(|item| item.0),
+            [
+                "Copy path",
+                "File history",
+                "Stage",
+                "Open in editor",
+                "Terminal here",
+                "Discard"
+            ]
+        );
+    }
     #[test]
     fn menus_choose_nearest_screen_edge_and_keep_keyboard_order() {
         assert_eq!(origin(101., 200., 800.), 103.);

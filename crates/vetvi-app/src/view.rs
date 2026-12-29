@@ -1427,7 +1427,10 @@ impl Vetvi {
                 v.child(tool("chevron-up", "", "Previous hunk", c, cx))
                     .child(tool("chevron-down", "", "Next hunk", c, cx))
             })
-            .child(tool("ellipsis", "", "File actions", c, cx));
+            .child(tool("ellipsis", "", "File actions", c, cx).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.t.focus = Focus::Diff),
+            ));
         let mut container = col().flex_1().overflow_hidden().child(head).child(controls);
         if let Some(find) = &t.reader.find {
             container = container.child(self.patch_find_bar(find, width, c, cx));

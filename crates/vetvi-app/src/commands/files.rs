@@ -355,6 +355,59 @@ impl Tab {
 }
 
 impl Vetvi {
+    /// The reader and the file list can point at different index versions.
+    /// Never borrow a title or commands from the open patch on a row click.
+    pub(crate) fn file_menu_context(&self) -> Option<(String, String)> {
+        let t = &self.t;
+        let index = self.file_target.as_ref().map_or(t.file, |f| f.index);
+        if !t.explorer.selected_files.is_empty()
+            && (self.file_target.is_none() || t.explorer.selected_files.contains(&index))
+        {
+            let (unstaged, staged) = t.index_counts();
+            let count = t.explorer.selected_files.len();
+            let detail = if t.working {
+                format!("{unstaged} unstaged · {staged} staged")
+            } else {
+                "Review".to_owned()
+            };
+            return Some((format!("{count} selected"), detail));
+        }
+        if self.file_target.is_none()
+            && t.focus == Focus::Files
+            && let Some(explorer::FileRow::Heading { key, .. }) =
+                t.explorer.files.get(t.explorer.pos)
+        {
+            let (side, path) = key.split_once('/').unwrap_or(("Group", key));
+            return Some((
+                if side.is_empty() { "Folder" } else { side }.to_owned(),
+                path.to_string(),
+            ));
+        }
+        let item = t.files.get(index)?;
+        let section = match item.section() {
+            "" => "Review",
+            section => section,
+        };
+        Some((section.to_owned(), item.path.clone()))
+    }
+
+    pub(crate) fn menu_at_file(&self, pos: usize) -> bool {
+        if !matches!(self.menu, Some(Menu::List("File actions"))) {
+            return false;
+        }
+        if let Some(target) = &self.file_target {
+            return target.pos == pos && target.matches(&self.t, self.review_seq);
+        }
+        match self.t.explorer.files.get(pos) {
+            Some(explorer::FileRow::Heading { .. }) => {
+                self.t.focus == Focus::Files && self.t.explorer.pos == pos
+            }
+            _ if self.t.focus == Focus::Files => self.t.explorer.pos == pos,
+            Some(explorer::FileRow::File(i, _)) => self.t.file == *i,
+            _ => false,
+        }
+    }
+
     pub(crate) fn file_menu(
         &mut self,
         clicked: Option<(usize, usize)>,
@@ -371,7 +424,6 @@ impl Vetvi {
                 t.files.get(index)?,
             ))
         });
-        let patch = t.viewing && t.reader.continuous.is_none() && index == t.file;
         let multiple = !t.explorer.selected_files.is_empty()
             && (clicked.is_none() || t.explorer.selected_files.contains(&index));
         let folder = match t.explorer.files.get(t.explorer.pos) {
@@ -383,6 +435,11 @@ impl Vetvi {
             _ => None,
         };
         let mut commands = Vec::new();
+        let patch = clicked.is_none()
+            && !multiple
+            && t.focus == Focus::Diff
+            && t.viewing
+            && t.reader.continuous.is_none();
         let text = patch && !t.patch.as_ref().is_some_and(|p| p.binary);
         let moved = t
             .files
@@ -398,7 +455,7 @@ impl Vetvi {
         if text {
             commands.extend(["Copy selected text", "Select all code", "Copy patch lines"]);
         }
-        if folder.is_none() {
+        if folder.is_none() && !multiple {
             commands.extend([
                 "Open in editor",
                 "Reveal in folder",

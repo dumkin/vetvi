@@ -148,11 +148,16 @@ impl Vetvi {
         .w_full()
         .pl(px(indent))
         .pr(px(12.))
-        .when(
-            self.file_target.as_ref().is_some_and(|f| f.pos == pos),
-            |v| v.bg(rgb(c.hover)),
-        )
-        .when(selected, |v| v.bg(rgb(c.select)));
+        .when(selected, |v| v.bg(rgb(c.select)))
+        .when(self.menu_at_file(pos), |v| {
+            v.relative().when(!selected, |v| v.bg(rgb(c.hover))).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(rgb(c.link)),
+            )
+        });
         Some(match row {
             Heading {
                 key,
