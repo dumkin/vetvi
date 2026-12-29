@@ -138,6 +138,7 @@ impl Vetvi {
     fn show_dashboard(&mut self, scan: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.park(w, cx);
         self.watcher = None;
+        self.tree = self.db.get("tree") != "no";
         self.message.clear();
         w.set_window_title("Vetvi");
         if scan {
@@ -219,6 +220,7 @@ impl Vetvi {
             self.message = result;
         }
         self.reveal_tab(&path);
+        self.tree = self.db.file_tree(&key);
         self.t = previous
             .or_else(|| self.parked.remove(&path))
             .filter(|t| t.key == key)
@@ -235,6 +237,10 @@ impl Vetvi {
                     work_resume,
                     focus: if working { Focus::Files } else { Focus::Graph },
                     topo: self.db.get(&format!("order/{key}")) == "topo",
+                    explorer: explorer::Explorer {
+                        folded: self.db.file_folders(&key),
+                        ..Default::default()
+                    },
                     target: (!saved.is_empty()).then_some(saved),
                     collapsed: ["Tags", "Stashes", "Submodules"]
                         .into_iter()

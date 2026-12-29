@@ -355,7 +355,11 @@ impl Vetvi {
         row(
             3,
             "File list",
-            "Group changed paths by folder or use a flat list.",
+            if self.t.key.is_empty() {
+                "Default layout for new worktrees."
+            } else {
+                "Group changed paths by folder or use a flat list in this worktree."
+            },
             &["Paths", "Tree"],
             Some(self.tree as usize),
         );

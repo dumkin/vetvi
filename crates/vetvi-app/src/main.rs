@@ -778,6 +778,11 @@ impl Vetvi {
             self.t.resume = Some(book);
         }
         self.save_working_position();
+        if !self.t.key.is_empty()
+            && let Err(e) = self.db.save_folders(&self.t.key, &self.t.explorer.folded)
+        {
+            self.message = format!("Folder preferences could not be saved: {e}");
+        }
         if !self.t.key.is_empty() && !self.t.oid().is_empty() {
             self.save(format!("row/{}", self.t.key), self.t.oid());
         }

@@ -2320,7 +2320,12 @@ impl Vetvi {
                     self.start_list(w, cx);
                 }
                 self.t.reader.return_list = None;
-                self.save("tree", if self.tree { "yes" } else { "no" });
+                let slot = if self.t.key.is_empty() {
+                    "tree".to_owned()
+                } else {
+                    format!("tree/{}", self.t.key)
+                };
+                self.save(slot, if self.tree { "yes" } else { "no" });
             }
             "Collapse all folders" | "Expand all folders" => {
                 if self.tree && self.t.explorer.has_folders {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use vetvi_git::read::Location;
 
+mod file_list;
 mod reports;
 
 pub struct Profile {
