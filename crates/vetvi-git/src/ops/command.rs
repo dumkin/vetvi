@@ -4,6 +4,22 @@ use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
+/// Overlap independent, bounded reads. Always join the worker before
+/// returning, including on failure, so no read outlives the writer lock.
+pub(super) fn read_pair<A, B: Send>(
+    first: impl FnOnce() -> Result<A>,
+    second: impl FnOnce() -> Result<B> + Send,
+) -> Result<(A, B)> {
+    thread::scope(|scope| {
+        let task = thread::Builder::new().spawn_scoped(scope, second)?;
+        let result = first();
+        let other = task
+            .join()
+            .map_err(|_| anyhow::anyhow!("Git check interrupted"))?;
+        Ok((result?, other?))
+    })
+}
+
 #[derive(PartialEq, Eq, Clone)]
 pub(super) struct Cmd {
     args: Vec<OsString>,

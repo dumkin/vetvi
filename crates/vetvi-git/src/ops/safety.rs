@@ -61,6 +61,7 @@ pub(super) struct Snapshot {
     pub native_verification: bool,
     pub stage_filters: Option<Vec<u8>>,
     pub verified_patch: Option<index::VerifiedPatch>,
+    pub verified_branch: Option<(String, String)>,
     digest: [u8; 32],
 }
 
@@ -98,14 +99,7 @@ fn index_metadata(
         let filters = extra()?;
         return Ok((git.read_batch(queries)?, filters));
     }
-    std::thread::scope(|scope| {
-        let task = std::thread::Builder::new().spawn_scoped(scope, extra)?;
-        let metadata = git.read_batch(queries)?;
-        let filters = task
-            .join()
-            .map_err(|_| anyhow::anyhow!("Index check interrupted"))??;
-        Ok((metadata, filters))
-    })
+    command::read_pair(|| git.read_batch(queries), extra)
 }
 fn feed(h: &mut Sha256, b: &[u8]) {
     h.update(b.len().to_le_bytes());
@@ -355,6 +349,7 @@ impl Snapshot {
             native_verification: false,
             stage_filters,
             verified_patch: None,
+            verified_branch: None,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
@@ -441,16 +436,22 @@ impl Snapshot {
                 // The root is verified and neither reader writes the index.
                 // Only overlap the initial read, never a post-write scan or
                 // a discard. Both reads finish before preparing git apply.
-                let (raw, patch) = std::thread::scope(|scope| -> Result<_> {
-                    let task = std::thread::Builder::new()
-                        .spawn_scoped(scope, || index::VerifiedPatch::read(git, chunk))?;
-                    let raw = read_status();
-                    let patch = task
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("Patch check interrupted"))?;
-                    Ok((raw?, patch?))
-                })?;
+                let (raw, patch) =
+                    command::read_pair(read_status, || index::VerifiedPatch::read(git, chunk))?;
                 s.verified_patch = Some(patch);
+                raw
+            } else if let Operation::Checkout {
+                name, track: None, ..
+            } = op
+            {
+                // Resolving a literal local branch does not touch the worktree.
+                // Check ignored files and possible overlaps after status, then
+                // verify both tips again immediately before a direct switch.
+                let (raw, oid) = command::read_pair(read_status, || {
+                    git.branch_name(name)?;
+                    git.commit_oid(&format!("refs/heads/{name}"))
+                })?;
+                s.verified_branch = Some((name.clone(), oid));
                 raw
             } else {
                 read_status()?

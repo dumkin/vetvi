@@ -730,6 +730,18 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
         current == plan.prepared,
         "The operation changed since preview. Refresh and review again."
     );
+    // A status filter could have moved the branch after the overlapping
+    // lookup. A direct switch already verifies this in verify_switch().
+    if let Some((name, tip)) = plan
+        .before
+        .as_ref()
+        .and_then(|s| s.verified_branch.as_ref())
+    {
+        ensure!(
+            git.commit_oid(&format!("refs/heads/{name}"))? == *tip,
+            "Branch moved. Refresh before switching."
+        );
+    }
     apply_checked(&plan, control, false, || {}).map(|(message, _)| message)
 }
 

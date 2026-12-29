@@ -150,24 +150,20 @@ fn head_matches(dir: &std::path::Path, name: &str) -> bool {
 /// Git still enforces checkout exclusions, worktree occupancy and
 /// --no-overwrite-ignore at the actual switch.
 fn verify_switch(git: &Git, name: &str, tip: &str, before: &Snapshot) -> Result<()> {
-    let (target, status) = std::thread::scope(|scope| -> Result<_> {
-        let target = scope.spawn(|| git.commit_oid(&format!("refs/heads/{name}")));
-        let raw = git.read(&[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--branch",
-            "--no-ahead-behind",
-            "--untracked-files=normal",
-            "--ignore-submodules=none",
-        ]);
-        Ok((
-            target
-                .join()
-                .map_err(|_| anyhow::anyhow!("Branch check interrupted."))??,
-            raw?,
-        ))
-    })?;
+    let (status, target) = command::read_pair(
+        || {
+            git.read(&[
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--branch",
+                "--no-ahead-behind",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ])
+        },
+        || git.commit_oid(&format!("refs/heads/{name}")),
+    )?;
     ensure!(target == tip, "Branch moved. Refresh before switching.");
     let oid = format!("# branch.oid {}", before.oid()?);
     let branch = format!("# branch.head {}", before.branch()?);

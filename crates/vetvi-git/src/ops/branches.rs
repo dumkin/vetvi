@@ -31,13 +31,19 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
             )
         }
         Switch(name) | Checkout { name, .. } => {
-            git.branch_name(name)?;
-            let local = format!("refs/heads/{name}");
-            let target = match op {
-                Checkout {
+            let oid = if let Checkout { track: None, .. } = op
+                && let Some((checked, oid)) = &s.verified_branch
+                && checked == name
+            {
+                oid.clone()
+            } else {
+                git.branch_name(name)?;
+                let local = format!("refs/heads/{name}");
+                if let Checkout {
                     track: Some(remote),
                     ..
-                } => {
+                } = op
+                {
                     ensure!(
                         remote.starts_with("refs/remotes/") && !remote.ends_with("/HEAD"),
                         "Choose a remote branch."
@@ -47,11 +53,11 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                             .is_none(),
                         "Local branch {name} already exists. Choose a different name."
                     );
-                    remote
+                    git.commit_oid(remote)?
+                } else {
+                    git.commit_oid(&local)?
                 }
-                _ => &local,
             };
-            let oid = git.commit_oid(target)?;
             if let Checkout { tip, .. } = op {
                 ensure!(tip == &oid, "Branch moved. Refresh before switching.");
             }
