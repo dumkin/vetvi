@@ -22,6 +22,7 @@ pub enum Action {
     LocateBranch(usize),
     Checkout(usize),
     Go(String),
+    Visit(visits::Pick),
     File(usize),
     PickFile { target: FileTarget, enter: bool },
     IndexFile(FileTarget),
@@ -1407,6 +1408,7 @@ impl Vetvi {
             return;
         }
         match a {
+            Action::Visit(pick) => self.travel(pick, w, cx),
             Action::InspectTree(path) => self.inspect_tree(path, w, cx),
             Action::InspectStash(oid) => {
                 if !self.t.nav_visible(&format!("Stashes/{oid}")) {
@@ -2333,7 +2335,12 @@ impl Vetvi {
                 };
                 self.focus.focus(w, cx);
             }
-            "Working tree" => self.working(w, cx),
+            "Working tree" => {
+                if !self.t.working && !self.t.bare() {
+                    self.remember_visit();
+                }
+                self.working(w, cx)
+            }
             "Worktree changes" => self.changes_picker(w, cx),
             "Open previewed worktree" => {
                 if let Some(preview) = &self.t.linked {

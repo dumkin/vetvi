@@ -241,8 +241,8 @@ impl Vetvi {
             .h(px(TOOLBAR_HEIGHT))
             .px(px(8.))
             .gap(px(3.))
-            .child(tool("arrow-left", "", "Back", c, cx))
-            .child(tool("arrow-right", "", "Forward", c, cx))
+            .child(self.history_button(true, c, cx))
+            .child(self.history_button(false, c, cx))
             .when_some(self.strip.parent(&self.t.path), |bar, root| {
                 let tip = format!("Return to parent repository · {}", display_path(root));
                 bar.child(

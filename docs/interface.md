@@ -12,6 +12,12 @@ A common workflow crosses three panes. A user selects a revision, reads a file, 
 
 For a command that needs a checkout, check `Command::requires_worktree` and its bare-repository test. A bare repository should offer history, search and comparison without starting worktree operations. Backend verification still applies to every write.
 
+## Navigation history
+
+Back and Forward follow explicit jumps across open repositories and their worktrees. Right-click either arrow to choose an earlier location. Skipping several locations preserves each intermediate stop in the other direction. Closing a worktree removes it from both menus.
+
+Keep only the destination and reading position in the history. Check the repository identity again on arrival. Restore the exact path and side of a diff, and keep keyboard focus in Files for a passive preview. If the branch or file has changed, show the current state and explain the difference. Navigating to an earlier view must never check out a branch.
+
 ## Layout and feedback
 
 | Element | Convention |

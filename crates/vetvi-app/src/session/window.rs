@@ -146,6 +146,7 @@ impl Vetvi {
                     Err(e) => e.to_string(),
                 };
                 s.t.stop_jump();
+                s.visits.cancel_restore();
                 if s.t.request.is_none() && !s.t.working && s.t.linked.is_none() {
                     s.select(s.t.row, false, w, cx);
                 }

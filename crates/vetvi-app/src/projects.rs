@@ -232,6 +232,7 @@ impl Vetvi {
         }
     }
     pub fn save_tab_order(&mut self) {
+        self.visits.retain_open(&self.tabs);
         self.projects.sort(&mut self.tabs);
         self.strip.rebuild(&self.tabs, self.prefs.groups);
         if let Some(sites) = self.strip.encode() {

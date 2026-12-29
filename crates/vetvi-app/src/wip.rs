@@ -222,6 +222,10 @@ impl Vetvi {
         let Some(work) = self.t.work.get(&path).cloned() else {
             return;
         };
+        self.inspect_work(work, w, cx);
+    }
+
+    pub fn inspect_work(&mut self, work: Work, w: &mut Window, cx: &mut Context<Self>) {
         if work.root == self.t.path {
             self.working(w, cx);
             return;

@@ -213,6 +213,41 @@ fn grouped_refs(t: &Tab, indices: &[usize]) -> Vec<Chip> {
 }
 
 impl Vetvi {
+    pub(super) fn history_button(&self, back: bool, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
+        let (arrow, title) = if back {
+            ("arrow-left", "Back")
+        } else {
+            ("arrow-right", "Forward")
+        };
+        if !self.visits.available(back) {
+            return line()
+                .id(title)
+                .role(Role::Button)
+                .aria_label(title)
+                .aria_description("History is empty")
+                .h(px(controls::CONTROL_HEIGHT))
+                .px(px(8.))
+                .text_color(rgb(c.muted))
+                .opacity(0.45)
+                .child(icon(arrow));
+        }
+        tool_help(
+            arrow,
+            "",
+            title,
+            format!("{title} · Right-click for history"),
+            c,
+            cx,
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                s.history_menu(back, w, cx);
+            }),
+        )
+    }
+
     pub(super) fn ref_chips(&self, c: Paint, w: &Window, cx: &Context<Self>) -> Option<Div> {
         let expanded = self.expanded_refs.as_ref()?;
         let i = expanded.index;
@@ -1609,6 +1644,11 @@ impl Vetvi {
                                 if !m.shift && (m.control || m.platform) {
                                     s.pair(i, w, cx)
                                 } else {
+                                    if !m.shift
+                                        && (s.t.working || s.t.linked.is_some() || s.t.row != i)
+                                    {
+                                        s.remember_visit();
+                                    }
                                     s.select(i, m.shift, w, cx);
                                 }
                                 if s.t.graph.nodes[i].lane.slot < s.t.offset

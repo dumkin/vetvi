@@ -492,7 +492,7 @@ impl Vetvi {
                 }
             }
             Horizontal { right: true, .. } => {
-                if self.t.visits.has_previous() {
+                if self.visits.available(true) {
                     self.run("Back", w, cx)
                 } else if let Some(rows) = self.t.graph.children.get(&self.t.oid()) {
                     self.list(

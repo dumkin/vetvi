@@ -3,34 +3,146 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+/// The menu is a snapshot. A delayed choice must never select a different
+/// entry just because another visit arrived or a tab was closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pick {
+    back: bool,
+    depth: usize,
+    revision: u64,
+}
+
 #[derive(Default)]
 pub struct Visits {
     past: Vec<Visit>,
     future: Vec<Visit>,
+    revision: u64,
+    arriving: Option<Visit>,
     pending: Option<(u64, Visit)>,
 }
+
 impl Visits {
-    pub fn has_previous(&self) -> bool {
-        !self.past.is_empty()
+    fn stack(&self, back: bool) -> &[Visit] {
+        if back { &self.past } else { &self.future }
     }
+
+    pub fn available(&self, back: bool) -> bool {
+        !self.stack(back).is_empty()
+    }
+
+    fn pick(&self, back: bool, depth: usize) -> Pick {
+        Pick {
+            back,
+            depth,
+            revision: self.revision,
+        }
+    }
+
+    fn target(&self, pick: Pick) -> Option<&Visit> {
+        if self.revision != pick.revision {
+            return None;
+        }
+        self.stack(pick.back).iter().rev().nth(pick.depth)
+    }
+
     fn push(list: &mut Vec<Visit>, item: Visit) {
         if list.len() >= 100 {
             list.remove(0);
         }
         list.push(item);
     }
+
+    fn record(&mut self, current: Visit) {
+        Self::push(&mut self.past, current);
+        self.future.clear();
+        self.revision += 1;
+    }
+
+    fn take(&mut self, pick: Pick, root: &Path, key: &str, current: Visit) -> Option<Visit> {
+        let target = self.target(pick)?;
+        if target.root != root || target.key != key {
+            return None;
+        }
+        let (from, to) = if pick.back {
+            (&mut self.past, &mut self.future)
+        } else {
+            (&mut self.future, &mut self.past)
+        };
+        Self::push(to, current);
+        for _ in 0..pick.depth {
+            Self::push(to, from.pop()?);
+        }
+        self.revision += 1;
+        from.pop()
+    }
+
+    pub fn retain_open(&mut self, paths: &[PathBuf]) {
+        for stack in [&mut self.past, &mut self.future] {
+            let len = stack.len();
+            stack.retain(|p| paths.contains(&p.root));
+            if stack.len() != len {
+                self.revision += 1;
+            }
+        }
+    }
+
+    pub fn cancel_restore(&mut self) {
+        self.arriving = None;
+        self.pending = None;
+    }
+
+    pub fn arrive(&mut self, point: Visit, seq: u64) {
+        if point.working {
+            self.pending = Some((seq, point));
+        } else {
+            self.arriving = Some(point);
+        }
+    }
 }
 
-struct Visit {
+pub struct Visit {
+    root: PathBuf,
+    key: String,
+    branch: String,
     oid: String,
     request: Option<Review>,
-    linked: Option<PathBuf>,
+    linked: Option<wip::Work>,
     working: bool,
     item: Option<FileItem>,
     version: String,
+    raw_path: Option<Vec<u8>>,
     focus: Focus,
     position: Option<Position>,
 }
+
+impl Visit {
+    fn label(&self) -> String {
+        let place = if let Some(work) = &self.linked {
+            format!("Preview · {}", name(&work.root))
+        } else if self.working {
+            format!("WIP · {}", self.branch)
+        } else {
+            match &self.request {
+                Some(Review::Commit { oid, .. }) => short(oid).to_owned(),
+                Some(_) => "Comparison".into(),
+                None => short(&self.oid).to_owned(),
+            }
+        };
+        let mut label = format!("{} · {place}", name(&self.root));
+        if let Some(item) = &self.item
+            && (self.position.is_some() || self.focus == Focus::Files)
+        {
+            label.push_str(match item.mode {
+                Some(Mode::Staged) => " · Staged · ",
+                Some(Mode::Unstaged) => " · Unstaged · ",
+                _ => " · ",
+            });
+            label.push_str(&item.path);
+        }
+        label
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Position {
     split: bool,
@@ -240,11 +352,15 @@ impl Vetvi {
     fn visit(&self) -> Visit {
         let t = &self.t;
         Visit {
+            root: t.path.clone(),
+            key: t.key.clone(),
+            branch: t.branch(),
             oid: t.oid(),
             request: t.request.clone(),
             working: t.working,
-            linked: t.linked.as_ref().map(|p| p.work.path.clone()),
+            linked: t.linked.as_ref().map(|p| p.work.clone()),
             item: t.item().cloned(),
+            raw_path: t.status_file().map(|f| f.raw_path.clone()),
             version: self.mark_id(t.file),
             focus: t.focus,
             position: self.reader_position(),
@@ -252,46 +368,119 @@ impl Vetvi {
     }
 
     pub fn remember_visit(&mut self) {
-        let current = self.visit();
-        Visits::push(&mut self.t.visits.past, current);
-        self.t.visits.future.clear();
+        if self.t.key.is_empty() || self.t.pending_index.is_some() {
+            return;
+        }
+        self.visits.record(self.visit());
     }
 
     pub fn navigate_history(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let current = self.visit();
-        let visits = &mut self.t.visits;
-        let point = if back {
-            let Some(point) = visits.past.pop() else {
-                return;
-            };
-            Visits::push(&mut visits.future, current);
-            point
-        } else {
-            let Some(point) = visits.future.pop() else {
-                return;
-            };
-            Visits::push(&mut visits.past, current);
-            point
+        self.travel(self.visits.pick(back, 0), w, cx);
+    }
+
+    pub fn history_menu(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let entries: Vec<_> = self
+            .visits
+            .stack(back)
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(depth, point)| (point.label(), Action::Visit(self.visits.pick(back, depth))))
+            .collect();
+        if !entries.is_empty() {
+            self.context_menu(
+                if back {
+                    "Back history"
+                } else {
+                    "Forward history"
+                },
+                entries,
+                w,
+                cx,
+            );
+        }
+    }
+
+    pub fn take_visit(&mut self, pick: Pick, root: &Path, key: &str) -> Option<Visit> {
+        self.visits.take(pick, root, key, self.visit())
+    }
+
+    pub fn travel(&mut self, pick: Pick, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(point) = self.visits.target(pick) else {
+            return;
         };
+        if !self.tabs.contains(&point.root) || !self.db.trusted(&point.root, &point.key) {
+            self.message = "Open this repository and verify trust before returning to it.".into();
+            return;
+        }
+        if point.root != self.t.path {
+            self.open_mode(point.root.clone(), session::OpenMode::History(pick), w, cx);
+            return;
+        }
+        let Some(point) = self
+            .visits
+            .take(pick, &self.t.path, &self.t.key, self.visit())
+        else {
+            self.message = "That repository has changed. Open it again.".into();
+            return;
+        };
+        self.display_visit(point, w, cx);
+    }
+
+    pub fn prepare_arrival(&mut self, point: &Visit, w: &mut Window, cx: &mut Context<Self>) {
+        // A parked reader can describe an entirely different side or commit.
+        // Clear it before the new root becomes interactive. A fresh status
+        // restores WIP, a fresh graph restores a historical destination.
+        self.t.status = None;
+        self.t.resume = None;
+        self.t.work_resume = None;
+        self.t.stop_jump();
+        self.t.nav.retarget = true;
+        if !self.t.bare() {
+            self.show_changes(true, w, cx);
+        }
+        if !point.working {
+            self.t.working = false;
+            self.t.focus = Focus::Graph;
+        }
+    }
+
+    pub fn finish_arrival(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(point) = self.visits.arriving.take() else {
+            return false;
+        };
+        if self.t.target.as_ref().is_some_and(|oid| *oid != point.oid) {
+            return false;
+        }
+        self.display_visit(point, w, cx);
+        true
+    }
+
+    fn display_visit(&mut self, point: Visit, w: &mut Window, cx: &mut Context<Self>) {
         self.leave_file_view();
+        self.finder = None;
+        self.t.stop_jump();
+        self.focus.focus(w, cx);
         if let Some(i) = self.t.graph.positions.get(&point.oid).copied() {
             self.t.row = i;
             self.t.scroll_commit(i, ScrollStrategy::Center);
         } else if !point.working
             && point.linked.is_none()
-            && point.position.is_none()
-            && matches!(point.request, Some(Review::Commit { parent: 0, .. }) | None)
+            && matches!(point.request, Some(Review::Commit { .. }) | None)
         {
-            self.seek(point.oid, w, cx);
+            self.seek(point.oid.clone(), w, cx);
+            if self.t.target.as_ref() == Some(&point.oid) {
+                self.visits.arriving = Some(point);
+            }
             return;
         }
         let start = self.review_seq;
-        if let Some(path) = &point.linked {
-            self.inspect_tree(path.clone(), w, cx);
+        if let Some(work) = &point.linked {
+            self.inspect_work(work.clone(), w, cx);
         } else if point.working {
             self.working(w, cx);
         } else if let Some(req) = &point.request {
-            self.t.focus = point.focus;
+            self.t.focus = Focus::Graph;
             self.review(req.clone(), w, cx);
         } else {
             self.seek(point.oid, w, cx);
@@ -299,7 +488,7 @@ impl Vetvi {
         }
         if start != self.review_seq {
             let ready = point.working && self.t.status.is_some();
-            self.t.visits.pending = Some((self.review_seq, point));
+            self.visits.pending = Some((self.review_seq, point));
             if ready {
                 self.restore_visit(w, cx);
             }
@@ -307,21 +496,37 @@ impl Vetvi {
     }
 
     pub fn restore_visit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((seq, point)) = self.t.visits.pending.take() else {
+        let Some((seq, point)) = self.visits.pending.take() else {
             return;
         };
-        if seq != self.review_seq {
+        if seq != self.review_seq || self.t.path != point.root || self.t.key != point.key {
             return;
         }
+        if point.working && point.branch != self.t.branch() {
+            self.message = "The worktree switched branches. Showing its current changes.".into();
+            return;
+        }
+        self.t.work_resume = None;
         self.t.focus = if point.focus == Focus::Diff {
             Focus::Files
         } else {
             point.focus
         };
         let Some(item) = point.item else { return };
+        let status = self
+            .t
+            .linked
+            .as_ref()
+            .map(|p| &p.status)
+            .or(self.t.status.as_ref());
         let index = self.t.files.iter().enumerate().position(|(i, f)| {
             f.mode == item.mode
                 && f.path == item.path
+                && point.raw_path.as_ref().is_none_or(|raw| {
+                    status
+                        .and_then(|s| s.files.get(f.index))
+                        .is_some_and(|file| file.raw_path == *raw)
+                })
                 && (point.version.is_empty() || self.mark_id(i) == point.version)
         });
         let Some(i) = index else {
@@ -332,6 +537,9 @@ impl Vetvi {
         self.t.show_file(self.tree);
         if let Some(pos) = point.position {
             self.reopen_at(i, pos, w, cx);
+            if point.focus == Focus::Files {
+                self.t.focus = Focus::Files;
+            }
         }
     }
 
@@ -401,6 +609,95 @@ impl Vetvi {
 mod tests {
     use super::{Caret, Diff, Tab, Viewport, restore_scroll, source, visible_digest};
     use gpui::{ScrollStrategy, point, px};
+
+    fn spot(repo: &str) -> super::Visit {
+        super::Visit {
+            root: repo.into(),
+            key: format!("trust-{repo}"),
+            branch: "main".into(),
+            oid: String::new(),
+            request: None,
+            linked: None,
+            working: true,
+            item: Some(super::FileItem {
+                path: "a.txt".into(),
+                status: 'M',
+                mode: Some(super::Mode::Staged),
+                index: 2,
+                conflict: false,
+                collision: false,
+            }),
+            version: String::new(),
+            raw_path: Some(b"a.txt".to_vec()),
+            focus: super::Focus::Files,
+            position: None,
+        }
+    }
+
+    #[test]
+    fn menu_jumps_keep_the_intermediate_stops_in_both_directions() {
+        let mut visits = super::Visits::default();
+        for name in ["a", "b", "c"] {
+            visits.record(spot(name));
+        }
+        let pick = visits.pick(true, 2);
+        assert!(
+            visits
+                .take(pick, "a".as_ref(), "wrong", spot("d"))
+                .is_none()
+        );
+        assert!(
+            visits
+                .take(pick, "b".as_ref(), "trust-a", spot("d"))
+                .is_none()
+        );
+        let mut here = visits
+            .take(pick, "a".as_ref(), "trust-a", spot("d"))
+            .unwrap();
+        assert!(here.label().contains("WIP · main · Staged · a.txt"));
+        assert!(visits.target(pick).is_none());
+        assert!(!visits.available(true));
+        for next in ["b", "c", "d"] {
+            here = visits
+                .take(
+                    visits.pick(false, 0),
+                    next.as_ref(),
+                    &format!("trust-{next}"),
+                    here,
+                )
+                .unwrap();
+            assert_eq!(here.root, std::path::Path::new(next));
+        }
+        assert!(!visits.available(false));
+        assert_eq!(
+            visits.target(visits.pick(true, 2)).unwrap().root,
+            std::path::Path::new("a")
+        );
+    }
+
+    #[test]
+    fn closing_a_worktree_removes_it_and_invalidates_old_history_menus() {
+        let mut visits = super::Visits::default();
+        for n in 0..110 {
+            visits.record(spot(&n.to_string()));
+        }
+        let saved = visits.pick(true, 0);
+        assert_eq!(visits.stack(true).len(), 100);
+        visits.retain_open(&["10".into(), "109".into()]);
+        assert!(visits.target(saved).is_none());
+        assert_eq!(visits.stack(true).len(), 2);
+        let target = visits
+            .take(
+                visits.pick(true, 0),
+                "109".as_ref(),
+                "trust-109",
+                spot("110"),
+            )
+            .unwrap();
+        assert!(visits.available(false));
+        visits.record(target);
+        assert!(!visits.available(false));
+    }
 
     #[test]
     fn changed_patch_uses_the_nearest_source_line_without_retargeting_the_selection() {

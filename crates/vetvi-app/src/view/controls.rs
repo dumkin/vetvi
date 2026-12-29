@@ -6,7 +6,7 @@ pub(super) const SCRIM: u32 = 0x05081091;
 pub(super) const BADGE: u32 = 0xffdb58;
 pub(super) const BADGE_TEXT: u32 = 0x191506;
 pub(super) const BADGE_EDGE: u32 = 0x513914;
-const CONTROL_HEIGHT: f32 = 28.;
+pub(super) const CONTROL_HEIGHT: f32 = 28.;
 const PANEL_RADIUS: f32 = 9.;
 
 #[derive(Copy, Clone)]

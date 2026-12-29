@@ -9,6 +9,7 @@ pub enum OpenMode {
     Normal,
     /// An explicit WIP destination overrides a previously selected commit.
     Changes,
+    History(crate::visits::Pick),
     Separate,
     Join,
 }
@@ -67,7 +68,7 @@ impl TabStrip {
 
     pub fn record(&mut self, loc: &read::Location, key: &str, mode: OpenMode) {
         let separate = match mode {
-            OpenMode::Normal | OpenMode::Changes => self
+            OpenMode::Normal | OpenMode::Changes | OpenMode::History(_) => self
                 .sites
                 .iter()
                 .any(|s| s.root == loc.root && s.key == key && s.separate),

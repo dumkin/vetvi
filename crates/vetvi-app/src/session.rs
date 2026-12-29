@@ -182,6 +182,20 @@ impl Vetvi {
         cx: &mut Context<Self>,
     ) {
         let path = loc.root.clone();
+        // Do not consume a history entry until the destination has been
+        // located again and its trust identity is known.
+        let visit = if let OpenMode::History(pick) = mode {
+            let Some(point) = self.take_visit(pick, &path, &key) else {
+                self.message = "That location changed. Choose a location again.".into();
+                return;
+            };
+            Some(point)
+        } else {
+            if self.t.path != path && self.tabs.contains(&self.t.path) {
+                self.remember_visit();
+            }
+            None
+        };
         trace_load("accepted");
         // Take the destination before parking the current tab, even if
         // the destination would otherwise be the eviction candidate.
@@ -231,7 +245,12 @@ impl Vetvi {
             .restore_navigation(&self.db.get(&format!("navigation/{key}")));
         self.draft.update(cx, |v, cx| v.set_value("", w, cx));
         w.set_window_title(&format!("{} — Vetvi", name(&path)));
-        if mode == OpenMode::Changes && !loc.bare {
+        if let Some(point) = visit {
+            self.prepare_arrival(&point, w, cx);
+            self.reload(loc, w, cx);
+            self.visits.arrive(point, self.review_seq);
+            return;
+        } else if mode == OpenMode::Changes && !loc.bare {
             self.show_changes(true, w, cx);
         }
         self.reload(loc, w, cx)
@@ -991,6 +1010,9 @@ impl Vetvi {
             self.t.graph.append(&commit.oid, &commit.parents);
             self.t.commits.push(commit);
         }
+        if self.finish_arrival(w, cx) {
+            return;
+        }
         if self.t.commits.is_empty() {
             self.t.stop_jump();
             if !self.t.working
@@ -1170,7 +1192,7 @@ impl Vetvi {
     pub fn working(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.show_changes(false, w, cx);
     }
-    fn show_changes(&mut self, reopening: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_changes(&mut self, reopening: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.t.bare() {
             self.message = Tab::BARE_HINT.into();
             return;

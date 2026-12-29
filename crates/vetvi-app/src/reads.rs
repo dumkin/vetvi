@@ -26,6 +26,7 @@ impl Drop for Reads {
 
 impl Vetvi {
     pub fn next_session(&mut self) {
+        self.visits.cancel_restore();
         self.leave_index_preview();
         self.seq += 1;
         self.review_seq += 1;
@@ -43,6 +44,7 @@ impl Vetvi {
         std::mem::take(&mut self.reads.stats).cancel();
     }
     pub fn next_review(&mut self) {
+        self.visits.cancel_restore();
         self.leave_index_preview();
         self.review_seq += 1;
         std::mem::take(&mut self.reads.review).cancel();
