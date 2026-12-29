@@ -1,4 +1,5 @@
 use super::*;
+mod follow;
 mod modules;
 mod recent;
 mod strip;
@@ -1269,6 +1270,18 @@ impl Vetvi {
         cx.notify();
     }
     pub fn review(&mut self, req: Review, w: &Window, cx: &mut Context<Self>) {
+        self.review_at(req, None, w, cx);
+    }
+    pub fn related_review(&mut self, req: Review, swap: bool, w: &Window, cx: &mut Context<Self>) {
+        self.review_at(req, follow::Selection::capture(&self.t, swap), w, cx);
+    }
+    fn review_at(
+        &mut self,
+        req: Review,
+        selection: Option<follow::Selection>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.t.history.busy() || self.t.history.explicit {
             self.t.stop_jump();
         }
@@ -1343,6 +1356,9 @@ impl Vetvi {
                             s.t.recent_commits.remember(d, &c);
                         }
                         s.install_comparison(c, w, cx);
+                        if let Some(selection) = selection {
+                            selection.follow(s, w, cx);
+                        }
                     }
                     Err(e) => s.message = format!("Review: {e:#}"),
                 }

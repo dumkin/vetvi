@@ -2590,17 +2590,18 @@ impl Vetvi {
                 self.message = "Swap sides is available for tree and branch comparisons.".into();
             }
             "Swap sides" => match self.t.request.clone() {
-                Some(Review::Branch { base, tip, .. }) => self.review(
+                Some(Review::Branch { base, tip, .. }) => self.related_review(
                     Review::Branch {
                         base: tip,
                         tip: base,
                         merge_base: None,
                     },
+                    true,
                     w,
                     cx,
                 ),
                 Some(Review::Trees { from, to }) => {
-                    self.review(Review::Trees { from: to, to: from }, w, cx)
+                    self.related_review(Review::Trees { from: to, to: from }, true, w, cx)
                 }
                 _ => {}
             },
@@ -2652,7 +2653,7 @@ impl Vetvi {
                     } else {
                         Mode::CombinedWithUntracked
                     };
-                    self.review(Review::Worktree(mode), w, cx);
+                    self.related_review(Review::Worktree(mode), false, w, cx);
                 }
             }
             "Include submodule changes" => {

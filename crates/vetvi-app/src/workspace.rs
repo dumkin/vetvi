@@ -142,8 +142,7 @@ impl Vetvi {
                 return;
             }
         };
-        self.t.focus = Focus::Graph;
-        self.review(req, w, cx);
+        self.related_review(req, false, w, cx);
     }
     pub fn select(&mut self, row: usize, extend: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !extend
