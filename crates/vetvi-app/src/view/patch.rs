@@ -27,6 +27,7 @@ pub(crate) struct Reader {
     pub(super) find: Option<super::patch_search::PatchSearch>,
     pub restore: Option<visits::Position>,
     pub restore_offset: Option<Point<Pixels>>,
+    pub restore_top: Option<visits::Viewport>,
     pub blame: Option<reader::Attribution>,
     pub full: Option<reader::Original>,
     pub context: usize,

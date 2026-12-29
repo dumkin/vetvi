@@ -50,7 +50,58 @@ struct Caret {
     pan: usize,
     scroll: Point<Pixels>,
     #[serde(default)]
+    top: Option<Viewport>,
+    #[serde(default)]
     extra: Option<[u8; 32]>,
+}
+
+/// The viewport may be several screens away from the caret. Record the
+/// visible line separately so a new font, density or wrap width does not
+/// cause a different part of the file to be displayed.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Viewport {
+    row: usize,
+    fragment: usize,
+    fraction: f32,
+}
+
+impl Viewport {
+    fn capture(t: &Tab) -> Option<Self> {
+        let code = t.code.0.borrow();
+        let height = f32::from(code.last_item_size?.item.height);
+        if height <= 0. {
+            return None;
+        }
+        let at = (-f32::from(code.base_handle.offset().y) / height).max(0.);
+        let visual = at.floor() as usize;
+        let row = t.reader.wrap.row(visual).0;
+        Some(Self {
+            row,
+            fragment: visual.saturating_sub(t.reader.wrap.visual(row)),
+            fraction: at.fract(),
+        })
+    }
+
+    pub fn offset(&self, wrap: &wrap::Wrap, height: f32, rows: usize) -> Point<Pixels> {
+        let row = self.row.min(rows.saturating_sub(1));
+        let visual = wrap
+            .visual(row)
+            .saturating_add(self.fragment)
+            .min(wrap.visual(row + 1).saturating_sub(1));
+        point(
+            px(0.),
+            px(-(visual as f32 + self.fraction.clamp(0., 1.)) * height),
+        )
+    }
+}
+
+pub fn restore_scroll(code: &UniformListScrollHandle, offset: Point<Pixels>) {
+    // File view and expanded context each queue an initial jump to the
+    // compact patch line. GPUI applies that request *after* set_offset
+    // during prepaint. A restored viewport must win over that default.
+    let mut state = code.0.borrow_mut();
+    state.deferred_scroll_to_item = None;
+    state.base_handle.set_offset(offset);
 }
 
 // The compact patch doesn't identify text outside the hunks (e.g. a
@@ -85,6 +136,7 @@ impl Caret {
         });
         t.reader.restore_offset =
             Some(point(px(0.), self.scroll.y.clamp(px(-50_000_000.), px(0.))));
+        t.reader.restore_top = self.top;
         true
     }
 }
@@ -102,6 +154,7 @@ impl Vetvi {
                     selection: t.reader.selection,
                     pan: t.pan,
                     scroll: t.code.0.borrow().base_handle.offset(),
+                    top: Viewport::capture(t),
                     extra: (t.reader.full.is_some() || t.reader.compact.is_some())
                         .then(|| visible_digest(&t.diff)),
                 };
@@ -114,6 +167,7 @@ impl Vetvi {
                             selection: original.selection,
                             pan: original.pan,
                             scroll: original.scroll.0.borrow().base_handle.offset(),
+                            top: None,
                             extra: t
                                 .reader
                                 .compact
@@ -290,7 +344,43 @@ impl Vetvi {
 
 #[cfg(test)]
 mod tests {
-    use super::{Caret, Diff, Tab, source, visible_digest};
+    use super::{Caret, Diff, Tab, Viewport, restore_scroll, source, visible_digest};
+    use gpui::{ScrollStrategy, point, px};
+
+    #[test]
+    fn file_view_restores_line_52_at_the_top_and_line_82_selected() {
+        let mut tab = Tab {
+            diff: Diff::parse(&format!(
+                "@@ -1,120 +1,120 @@\n{}",
+                " content\n".repeat(120)
+            ))
+            .into(),
+            ..Default::default()
+        };
+        tab.code.scroll_to_item(0, ScrollStrategy::Center);
+        let caret = Caret {
+            cursor: 81,
+            anchor: Some(81),
+            right: false,
+            pan: 0,
+            selection: None,
+            scroll: point(px(0.), px(-51. * 20.)),
+            top: Some(Viewport {
+                row: 51,
+                fragment: 0,
+                fraction: 0.,
+            }),
+            extra: Some(visible_digest(&tab.diff)),
+        };
+        assert!(caret.restore(&mut tab, false));
+        let top = tab.reader.restore_top.take().unwrap();
+        let offset = top.offset(&tab.reader.wrap, 24., 120);
+        restore_scroll(&tab.code, offset);
+        let code = tab.code.0.borrow();
+        assert!(code.deferred_scroll_to_item.is_none());
+        assert_eq!(code.base_handle.offset().y, px(-51. * 24.));
+        assert_eq!((tab.cursor, tab.anchor), (81, Some(81)));
+    }
 
     #[test]
     fn restored_coordinates_require_same_text_and_valid_utf8_boundaries() {
@@ -304,6 +394,7 @@ mod tests {
             right: true,
             pan: 0,
             scroll: Default::default(),
+            top: None,
             extra: Some(visible_digest(&tab.diff)),
             selection: Some(source::Selection {
                 only_side: None,

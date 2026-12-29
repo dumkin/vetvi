@@ -1025,7 +1025,14 @@ impl Vetvi {
         if self.t.patch.is_some()
             && let Some(offset) = reader.restore_offset.take()
         {
-            self.t.code.0.borrow().base_handle.set_offset(offset);
+            let offset = reader.restore_top.take().map_or(offset, |top| {
+                top.offset(
+                    &reader.wrap,
+                    (self.density - 5.).max(self.font + 5.),
+                    self.t.diff.count(self.split),
+                )
+            });
+            visits::restore_scroll(&self.t.code, offset);
         } else if reflow {
             self.t
                 .code
