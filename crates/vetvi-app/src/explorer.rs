@@ -385,6 +385,8 @@ impl Tab {
                 let tree = self.worktrees.get(i)?;
                 if tree.prunable {
                     Action::Nav(navigation::Command::Menu(pos))
+                } else if self.current_tree(tree) && !tree.bare {
+                    Action::Run("Working tree")
                 } else {
                     Action::Worktree(tree.path.clone())
                 }

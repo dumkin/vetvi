@@ -895,6 +895,22 @@ fn work_row(
         )
         .child(txt(work.caption()).flex_1())
         .child(
+            button(
+                ("open-dirty-tree", visual),
+                Action::Worktree(work.path.clone()),
+                c,
+                cx,
+            )
+            .aria_label(format!("Open worktree {}", display_path(&work.root)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .flex_shrink_0()
+            .h(px(s.density - 2.))
+            .mr_2()
+            .text_color(rgb(c.link))
+            .child(icon("folder-open"))
+            .child("Open"),
+        )
+        .child(
             txt(short(&work.head).to_string())
                 .text_color(rgb(c.muted))
                 .pr_2(),

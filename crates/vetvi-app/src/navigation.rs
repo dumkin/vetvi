@@ -254,6 +254,27 @@ impl Tab {
     pub fn current_tree(&self, tree: &read::Worktree) -> bool {
         same_path(&self.path, &tree.path)
     }
+    pub fn preview_tree(&self, tree: &read::Worktree) -> Option<Action> {
+        if self.current_tree(tree) || tree.prunable || tree.bare {
+            return None;
+        }
+        let work = self.work.get(&tree.path)?;
+        (work.count > 0 && tree.head.as_ref() == Some(&work.head))
+            .then(|| Action::InspectTree(tree.path.clone()))
+    }
+    pub fn tree_description(&self, tree: &read::Worktree) -> String {
+        let branch =
+            tree.branch
+                .as_deref()
+                .unwrap_or(if tree.bare { "Bare" } else { "Detached HEAD" });
+        let head = tree.head.as_deref().map(short).unwrap_or("—");
+        let state = self.tree_state(tree);
+        let lock = if tree.locked { " · Locked" } else { "" };
+        format!(
+            "{branch}   {head}   {state}{lock}   {}",
+            tree.path.display()
+        )
+    }
     pub fn tree_state(&self, tree: &read::Worktree) -> String {
         if tree.prunable {
             return "Missing".into();
@@ -284,10 +305,13 @@ impl Tab {
         }
     }
 }
+pub(crate) fn conflict_count(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "conflict" } else { "conflicts" })
+}
 pub(crate) fn summary(status: &read::Status) -> String {
     let conflicts = status.files.iter().filter(|f| f.conflict).count();
     if conflicts > 0 {
-        format!("{conflicts} conflicts")
+        conflict_count(conflicts)
     } else if !status.files.is_empty() {
         format!("{} changed", status.files.len())
     } else if status.filters_disabled {
@@ -646,29 +670,15 @@ impl Vetvi {
             .worktrees
             .iter()
             .map(|tree| {
-                let branch = tree.branch.as_deref().unwrap_or(if tree.bare {
-                    "Bare"
+                let (verb, action) = if tree.prunable {
+                    ("Copy path", Action::Copy(tree.path.display().to_string()))
+                } else if self.t.current_tree(tree) && !tree.bare {
+                    ("Current", Action::Run("Working tree"))
                 } else {
-                    "Detached HEAD"
-                });
-                let head = tree.head.as_deref().map(short).unwrap_or("—");
-                let state = self.t.tree_state(tree);
-                let lock = if tree.locked { " · locked" } else { "" };
-                let current = if self.t.current_tree(tree) {
-                    "Current · "
-                } else {
-                    ""
-                };
-                let action = if tree.prunable {
-                    Action::Copy(tree.path.display().to_string())
-                } else {
-                    Action::Worktree(tree.path.clone())
+                    ("Open", Action::Worktree(tree.path.clone()))
                 };
                 (
-                    format!(
-                        "{current}{branch}   {head}   {state}{lock}   {}",
-                        tree.path.display()
-                    ),
+                    format!("{verb}   ·   {}", self.t.tree_description(tree)),
                     action,
                 )
             })
@@ -893,6 +903,9 @@ impl Vetvi {
                             "Open in new tab",
                             Action::OpenWorktree(tree.path.clone(), session::OpenMode::Separate),
                         );
+                    }
+                    if let Some(preview) = self.t.preview_tree(tree) {
+                        add("Preview changes", preview);
                     }
                     if let Some(oid) = &tree.head {
                         add(
@@ -1139,6 +1152,29 @@ mod tests {
     fn index(t: &Tab, key: &str) -> usize {
         t.explorer.rows.iter().position(|r| r.key == key).unwrap()
     }
+    #[test]
+    fn linked_worktree_preview_is_specific_to_the_known_revision() {
+        let mut t = fixture();
+        let mut tree = t.worktrees[0].clone();
+        let path = tree.path.clone();
+        let mut status = read::Status::default();
+        status.head.clone_from(&tree.head);
+        let mut work = crate::wip::Work::new(&path, &path, "agent", &status);
+        work.count = 2;
+        t.work.insert(path.clone(), work);
+        tree.locked = true;
+        t.nav.status.insert(path.clone(), "1 conflict".into());
+        let label = t.tree_description(&tree);
+        assert!(label.contains("Detached HEAD") && label.contains("1 conflict · Locked"));
+        assert!(matches!(t.preview_tree(&tree), Some(crate::Action::InspectTree(p)) if p == path));
+        tree.prunable = true;
+        assert!(t.preview_tree(&tree).is_none());
+        tree.prunable = false;
+        tree.head = Some("new".into());
+        assert!(t.preview_tree(&tree).is_none());
+        assert_eq!(super::conflict_count(2), "2 conflicts");
+    }
+
     #[test]
     fn confirmation_targets_are_scoped_to_the_chosen_reference() {
         let mut t = fixture();

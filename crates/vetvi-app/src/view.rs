@@ -487,11 +487,25 @@ impl Vetvi {
                             .gap_2()
                             .text_color(rgb(c.accent))
                             .child(icon("folder"))
-                            .child(txt(name(&linked.work.root)).font_weight(FontWeight::SEMIBOLD))
-                            .child(fill())
-                            .child(txt("Read-only")),
+                            .child(
+                                txt(name(&linked.work.root))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_1(),
+                            )
+                            .child(
+                                button(
+                                    "open-linked",
+                                    Action::Run("Open previewed worktree"),
+                                    c,
+                                    cx,
+                                )
+                                .text_color(rgb(c.link))
+                                .flex_shrink_0()
+                                .child(icon("folder-open"))
+                                .child("Open"),
+                            ),
                     )
-                    .child(txt(linked.work.caption()))
+                    .child(txt(format!("Read-only  ·  {}", linked.work.caption())))
                     .child(
                         txt(path.clone())
                             .id("linked-path")
@@ -935,16 +949,7 @@ impl Vetvi {
         } else {
             panel = panel.child(self.file_list(0..t.explorer.files.len(), false, width, c, cx));
         }
-        if let Some(linked) = &t.linked {
-            panel = panel.child(
-                button("open-linked", Action::Run("Open previewed worktree"), c, cx)
-                    .h(px(39.))
-                    .justify_center()
-                    .bg(rgb(c.select))
-                    .child(icon("folder-open"))
-                    .child(txt(format!("Open {}", name(&linked.work.root)))),
-            );
-        } else {
+        if t.linked.is_none() {
             panel = panel.child(
                 line()
                     .px_2()

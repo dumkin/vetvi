@@ -198,11 +198,10 @@ impl Vetvi {
                 } else {
                     format!("{branch} · {label}")
                 };
-                let head = tree.head.as_deref().map(short).unwrap_or("—");
-                details = format!("{branch}   {head}   {}   {state}", tree.path.display());
+                details = self.t.tree_description(tree);
                 locked = tree.locked;
-                if locked {
-                    details.push_str("   Locked")
+                if let Some(preview) = self.t.preview_tree(tree) {
+                    more = Some(("git-compare", "Preview changes", preview));
                 }
                 metric = if width >= 268. {
                     state
@@ -210,8 +209,12 @@ impl Vetvi {
                     match state.as_str() {
                         "Clean" => "✓".into(),
                         "Checking…" => "…".into(),
-                        "Open to trust" | "Unchecked" => "?".into(),
+                        "Open to trust" => "Trust".into(),
+                        "Unchecked" => "—".into(),
                         "Unavailable" | "Missing" | "Changed · Refresh" => "!".into(),
+                        _ if state.contains("conflict") => {
+                            format!("!{}", state.split_whitespace().next().unwrap_or_default())
+                        }
                         _ => state
                             .split_once(' ')
                             .map_or(state.clone(), |(n, _)| format!("•{n}")),
@@ -359,17 +362,15 @@ impl Vetvi {
             )));
         }
         if !metric.is_empty() {
-            let color = if metric.starts_with('•') {
+            let color = if metric.contains("conflict") || metric.starts_with('!') {
+                c.red
+            } else if metric.starts_with('•') {
                 c.gold
             } else if header {
                 c.link
             } else if metric == "Clean" || metric == "✓" {
                 c.green
-            } else if metric.contains("changed")
-                || metric.contains("conflict")
-                || metric == "Missing"
-                || metric == "!"
-            {
+            } else if metric.contains("changed") || metric == "Missing" || metric == "Trust" {
                 c.gold
             } else {
                 c.muted

@@ -57,7 +57,7 @@ impl Work {
     pub fn caption(&self) -> String {
         let mut value = format!("{} · {} changed", self.branch, self.count);
         if self.conflicts > 0 {
-            value += &format!(" · {} conflicts", self.conflicts);
+            value += &format!(" · {}", navigation::conflict_count(self.conflicts));
         }
         value
     }
@@ -314,6 +314,8 @@ mod tests {
         let work = Work::new(root, root, "id", &status);
         assert_eq!(Tab::working_files(&status).len(), 7);
         assert_eq!(work.count, 5);
+        assert!(work.caption().ends_with("1 conflict"));
+        assert_eq!(crate::navigation::summary(&status), "1 conflict");
         assert_eq!(
             work.changes.groups().collect::<Vec<_>>(),
             [
