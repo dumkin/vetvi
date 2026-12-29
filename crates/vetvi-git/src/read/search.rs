@@ -5,7 +5,7 @@ use super::process::{Pipe, Query};
 use super::{Commit, clean_path, command, refs, resolve, resolve_optional};
 use anyhow::{Result, ensure};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::Path,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
@@ -133,6 +133,8 @@ impl HistoryFilter {
     }
 }
 
+pub const MAX_SEARCH_RESULTS: usize = 10_000;
+
 pub fn search_history(
     root: &Path,
     spec: &HistoryFilter,
@@ -140,12 +142,17 @@ pub fn search_history(
     progress: &SearchProgress,
 ) -> Result<SearchResults> {
     ensure!(!progress.canceled(), "Search canceled");
-    ensure!(limit > 0 && limit <= 10_000, "Invalid search limit");
+    ensure!(
+        (1..=MAX_SEARCH_RESULTS).contains(&limit),
+        "Invalid search limit"
+    );
     ensure!(day(&spec.since) && day(&spec.until), "Invalid search date");
     let text = spec.text.to_lowercase();
     let author = spec.author.to_lowercase();
     let mut names = HashSet::new();
-    let mut tips = HashSet::new();
+    // A continuation can repeat the query with a larger budget. Stable
+    // input order also keeps equally dated branch tips in the same order.
+    let mut tips = BTreeSet::new();
     if !spec.revision.is_empty() {
         tips.insert(resolve(root, &spec.revision)?);
     } else if let Some(head) = resolve_optional(root, "HEAD")? {

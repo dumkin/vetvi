@@ -2,6 +2,8 @@
 //! cancellation token. A late response cannot select in another repository.
 use super::*;
 
+const FIRST_PAGE: usize = 500;
+
 pub(crate) struct Finder {
     input: Entity<InputState>,
     token: Arc<read::SearchProgress>,
@@ -10,6 +12,10 @@ pub(crate) struct Finder {
     exact: Vec<(String, String)>,
     busy: bool,
     open_when_ready: bool,
+    step_when_ready: Option<isize>,
+    expanded: bool,
+    head_only: bool,
+    explicit_ref: Option<String>,
     error: Option<String>,
     selected: Option<usize>,
     matches: HashMap<String, usize>,
@@ -68,6 +74,22 @@ fn step_index(current: Option<usize>, count: usize, step: isize) -> Option<usize
         Some(i) if i == last && step == 1 => 0,
         Some(i) => i.saturating_add_signed(step).min(last),
     })
+}
+
+fn crosses_limit(current: Option<usize>, count: usize, step: isize) -> bool {
+    current.is_some_and(|i| {
+        (step == -1 && i == 0) || (step > 0 && i.saturating_add_signed(step) >= count)
+    })
+}
+
+fn apply_scope(spec: &mut read::HistoryFilter, head_only: bool) -> Option<String> {
+    if !spec.revision.is_empty() {
+        return Some(spec.revision.clone());
+    }
+    if head_only {
+        spec.revision = "HEAD".into();
+    }
+    None
 }
 
 fn id_query(query: &str) -> bool {
@@ -141,6 +163,10 @@ impl Vetvi {
             filters: false,
             show_list: false,
             open_when_ready: false,
+            step_when_ready: None,
+            expanded: false,
+            head_only: false,
+            explicit_ref: None,
             error: None,
             scroll: Default::default(),
         });
@@ -156,18 +182,29 @@ impl Vetvi {
         self.queue_search(w, cx);
     }
     fn queue_search(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.search_page(false, None, w, cx);
+    }
+    fn search_page(&mut self, more: bool, step: Option<isize>, w: &Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.finder else { return };
+        if more && (f.busy || f.expanded || !f.results.more) {
+            return;
+        }
         f.cancel_jump(&mut self.t);
         f.token.cancel();
         f.token = Arc::default();
-        f.selected = None;
-        f.exact.clear();
-        f.matches.clear();
-        f.show_list = false;
+        f.expanded = more;
+        f.step_when_ready = step;
+        f.explicit_ref = None;
+        if !more {
+            f.selected = None;
+            f.exact.clear();
+            f.matches.clear();
+            f.show_list = false;
+            f.results = Default::default();
+            f.scroll = Default::default();
+        }
         f.error = None;
         f.open_when_ready = false;
-        f.results = Default::default();
-        f.scroll = Default::default();
         let query = f.input.read(cx).value().trim().to_owned();
         self.t.last_query = query.clone();
         f.busy = !query.is_empty();
@@ -175,7 +212,7 @@ impl Vetvi {
         if !f.busy {
             return;
         }
-        let spec = match read::HistoryFilter::parse(&query) {
+        let mut spec = match read::HistoryFilter::parse(&query) {
             Ok(spec) => spec,
             Err(e) => {
                 f.error = Some(e.to_string());
@@ -183,7 +220,8 @@ impl Vetvi {
                 return;
             }
         };
-        if spec.text == query {
+        f.explicit_ref = apply_scope(&mut spec, f.head_only);
+        if !more && spec.revision.is_empty() && spec.text == query {
             f.exact = self
                 .t
                 .refs
@@ -198,7 +236,11 @@ impl Vetvi {
         let root = self.t.path.clone();
         // A complete ID already in the graph identifies exactly one commit.
         // Avoid scanning all log messages after pasting a SHA from the UI.
-        let loaded = if f.exact.is_empty() && matches!(query.len(), 40 | 64) && id_query(&query) {
+        let loaded = if spec.revision.is_empty()
+            && f.exact.is_empty()
+            && matches!(query.len(), 40 | 64)
+            && id_query(&query)
+        {
             self.t
                 .graph
                 .positions
@@ -244,15 +286,22 @@ impl Vetvi {
                     more: false,
                 })
             } else {
-                cx.background_executor()
-                    .timer(Duration::from_millis(180))
-                    .await;
+                if !more {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(180))
+                        .await;
+                }
                 if token.canceled() {
                     return;
                 }
                 let request = token.clone();
+                let limit = if more {
+                    read::MAX_SEARCH_RESULTS
+                } else {
+                    FIRST_PAGE
+                };
                 cx.background_spawn(
-                    async move { read::search_history(&root, &spec, 500, &request) },
+                    async move { read::search_history(&root, &spec, limit, &request) },
                 )
                 .await
             };
@@ -268,13 +317,33 @@ impl Vetvi {
                 match result {
                     Ok(mut results) => {
                         let choose = rank_matches(&query, &f.exact, &mut results);
+                        // Preserve the object rather than a row number across
+                        // the re-scan. New commits can appear during a search.
+                        let previous = f.selected.and_then(|i| f.oid(i)).map(str::to_owned);
                         f.results = results;
+                        if let Some(id) = previous
+                            && f.selected.and_then(|i| f.oid(i)) != Some(&id)
+                        {
+                            f.selected = (0..f.count()).find(|&i| f.oid(i) == Some(&id));
+                            if f.selected.is_none() {
+                                f.step_when_ready = None;
+                                f.open_when_ready = false;
+                                f.show_list = true;
+                                f.error = Some("History changed. Choose a match again.".into());
+                            }
+                        }
                         if choose {
                             f.show_list = true;
                         }
-                        if !choose && f.selected.is_none() && f.count() > 0 {
+                        if !choose && f.selected.is_none() && f.count() > 0 && f.error.is_none() {
                             f.selected = Some(0);
                         }
+                    }
+                    Err(e) if more => {
+                        f.expanded = false;
+                        f.step_when_ready = None;
+                        f.open_when_ready = false;
+                        s.message = format!("Could not load more matches. {e}");
                     }
                     Err(e) if f.exact.is_empty() => f.error = Some(e.to_string()),
                     Err(e) => s.message = e.to_string(),
@@ -282,9 +351,14 @@ impl Vetvi {
                 f.matches = (0..f.count())
                     .filter_map(|i| Some((f.oid(i)?.to_owned(), i)))
                     .collect();
-                if f.input.read(cx).focus_handle(cx).is_focused(w) && s.menu.is_none() {
+                if f.input.read(cx).focus_handle(cx).is_focused(w)
+                    && s.menu.is_none()
+                    && f.error.is_none()
+                {
                     if f.open_when_ready {
                         s.open_match(w, cx);
+                    } else if let Some(step) = f.step_when_ready.take() {
+                        s.step_commit_match(step, w, cx);
                     } else {
                         s.preview_match(w, cx);
                     }
@@ -332,6 +406,16 @@ impl Vetvi {
             self.find_commits(w, cx);
             return;
         };
+        if f.busy {
+            f.open_when_ready = false;
+            // Enter while typing selects the first hit once it is ready.
+            f.step_when_ready = (step < 0 || f.expanded).then_some(step);
+            return;
+        }
+        if f.results.more && !f.expanded && crosses_limit(f.selected, f.count(), step) {
+            self.search_page(true, Some(step), w, cx);
+            return;
+        }
         let Some(index) = step_index(f.selected, f.count(), step) else {
             return;
         };
@@ -399,7 +483,13 @@ impl Vetvi {
         let key = e.keystroke.key.as_str();
         match key {
             "escape" => self.end_search(w, cx),
-            "enter" if !e.is_held => self.open_match(w, cx),
+            "enter" if e.is_held => {}
+            "enter" if e.keystroke.modifiers.control || e.keystroke.modifiers.platform => {
+                self.open_match(w, cx)
+            }
+            "enter" => {
+                self.step_commit_match(if e.keystroke.modifiers.shift { -1 } else { 1 }, w, cx)
+            }
             "up" | "down" | "pageup" | "pagedown" => {
                 let step = match key {
                     "up" => -1,
@@ -427,6 +517,8 @@ impl Vetvi {
             "…".into()
         } else if self.t.last_query.is_empty() || f.error.is_some() {
             String::new()
+        } else if count == 0 && f.results.more {
+            "Refine search".into()
         } else if count == 0 {
             "No matches".into()
         } else {
@@ -459,12 +551,55 @@ impl Vetvi {
                 }))
                 .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
         };
+        let (scope, help) = if let Some(name) = &f.explicit_ref {
+            (
+                "Ref",
+                format!("Searching {name}. Remove ref: to change scope."),
+            )
+        } else if f.head_only {
+            (
+                "HEAD",
+                "Searching HEAD history. Click to search all refs.".into(),
+            )
+        } else {
+            (
+                "All refs",
+                "Searching all refs. Click to search HEAD history.".into(),
+            )
+        };
+        let scope_button = line()
+            .id("search-scope")
+            .gap_1()
+            .p_1()
+            .rounded_sm()
+            .text_size(px(12.))
+            .text_color(rgb(if f.head_only || f.explicit_ref.is_some() {
+                c.link
+            } else {
+                c.txt
+            }))
+            .child(icon("git-branch"))
+            .when(width > 490., |v| v.child(scope))
+            .aria_label(help.clone())
+            .tooltip(move |w, cx| Tooltip::new(help.clone()).build(w, cx))
+            .when(f.explicit_ref.is_none(), |v| {
+                v.role(Role::Button)
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(rgb(c.hover)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if let Some(f) = &mut s.finder {
+                            f.head_only = !f.head_only;
+                            f.input.update(cx, |input, cx| input.focus(w, cx));
+                            s.queue_search(w, cx);
+                        }
+                    }))
+            });
         let mut bar = line()
             .h(px(41.))
             .px_2()
             .gap_1()
             .bg(rgb(tint(c.panel, c.link, 9)))
-            .when(width > 440., |v| v.child(icon("search")))
+            .child(scope_button)
             .child(div().flex_1().min_w_0().mr_1().child(Input::new(&f.input)))
             .child(
                 txt(status)
@@ -525,6 +660,47 @@ impl Vetvi {
             .border_b_1()
             .border_color(rgb(c.edge))
             .child(bar);
+        if f.results.more && !f.busy {
+            let hint = if f.expanded {
+                "Result limit reached. Use filters to narrow the search."
+            } else {
+                "More matches available"
+            };
+            panel = panel.child(
+                line()
+                    .px_2()
+                    .gap_2()
+                    .h(px(30.))
+                    .bg(rgb(c.panel))
+                    .child(
+                        txt(hint)
+                            .text_size(px(12.))
+                            .text_color(rgb(c.muted))
+                            .truncate(),
+                    )
+                    .when(!f.expanded, |row| {
+                        row.child(
+                            line()
+                                .id("search-more")
+                                .role(Role::Button)
+                                .aria_label("Load more matches")
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .text_color(rgb(c.link))
+                                .cursor_pointer()
+                                .hover(move |el| el.bg(rgb(c.hover)))
+                                .child("Load more")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if let Some(f) = &s.finder {
+                                        f.input.update(cx, |input, cx| input.focus(w, cx));
+                                        s.search_page(true, None, w, cx);
+                                    }
+                                })),
+                        )
+                    }),
+            );
+        }
         if f.filters {
             let mut filters = line()
                 .bg(rgb(c.panel))
@@ -660,7 +836,29 @@ impl Vetvi {
 
 #[cfg(test)]
 mod tests {
-    use super::{rank_matches, read, result_oid, step_index};
+    use super::{apply_scope, crosses_limit, rank_matches, read, result_oid, step_index};
+
+    #[test]
+    fn explicit_ref_overrides_scope_and_switching_preserves_the_query() {
+        let mut spec = read::HistoryFilter::parse("ref:topic lighthouse").unwrap();
+        assert_eq!(apply_scope(&mut spec, true).as_deref(), Some("topic"));
+        assert_eq!(spec.revision, "topic");
+        let mut query = read::HistoryFilter::parse("lighthouse").unwrap();
+        assert_eq!(apply_scope(&mut query, false), None);
+        assert!(query.revision.is_empty());
+        assert_eq!(apply_scope(&mut query, true), None);
+        assert_eq!(query.revision, "HEAD");
+        assert_eq!(query.text, "lighthouse");
+    }
+
+    #[test]
+    fn expand_partial_results_before_wrapping_in_either_direction() {
+        assert!(crosses_limit(Some(499), 500, 1));
+        assert!(crosses_limit(Some(490), 500, 10));
+        assert!(crosses_limit(Some(0), 500, -1));
+        assert!(!crosses_limit(Some(1), 500, -1));
+        assert!(!crosses_limit(Some(0), 500, 1));
+    }
 
     #[test]
     fn match_navigation_wraps_without_choosing_an_ambiguous_target_on_its_own() {

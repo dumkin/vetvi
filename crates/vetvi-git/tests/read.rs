@@ -313,7 +313,17 @@ fn history_search_is_literal_bounded_and_cancelable() {
     assert_eq!(run_query("path:\"new [name]\"", 100).commits.len(), 2);
     assert_eq!(run_query("old-tag", 10).commits[0].oid, body.commits[0].oid);
     assert_eq!(run_query("until:1970-01-01", 10).commits.len(), 0);
-    assert!(run_query("author:fixture", 1).more);
+    run(root, &["switch", "-c", "topic"]);
+    save(root, "lighthouse", "not in main\n");
+    run(root, &["switch", "main"]);
+    assert_eq!(run_query("lighthouse", 10).commits.len(), 1);
+    assert!(run_query("ref:HEAD lighthouse", 10).commits.is_empty());
+    let first = run_query("author:fixture", 1);
+    assert!(first.more);
+    let expanded = run_query("author:fixture", MAX_SEARCH_RESULTS);
+    assert!(!expanded.more);
+    assert_eq!(expanded.commits.len(), 4);
+    assert_eq!(expanded.commits[0].oid, first.commits[0].oid);
     let token = SearchProgress::default();
     token.cancel();
     assert!(search_history(root, &HistoryFilter::default(), 20, &token).is_err());
