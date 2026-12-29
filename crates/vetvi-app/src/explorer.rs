@@ -27,6 +27,7 @@ impl Entry {
 pub struct Explorer {
     pub ref_input: Option<Entity<InputState>>,
     pub ref_query: String,
+    pub show_nested: bool,
     pub selected_files: HashSet<usize>,
     pub anchor: Option<usize>,
     pub rows: Vec<Entry>,

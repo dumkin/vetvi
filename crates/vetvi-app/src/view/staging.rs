@@ -17,6 +17,72 @@ fn subject_length(message: &str) -> usize {
 }
 
 impl Vetvi {
+    pub(super) fn working_scope(&self, untracked: bool, c: Paint, cx: &Context<Self>) -> Div {
+        let nested = self.t.explorer.show_nested;
+        let modules = &self.t.modules;
+        let options = line().flex_wrap().gap_1().text_size(px(12.))
+            .child(check_option("Include untracked", "Include untracked files", untracked, c, cx)
+                .px_1().tooltip(|w, cx| Tooltip::new(
+                    "Show new files using the working tree’s ignore rules. This leaves the index unchanged."
+                ).build(w, cx)))
+            .when(!modules.is_empty(), |row| row.child(
+                check_option("Submodule changes", "Include submodule changes", nested, c, cx)
+                    .px_1().tooltip(|w, cx| Tooltip::new(
+                        "Show edits inside checked submodules separately. Recorded commit changes always appear in the parent diff."
+                    ).build(w, cx))
+            ));
+        let mut body = col().child(options);
+        if !nested || modules.is_empty() {
+            return body;
+        }
+        let (label, help) = session::Module::notice(modules).unwrap_or_else(|| {
+            (
+                "No nested edits".to_owned(),
+                "Inspect the submodule checkouts".to_owned(),
+            )
+        });
+        body = body.child(
+            line().child(
+                button(
+                    "review-modules",
+                    Action::Nav(crate::navigation::Command::Modules),
+                    c,
+                    cx,
+                )
+                .text_color(rgb(c.link))
+                .text_size(px(12.))
+                .child(icon("boxes"))
+                .child(format!("Submodules · {label}"))
+                .aria_label(help.clone())
+                .tooltip(move |w, cx| Tooltip::new(help.clone()).build(w, cx)),
+            ),
+        );
+        // Never ask parent Git to recurse into an untrusted child to find
+        // edits. Link to its own checkout without mixing its paths or counts
+        // into the parent comparison or changing which gitlinks are tracked.
+        for (i, m) in modules
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.has_edits())
+            .take(3)
+        {
+            if let Some(Action::Open(root)) = m.primary() {
+                let title = m.details();
+                body = body.child(
+                    button(("review-module", i), Action::Open(root), c, cx)
+                        .gap_1()
+                        .text_size(px(12.))
+                        .aria_label(format!("Open {}", title))
+                        .child(icon("folder-open"))
+                        .child(txt(m.link.path.clone()).min_w_0().flex_1())
+                        .child(txt(m.badge(false)).text_color(rgb(c.muted)))
+                        .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx)),
+                );
+            }
+        }
+        body
+    }
+
     pub(super) fn work_heading(&self, st: &read::Status, c: Paint, cx: &Context<Self>) -> Div {
         let n = self.t.work_count(st);
         let branch = self.t.branch_label();

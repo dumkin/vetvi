@@ -48,6 +48,10 @@ impl Module {
         )
     }
 
+    pub fn has_edits(&self) -> bool {
+        matches!(self.state, State::Checked { edits: 1.., .. })
+    }
+
     pub fn missing(&self) -> bool {
         matches!(self.state, State::Missing)
     }
@@ -222,6 +226,7 @@ mod tests {
         module.record(&status);
         assert_eq!(module.badge(false), "Commit changed");
         assert!(module.changed());
+        assert!(!module.has_edits());
         assert!(module.can_update());
         assert!(Module::notice(std::slice::from_ref(&module)).is_none());
         status.files.push(read::StatusFile {
@@ -236,6 +241,7 @@ mod tests {
         module.record(&status);
         assert!(!module.can_update());
         assert_eq!(module.badge(false), "Commit + 1 changed");
+        assert!(module.has_edits());
         assert_eq!(
             Module::notice(std::slice::from_ref(&module)).unwrap().0,
             "1 nested"
@@ -263,6 +269,7 @@ mod tests {
         module.inspect(&parent, &HashMap::new(), &mut budget)?;
         assert_eq!(module.root, Some(parent.join("child")));
         assert_eq!(module.badge(false), "Open to trust");
+        assert!(!module.has_edits());
         assert!(matches!(module.primary(), Some(Action::Open(_))));
         assert!(!module.can_update());
         assert_eq!(Module::notice(&[module]).unwrap().0, "1 unchecked");

@@ -2636,6 +2636,21 @@ impl Vetvi {
                 }
             }
             "All tracked changes" => self.review(Review::Worktree(Mode::Combined), w, cx),
+            "Include untracked files" => {
+                if let Some(included) = self.t.combined_review() {
+                    let mode = if included {
+                        Mode::Combined
+                    } else {
+                        Mode::CombinedWithUntracked
+                    };
+                    self.review(Review::Worktree(mode), w, cx);
+                }
+            }
+            "Include submodule changes" => {
+                if self.t.combined_review().is_some() {
+                    self.t.explorer.show_nested = !self.t.explorer.show_nested;
+                }
+            }
             "Before push" | "Push" => self.before_push(w, cx),
             "Change push target" => self.choose_push_target(true, w, cx),
             "Compare tips" => {

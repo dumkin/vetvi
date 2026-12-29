@@ -58,6 +58,10 @@ impl Tab {
                 .is_some_and(|c| matches!(c.request, Review::Branch { .. }) && c.bases.len() > 1),
             "Stop solo" => self.solo.is_some(),
             "Swap sides" => self.swappable(),
+            "Include untracked files" | "Include submodule changes" => {
+                self.combined_review().is_some()
+                    && (title == "Include untracked files" || !self.modules.is_empty())
+            }
             "Comparison mode" => {
                 self.swappable() || matches!(self.request, Some(Review::Selection { .. }))
             }
@@ -106,6 +110,8 @@ mod tests {
             "Compare tips",
             "Swap sides",
             "Comparison mode",
+            "Include untracked files",
+            "Include submodule changes",
         ] {
             assert!(map::spec(title).is_some());
             assert!(!tab.offers_action(title), "{title}");

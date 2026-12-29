@@ -110,6 +110,14 @@ impl Report {
 }
 
 impl Tab {
+    pub fn combined_review(&self) -> Option<bool> {
+        match &self.comparison.as_ref()?.request {
+            Review::Worktree(Mode::Combined) => Some(false),
+            Review::Worktree(Mode::CombinedWithUntracked) => Some(true),
+            _ => None,
+        }
+    }
+
     pub fn swappable(&self) -> bool {
         !self.working
             && !self.review_loading

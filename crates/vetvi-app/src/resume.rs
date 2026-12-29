@@ -27,6 +27,7 @@ impl Working {
             Mode::Unstaged => 2,
             Mode::Untracked => 3,
             Mode::Combined => 4,
+            Mode::CombinedWithUntracked => 5,
         }]);
         digest.update(path);
         digest.finalize().into()

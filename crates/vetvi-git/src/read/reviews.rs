@@ -11,6 +11,8 @@ pub enum WorktreeMode {
     Staged,
     Unstaged,
     Combined,
+    /// Net changes from HEAD, plus untracked paths as separate additions.
+    CombinedWithUntracked,
     Untracked,
 }
 
@@ -493,7 +495,10 @@ fn compare(
     }
     let (mut cmd, filters) = diff_command(root, &result, None, false, 3)?;
     result.filters_disabled = filters;
-    let combined = matches!(request, Review::Worktree(WorktreeMode::Combined));
+    let combined = matches!(
+        request,
+        Review::Worktree(WorktreeMode::Combined | WorktreeMode::CombinedWithUntracked)
+    );
     if combined {
         // Raw output can report the index stat mismatch even if the edits
         // cancel. Git's autoRefreshIndex would suppress it but can also
@@ -506,6 +511,22 @@ fn compare(
     } else {
         parse_changes(&bytes)?
     };
+    if matches!(
+        request,
+        Review::Worktree(WorktreeMode::CombinedWithUntracked)
+    ) {
+        // Preserve the tracked patch (including rename pairs) and use the
+        // same ignore rules, path validation and filter policy as the WIP.
+        let state = status(root)?;
+        result.filters_disabled |= state.filters_disabled;
+        result.files.extend(
+            state
+                .files
+                .into_iter()
+                .filter(|f| f.untracked())
+                .map(Change::untracked),
+        );
+    }
     Ok(result)
 }
 
@@ -622,7 +643,12 @@ fn diff_command(
 ) -> Result<(Command, bool)> {
     let work = matches!(
         comparison.request,
-        Review::Worktree(WorktreeMode::Unstaged | WorktreeMode::Combined | WorktreeMode::Untracked)
+        Review::Worktree(
+            WorktreeMode::Unstaged
+                | WorktreeMode::Combined
+                | WorktreeMode::CombinedWithUntracked
+                | WorktreeMode::Untracked
+        )
     );
     let (mut cmd, filters) = if work {
         worktree_command(root)?

@@ -342,6 +342,37 @@ fn history_search_is_literal_bounded_and_cancelable() {
 }
 
 #[test]
+fn net_working_comparison_can_include_untracked_without_staging_or_losing_moves() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, ".gitignore", "ignored*\n");
+    save(root, "before.md", "old name\n");
+    save(root, "edit.md", "first\n");
+    run(root, &["mv", "before.md", "after.md"]);
+    fs::write(root.join("edit.md"), "second\n").unwrap();
+    fs::write(root.join("new [1].md"), "untracked body\n").unwrap();
+    fs::write(root.join("ignored.md"), "hidden\n").unwrap();
+    let before = fs::read(root.join(".git/index")).unwrap();
+    let tracked = wip(root, WorktreeMode::Combined);
+    assert_eq!(tracked.files.len(), 2);
+    assert!(tracked.files.iter().any(|f| f.status == 'R'));
+    let all = wip(root, WorktreeMode::CombinedWithUntracked);
+    assert_eq!(all.from, tracked.from);
+    assert_eq!(all.files.len(), 3);
+    assert!(all.files.starts_with(&tracked.files));
+    let extra = &all.files[2];
+    assert_eq!(extra.status, '?');
+    assert_eq!(extra.path, "new [1].md");
+    assert!(
+        patch(root, &all, extra, false)
+            .unwrap()
+            .text
+            .contains("+untracked body")
+    );
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+}
+
+#[test]
 fn rename_blame_and_binary() {
     let dir = repo();
     let root = dir.path();

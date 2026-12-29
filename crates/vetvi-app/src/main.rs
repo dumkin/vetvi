@@ -366,7 +366,17 @@ impl Tab {
                     .strip_prefix("refs/remotes/")
                     .unwrap_or(destination)
             ),
-            Some(Review::Worktree(_)) => "Tracked changes".into(),
+            Some(Review::Worktree(Mode::Combined | Mode::CombinedWithUntracked)) => {
+                if self.head().is_some() {
+                    "HEAD → Working tree"
+                } else {
+                    "Empty tree → Working tree"
+                }
+                .into()
+            }
+            Some(Review::Worktree(Mode::Untracked)) => "Untracked files".into(),
+            Some(Review::Worktree(Mode::Unstaged)) => "Index → Working tree".into(),
+            Some(Review::Worktree(Mode::Staged)) => "HEAD → Index".into(),
             _ => format!("Commit   {}", short(&self.oid())),
         }
     }

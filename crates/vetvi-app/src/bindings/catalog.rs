@@ -437,6 +437,8 @@ pub const CATALOG: &[Command] = &[
     command("changes.amend", "Amend", COMMIT, "mod+shift+a"),
     command("changes.sign", "Sign commit", COMMIT, "mod+shift+j"),
     command("changes.all", "All tracked changes", REPO, ""),
+    command("changes.untracked", "Include untracked files", REPO, ""),
+    command("changes.submodules", "Include submodule changes", REPO, ""),
 
     // review
     command("review.resume", "Resume review", REPO, "mod+shift+e"),

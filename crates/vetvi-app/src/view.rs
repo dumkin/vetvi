@@ -786,7 +786,9 @@ impl Vetvi {
                                 ),
                         );
                     }
-                    if (!branch || cmp.from.is_some())
+                    if let Some(untracked) = t.combined_review() {
+                        details = details.child(self.working_scope(untracked, c, cx));
+                    } else if (!branch || cmp.from.is_some())
                         && cmp.push_state != Some(read::PushState::Unknown)
                     {
                         details =
