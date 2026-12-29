@@ -39,6 +39,7 @@ impl Direct {
                 }
             ))
             || !status.collisions.is_empty()
+            || !safety::independent_of_moves(op, status)
         {
             return None;
         }

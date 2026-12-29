@@ -289,6 +289,55 @@ fn large_selections_check_the_last_file() -> Result<()> {
 }
 
 #[test]
+fn unrelated_move_allows_direct_files_and_hunks_but_keeps_the_index_guard() -> Result<()> {
+    if !isolated(Some(
+        "unrelated_move_allows_direct_files_and_hunks_but_keeps_the_index_guard",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("usage notes", "preserve me\n", "base");
+    r.commit("settings", "old\n", "settings");
+    fs::create_dir(root.join("docs"))?;
+    r.git(&["mv", "usage notes", "docs/tour page"]);
+    let tree = r.git(&["write-tree"]);
+    fs::write(root.join("settings"), "new\n")?;
+    let stage = || Stage(vec!["settings".into()]);
+    let unstage = || Unstage(vec!["settings".into()]);
+    let status = apply(&r, stage())?;
+    assert_eq!(r.git(&["show", ":settings"]), "new");
+    assert!(
+        status.files.iter().any(
+            |f| f.path == "docs/tour page" && f.original_path.as_deref() == Some("usage notes")
+        )
+    );
+    for path in ["docs", "docs/tour page", "usage notes"] {
+        assert!(Direct::new(&Unstage(vec![path.into()]), &status).is_none());
+    }
+    apply(&r, unstage())?;
+    assert_eq!(r.git(&["write-tree"]), tree);
+    let chunk = change_chunks(root, Path::new("settings"), ChangeKind::Stage)?.remove(0);
+    apply(
+        &r,
+        Partial {
+            chunk,
+            lines: vec![],
+        },
+    )?;
+    assert_eq!(r.git(&["show", ":settings"]), "new");
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert_eq!(r.git(&["write-tree"]), tree);
+    let stale = request(&r, stage())?;
+    fs::write(root.join("docs/tour page"), "new contents\n")?;
+    r.git(&["add", "docs/tour page"]);
+    let changed = r.git(&["write-tree"]);
+    assert!(stale.run(&read::locate(root)?, || Ok(())).is_err());
+    assert_eq!(r.git(&["write-tree"]), changed);
+    Ok(())
+}
+
+#[test]
 fn renamed_files_and_filters_match_a_fresh_read() -> Result<()> {
     if !isolated(Some("renamed_files_and_filters_match_a_fresh_read")) {
         return Ok(());

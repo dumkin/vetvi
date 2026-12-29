@@ -729,6 +729,37 @@ fn name_key(path: &Path) -> Cow<'_, str> {
     }
 }
 
+// The staged proof can verify an R100 pair, but splitting the pair itself
+// (including by selecting a parent folder) still warrants review. Use the
+// same conservative spelling rules as the collision checks.
+pub(super) fn independent_of_moves(op: &Operation, status: &crate::read::Status) -> bool {
+    let mut moves = status
+        .files
+        .iter()
+        .filter(|f| f.original_path.is_some())
+        .peekable();
+    if moves.peek().is_none() {
+        return true;
+    }
+    if !op.index_only() {
+        return false;
+    }
+    let selected: HashSet<_> = paths(op)
+        .into_iter()
+        .map(|p| PathBuf::from(name_key(p).as_ref()))
+        .collect();
+    moves.all(|file| {
+        let (Ok(path), Ok(Some(old))) = (file.path_buf(), file.original_path_buf()) else {
+            return false;
+        };
+        [path, old].iter().all(|path| {
+            Path::new(name_key(path).as_ref())
+                .ancestors()
+                .all(|p| !selected.contains(p))
+        })
+    })
+}
+
 fn groups(root: &Path, paths: &[PathBuf]) -> Result<Vec<Vec<PathBuf>>> {
     // A content edit usually leaves every index path unchanged. Reuse only
     // the fact that no two prefixes had different spellings for the same key.

@@ -452,7 +452,11 @@ impl Plan {
             self.op,
             Operation::Checkout { .. } | Operation::CreateBranch { switch: true, .. }
         ) || status.files.is_empty();
-        Ok(self.direct && clean && status.staged_proof.is_some() && status.collisions.is_empty())
+        Ok(self.direct
+            && clean
+            && status.staged_proof.is_some()
+            && status.collisions.is_empty()
+            && safety::independent_of_moves(&self.op, status))
     }
 }
 

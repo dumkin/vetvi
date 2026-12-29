@@ -547,21 +547,75 @@ impl StatusFile {
     }
 }
 
+// The writer asks for --no-renames to verify each path independently. Expand
+// an exact, clean file move into the same two records without decoding paths.
+// Copies, edits, type changes and gitlinks still need an explicit preview.
+fn exact_move(row: &[u8], old: &[u8]) -> Option<[Vec<u8>; 2]> {
+    let mut fields = row.strip_prefix(b"2 R. N... ")?.splitn(7, |&b| b == b' ');
+    let mode = fields.next()?;
+    if !matches!(mode, b"100644" | b"100755") || fields.next()? != mode || fields.next()? != mode {
+        return None;
+    }
+    let oid = fields.next()?;
+    if !matches!(oid.len(), 40 | 64) || fields.next()? != oid || fields.next()? != b"R100" {
+        return None;
+    }
+    let new = fields.next()?;
+    if new.is_empty() || old.is_empty() || new == old {
+        return None;
+    }
+    let zero = &[b'0'; 64][..oid.len()];
+    let deleted = [
+        b"1 D. N... ".as_slice(),
+        mode,
+        b" 000000 000000 ",
+        oid,
+        b" ",
+        zero,
+        b" ",
+        old,
+    ]
+    .concat();
+    let added = [
+        b"1 A. N... 000000 ".as_slice(),
+        mode,
+        b" ",
+        mode,
+        b" ",
+        zero,
+        b" ",
+        oid,
+        b" ",
+        new,
+    ]
+    .concat();
+    Some([deleted, added])
+}
+
 // The same staged paths can acquire new object IDs while the editor is open.
-// Compare the actual porcelain records before offering a direct commit.
-// The write snapshot disables rename detection, so keep previews for renames.
+// Compare full NUL-delimited records, including both sides of an exact move.
 pub(crate) fn staged_proof(bytes: &[u8]) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    for field in bytes.split(|&c| c == 0) {
+    use std::borrow::Cow;
+    let mut records = Vec::new();
+    let mut fields = bytes.split(|&c| c == 0);
+    while let Some(field) = fields.next() {
         match field {
             [b'1', b' ', x, ..] if *x != b'.' => {
-                hash.update(field);
-                hash.update([0]);
+                records.push(Cow::Borrowed(field));
             }
-            [b'2' | b'u', ..] => return None,
+            [b'2', ..] => {
+                records.extend(exact_move(field, fields.next()?)?.map(Cow::Owned));
+            }
+            [b'u', ..] => return None,
             _ => {}
         }
+    }
+    records.sort_unstable();
+    let mut hash = Sha256::new();
+    for record in records {
+        hash.update(record);
+        hash.update([0]);
     }
     Some(hash.finalize().into())
 }
