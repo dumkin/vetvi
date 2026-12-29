@@ -710,31 +710,6 @@ impl Vetvi {
         self.prepare(op, w, cx);
         Ok(())
     }
-    pub(super) fn commit_list(
-        &mut self,
-        title: &'static str,
-        r: Result<Vec<Commit>>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match r {
-            Ok(items) => self.list(
-                title,
-                items
-                    .into_iter()
-                    .map(|c| {
-                        (
-                            format!("{}    {}    {}", short(&c.oid), c.subject, c.author),
-                            Action::Go(c.oid),
-                        )
-                    })
-                    .collect(),
-                w,
-                cx,
-            ),
-            Err(e) => self.message = e.to_string(),
-        }
-    }
     fn prepare(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         self.plan_action(op, false, w, cx);
     }
@@ -2075,6 +2050,9 @@ impl Vetvi {
                     self.return_to_list(w, cx);
                 }
             }
+            "Next file" | "Previous file" if self.t.trail.is_some() => {
+                self.step_version(k == "Next file", w, cx);
+            }
             "Next file" | "Previous file" if self.t.reader.continuous.is_some() => {
                 self.list_step(if k == "Next file" { 1 } else { -1 }, true);
             }
@@ -2393,6 +2371,7 @@ impl Vetvi {
             "Unreviewed" => self.progress_filter(progress::Filter::Unread, w, cx),
             "Changed since review" => self.progress_filter(progress::Filter::Changed, w, cx),
             "Stop locating" => self.t.stop_jump(),
+            "Back to graph" | "Back" if self.t.trail.is_some() => self.close_file_history(w, cx),
             "Back to graph" if self.t.history.busy() => self.t.stop_jump(),
             "Back to graph" => {
                 self.t.reader.return_list = None;
@@ -3075,7 +3054,8 @@ impl Vetvi {
                     );
                 }
             }
-            "File history" | "Blame line" => self.source_history(k, w, cx),
+            "File history" => self.file_history(self.t.file, w, cx),
+            "Blame line" => self.blame_line(w, cx),
             "Copy SHA" => self.action(Action::Copy(oid), w, cx),
             "Copy original path" => {
                 if let Some(path) = self.t.item().and_then(|item| self.t.previous_path(item)) {

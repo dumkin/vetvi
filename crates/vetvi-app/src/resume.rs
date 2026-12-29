@@ -209,6 +209,9 @@ impl Vetvi {
         self.save_bookmark();
     }
     pub fn save_bookmark(&mut self) -> Option<Bookmark> {
+        if self.t.trail.is_some() {
+            return None;
+        }
         let c = self.t.comparison.as_ref()?;
         if self.t.key.is_empty()
             || matches!(c.request, Review::Worktree(_) | Review::Selection { .. })

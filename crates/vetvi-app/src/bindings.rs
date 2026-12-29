@@ -206,6 +206,7 @@ impl Vetvi {
             None => match self.t.focus {
                 Focus::Graph => GRAPH,
                 Focus::Refs => REFS,
+                Focus::Files if self.t.trail.is_some() => REVIEW_DIFF,
                 Focus::Files if self.t.working => WORKINGFILES,
                 Focus::Files => INSPECTOR,
                 Focus::Diff if self.t.working => WORKINGDIFF,

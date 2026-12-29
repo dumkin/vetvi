@@ -24,6 +24,7 @@ mod rebase;
 mod resize;
 pub(crate) use resize::StagingSplit;
 mod staging;
+mod versions;
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use vetvi_core::graph::{Lane, Node};
@@ -443,6 +444,9 @@ impl Vetvi {
             } else {
                 c.edge
             }));
+        if let Some(trail) = &t.trail {
+            return panel.child(self.history_panel(trail, c, cx));
+        }
         if t.linked.is_none()
             && let Some(op) = &t.ongoing
         {
@@ -1204,7 +1208,13 @@ impl Vetvi {
                     .a11y_disabled(t.stale),
             );
         }
-        head = head.child(tool("x", "", "Back to graph", c, cx).aria_label("Close diff"));
+        head = head.child(
+            tool("x", "", "Back to graph", c, cx).aria_label(if t.trail.is_some() {
+                "Close file history"
+            } else {
+                "Close diff"
+            }),
+        );
         let mode = item.and_then(|f| f.mode);
         let (from, to) = if t.collision
             && let Some(f) = &t.patch_file
@@ -1476,6 +1486,11 @@ impl Vetvi {
             );
         }
         let Some(p) = &t.patch else {
+            if t.trail.is_some() && !t.review_loading && t.files.is_empty() {
+                return container.child(div().p_4().child(
+                    "This revision has no available diff. Select another version or press Esc.",
+                ));
+            }
             if t.working && !t.diff.lines.is_empty() {
                 return container.child(self.patch_rows(width, c, cx));
             }

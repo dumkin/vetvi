@@ -9,6 +9,7 @@ mod diagnostics;
 mod drafts;
 mod explorer;
 mod external;
+mod file_history;
 mod health;
 mod inspector;
 mod instance;
@@ -140,6 +141,7 @@ struct Tab {
     after_index: Option<commands::AfterIndex>,
     pending_index: Option<pending_index::PendingIndex>,
     request: Option<Review>,
+    trail: Option<Box<file_history::Trail>>,
     comparison: Option<Arc<Comparison>>,
     updates: revision::Updates,
     review_loading: bool,
@@ -314,7 +316,9 @@ impl Tab {
         self.files.get(self.file)
     }
     fn status_file(&self) -> Option<&read::StatusFile> {
-        let item = self.item()?;
+        self.status_for(self.item()?)
+    }
+    fn status_for(&self, item: &FileItem) -> Option<&read::StatusFile> {
         if let Some(linked) = &self.linked {
             linked.status.files.get(item.index)
         } else if self.working {

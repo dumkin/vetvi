@@ -44,6 +44,7 @@ impl Vetvi {
         std::mem::take(&mut self.reads.stats).cancel();
     }
     pub fn next_review(&mut self) {
+        self.t.trail = None;
         self.visits.cancel_restore();
         self.leave_index_preview();
         self.review_seq += 1;

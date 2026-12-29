@@ -551,6 +551,12 @@ impl Vetvi {
             return false;
         }
         match action {
+            Action::Run("File history") => {
+                // Leave the visible file intact until history opens. Esc
+                // needs to restore its side, full-file mode and viewport.
+                self.file_history(target.index, w, cx);
+                return false;
+            }
             Action::Run("Copy original path") => {
                 if let Some(path) = self.t.previous_path(&target.item) {
                     self.action(Action::Copy(path.to_owned()), w, cx);

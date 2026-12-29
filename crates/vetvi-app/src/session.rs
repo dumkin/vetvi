@@ -1356,6 +1356,9 @@ impl Vetvi {
                             s.t.recent_commits.remember(d, &c);
                         }
                         s.install_comparison(c, w, cx);
+                        if s.t.trail.is_some() {
+                            s.show_version_file(w, cx);
+                        }
                         if let Some(selection) = selection {
                             selection.follow(s, w, cx);
                         }

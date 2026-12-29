@@ -322,8 +322,8 @@ impl Tab {
     // The index can already contain a move that does not exist in HEAD
     // yet. This also applies to subsequent edits on the unstaged side.
     fn working_history_path(&self) -> Option<&[u8]> {
-        let f = self.status_file()?;
-        Some(f.raw_original_path.as_deref().unwrap_or(&f.raw_path))
+        self.status_file()?;
+        self.history_start(self.item()?).map(|(_, path)| path)
     }
 
     pub fn attribution(&self, split: bool) -> Option<&Attribution> {
@@ -334,12 +334,10 @@ impl Tab {
     }
 }
 impl Vetvi {
-    pub fn source_history(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn blame_line(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let t = &self.t;
         let Some(item) = t.item() else { return };
-        let annotate = name == "Blame line";
-        if annotate
-            && let Some(a) = t.attribution(self.split)
+        if let Some(a) = t.attribution(self.split)
             && let Some(commit) = &a.commit
         {
             self.jump(commit.oid.clone(), w, cx);
@@ -352,31 +350,7 @@ impl Vetvi {
             .filter(|_| t.viewing)
             .or_else(|| t.comparison.as_ref().and_then(|c| c.files.get(item.index)))
         else {
-            if annotate {
-                self.message = "Open a file and choose a source line first.".into();
-                return;
-            }
-            let (root, key) = t.source_root();
-            if !self.db.trusted(root, key) {
-                return;
-            }
-            let root = root.to_owned();
-            let path = t
-                .working_history_path()
-                .unwrap_or(item.path.as_bytes())
-                .to_vec();
-            let seq = self.review_seq;
-            self.read_worker(
-                &self.reads.review,
-                w,
-                cx,
-                move || read::file_history_bytes(&root, "HEAD", &path, 500),
-                move |s, r, w, cx| {
-                    if s.review_seq == seq {
-                        s.commit_list(name, r, w, cx)
-                    }
-                },
-            );
+            self.message = "Open a file and choose a source line first.".into();
             return;
         };
         let (root, key) = t.source_root();
@@ -394,27 +368,6 @@ impl Vetvi {
             .as_ref()
             .and_then(|c| if old { c.from.clone() } else { c.to.clone() });
         let seq = self.patch_seq;
-        if !annotate {
-            self.read_worker(
-                &self.reads.patch,
-                w,
-                cx,
-                move || {
-                    read::file_history_bytes(
-                        &root,
-                        revision.as_deref().unwrap_or("HEAD"),
-                        &path,
-                        500,
-                    )
-                },
-                move |s, r, w, cx| {
-                    if s.patch_seq == seq {
-                        s.commit_list(name, r, w, cx)
-                    }
-                },
-            );
-            return;
-        }
         let Some(text) = source::code(&t.diff, self.split, t.cursor, t.right) else {
             self.message = "Choose a source line to see who changed it.".into();
             return;
@@ -493,6 +446,7 @@ mod tests {
         assert_eq!(t.previous_path(&t.files[0]), None);
         assert_eq!(t.previous_path(&t.files[1]), Some("old/start.png"));
         for i in 0..2 {
+            assert_eq!(t.history_start(&t.files[i]).unwrap().1, b"old/start.png");
             t.file = i;
             assert_eq!(t.working_history_path().unwrap(), b"old/start.png");
         }

@@ -348,7 +348,8 @@ impl Tab {
     }
 
     pub fn can_read_list(&self) -> bool {
-        !self.stale
+        self.trail.is_none()
+            && !self.stale
             && !self.collision
             && !self.review_loading
             && self.pending_index.is_none()

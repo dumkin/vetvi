@@ -282,6 +282,9 @@ impl Tab {
     }
 
     pub(crate) fn command_oid(&self) -> Option<&str> {
+        if let Some(trail) = &self.trail {
+            return Some(&trail.current().commit.oid);
+        }
         if self.focus != Focus::Refs {
             return Some(&self.commits.get(self.row)?.oid);
         }

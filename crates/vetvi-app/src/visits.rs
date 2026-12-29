@@ -354,13 +354,16 @@ impl Vetvi {
                 }
             })
     }
-    fn visit(&self) -> Visit {
+    pub(crate) fn visit(&self) -> Visit {
         let t = &self.t;
         Visit {
             root: t.path.clone(),
             key: t.key.clone(),
             branch: t.branch(),
-            oid: t.oid(),
+            oid: t
+                .trail
+                .as_ref()
+                .map_or_else(|| t.oid(), |trail| trail.current().commit.oid.clone()),
             request: t.request.clone(),
             working: t.working,
             linked: t.linked.as_ref().map(|p| p.work.clone()),
@@ -461,7 +464,7 @@ impl Vetvi {
         true
     }
 
-    fn display_visit(&mut self, point: Visit, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn display_visit(&mut self, point: Visit, w: &mut Window, cx: &mut Context<Self>) {
         self.leave_file_view();
         self.finder = None;
         self.t.stop_jump();

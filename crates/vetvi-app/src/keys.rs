@@ -506,6 +506,9 @@ impl Vetvi {
                     self.t.right = right;
                 }
             }
+            Horizontal { .. } if self.t.trail.is_some() && self.t.focus == Focus::Files => {
+                self.t.focus = Focus::Diff;
+            }
             Horizontal { right, .. } if matches!(self.t.focus, Focus::Files | Focus::Refs) => {
                 self.tree_arrow(right, w, cx)
             }
@@ -585,6 +588,11 @@ impl Vetvi {
                         ex.row = next(ex.row, ex.rows.len());
                         ex.scroll.scroll_to_item(ex.row, ScrollStrategy::Nearest);
                     }
+                    Focus::Files if self.t.trail.is_some() => {
+                        if let Some(history) = &mut self.t.trail {
+                            history.move_cursor(delta);
+                        }
+                    }
                     Focus::Files => {
                         self.t.work_resume = None;
                         let ex = &mut self.t.explorer;
@@ -622,6 +630,11 @@ impl Vetvi {
                 Focus::Refs => {
                     if let Some(a) = self.t.nav_action(self.t.explorer.row) {
                         self.action(a, w, cx)
+                    }
+                }
+                Focus::Files if self.t.trail.is_some() => {
+                    if let Some(history) = &self.t.trail {
+                        self.show_version(history.cursor, w, cx);
                     }
                 }
                 Focus::Files => match self.t.explorer.files.get(self.t.explorer.pos) {
