@@ -1,6 +1,129 @@
 use super::*;
 use explorer::Kind;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BranchIntent {
+    Locate,
+    Open(PathBuf),
+    Checkout,
+}
+
+#[derive(Clone)]
+pub struct BranchChoice {
+    pub index: usize,
+    pub intent: BranchIntent,
+    pub name: String,
+    kind: RefKind,
+    oid: String,
+}
+
+impl BranchChoice {
+    fn matches(&self, r: &Reference) -> bool {
+        self.kind == r.kind && self.name == r.name && self.oid == r.oid
+    }
+}
+
+impl Tab {
+    fn branch_intent(&self, r: &Reference, verified: bool) -> BranchIntent {
+        if !verified
+            || r.kind != RefKind::Local
+            || r.object_type != "commit"
+            || r.symbolic.is_some()
+            || self.branch_name() == Some(&r.name)
+        {
+            return BranchIntent::Locate;
+        }
+        let linked = self
+            .worktrees
+            .iter()
+            .find(|tree| tree.branch.as_ref() == Some(&r.name));
+        if let Some(path) = r
+            .worktree
+            .as_ref()
+            .or_else(|| linked.map(|tree| &tree.path))
+        {
+            if same_path(path, &self.path) || linked.is_some_and(|tree| tree.prunable || tree.bare)
+            {
+                return BranchIntent::Locate;
+            }
+            return BranchIntent::Open(path.clone());
+        }
+        if self.bare() || self.linked.is_some() || commands::ref_operation("Switch", r).is_none() {
+            return BranchIntent::Locate;
+        }
+        BranchIntent::Checkout
+    }
+    pub fn branch_choices(&self, verified: bool) -> Vec<(String, Action)> {
+        let mut entries = Vec::new();
+        for (index, r) in self
+            .refs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.symbolic.is_none())
+        {
+            let intent = self.branch_intent(r, verified);
+            let current = r.kind == RefKind::Local && self.branch_name() == Some(&r.name);
+            let (rank, verb, detail) = match &intent {
+                BranchIntent::Open(path) => (1, "Open", name(path)),
+                BranchIntent::Checkout => (2, "Checkout", "Local".into()),
+                BranchIntent::Locate if current => (0, "Locate", "Current".into()),
+                BranchIntent::Locate => (3, "Locate", format!("{:?}", r.kind)),
+            };
+            let hidden = if self.visible_ref(r) {
+                ""
+            } else {
+                " · hidden"
+            };
+            let label = format!(
+                "{verb}   ·   {}    {detail}    {}{hidden}",
+                r.name,
+                short(&r.oid)
+            );
+            let choice = BranchChoice {
+                index,
+                intent,
+                name: r.name.clone(),
+                kind: r.kind,
+                oid: r.oid.clone(),
+            };
+            entries.push((rank, (label, Action::FindBranch(choice))));
+        }
+        entries.sort_by_key(|(rank, _)| *rank);
+        entries.into_iter().map(|(_, item)| item).collect()
+    }
+}
+
+impl Vetvi {
+    pub fn choose_branch(
+        &mut self,
+        choice: BranchChoice,
+        locate: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss(w, cx);
+        let Some(reference) = self.t.refs.get(choice.index).filter(|r| choice.matches(r)) else {
+            self.message = "References changed. Choose the branch again.".into();
+            return;
+        };
+        if locate || choice.intent == BranchIntent::Locate {
+            self.action(Action::Ref(choice.index), w, cx);
+            return;
+        }
+        // Never turn an Open into a checkout if a linked worktree vanished
+        // while the user was typing.
+        if self.t.branch_intent(reference, !self.preview) != choice.intent {
+            self.message = "Worktrees changed. Choose the branch again.".into();
+            return;
+        }
+        match choice.intent {
+            BranchIntent::Open(path) => self.open(path, w, cx),
+            BranchIntent::Checkout => self.checkout_reference(choice.index, w, cx),
+            BranchIntent::Locate => unreachable!(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Nav {
     pub loaded: u8,
@@ -1152,6 +1275,36 @@ mod tests {
     fn index(t: &Tab, key: &str) -> usize {
         t.explorer.rows.iter().position(|r| r.key == key).unwrap()
     }
+    #[test]
+    fn branch_picker_opens_busy_branches_and_never_checks_out_a_remote_or_preview() {
+        use super::{Action, BranchIntent};
+        let mut t = fixture();
+        let mut status = read::Status::default();
+        status.branch = Some("feature.b".into());
+        t.status = Some(status);
+        t.worktrees[0].branch = Some("feature/b".into());
+        let entries = t.branch_choices(true);
+        let labels = entries
+            .iter()
+            .map(|e| e.0.split_whitespace().next().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Locate", "Open", "Checkout", "Locate", "Locate"]);
+        let Action::FindBranch(choice) = &entries[1].1 else {
+            panic!()
+        };
+        assert_eq!(choice.intent, BranchIntent::Open("agent/a".into()));
+        assert!(choice.matches(&t.refs[2]));
+        t.refs[2].oid = "updated".into();
+        assert!(!choice.matches(&t.refs[2]));
+        t.worktrees[0].prunable = true;
+        assert_eq!(t.branch_intent(&t.refs[2], true), BranchIntent::Locate);
+        assert!(
+            t.branch_choices(false)
+                .iter()
+                .all(|e| e.0.starts_with("Locate"))
+        );
+    }
+
     #[test]
     fn linked_worktree_preview_is_specific_to_the_known_revision() {
         let mut t = fixture();

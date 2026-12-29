@@ -295,6 +295,11 @@ impl Vetvi {
                 {
                     self.scroll_dialog(if k == "pagedown" { 18 } else { -18 });
                 }
+                "enter" if shift && matches!(self.menu, Some(Menu::List("Find branch"))) => {
+                    if let Some(&i) = self.filtered(cx).get(self.pick) {
+                        self.action(Action::LocateBranch(i), w, cx);
+                    }
+                }
                 "enter"
                     if (ctrl && !shift && !m.alt)
                         || matches!(

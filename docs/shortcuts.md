@@ -32,7 +32,8 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 
 ## Browse and review
 
-- **Ctrl+B** finds a branch. **Enter** locates the selection. **Ctrl+Enter** in the branches pane requests checkout. **Space** changes visibility, **S** solos, **Shift+S** stops soloing and **Shift+A** shows all.
+- **Ctrl+B** finds a branch. **Enter** runs the action shown next to it. **Open** goes to the worktree using the branch, **Checkout** switches branches in your current worktree and **Locate** jumps to the tip in the graph. **Shift+Enter** always locates the tip without switching.
+- In the branches pane, **Enter** locates a branch and **Ctrl+Enter** opens its worktree or requests checkout. **Space** changes visibility, **S** solos, **Shift+S** stops soloing and **Shift+A** shows all.
 - Use **Alt+1** and the arrows to highlight a branch. **F2** selects the new name for editing, **Ctrl+C** copies the tip ID and **Ctrl+Shift+B** starts a branch at that tip. These commands follow the highlighted row even before you press Enter. The command palette ranks exact titles first, so typing **Delete branch** selects the local action.
 - The confirmation bar starts on **Cancel**. Press **Tab** or **Left/Right** to choose a button, then **Enter** or **Space** to activate it. **D** toggles details. **Esc** cancels. **Ctrl+Enter** confirms the displayed action directly. Remote deletion and force push use the selected tracking branch and check its tip again before writing.
 - **J/K** or the arrows move by row. **Left** follows a first parent, **Alt+Down** chooses a parent and **Right** goes back or follows a child. **H** locates HEAD. **G** centers the lane.

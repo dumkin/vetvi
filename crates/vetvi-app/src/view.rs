@@ -1572,6 +1572,9 @@ impl Vetvi {
             }
             Menu::List(title) => {
                 accept = false;
+                if *title == "Find branch" {
+                    box_ui = box_ui.child(txt("Enter runs the action shown. Shift+Enter locates the tip in the graph.").text_color(rgb(c.muted)));
+                }
                 if matches!(*title, "Keyboard shortcuts" | "Assign shortcut") {
                     box_ui = box_ui
                         .child(
@@ -1622,7 +1625,8 @@ impl Vetvi {
                                                         s.shortcut_row(n, i, title, c, cx),
                                                     );
                                                 }
-                                                let label = &s.options.get(i)?.0;
+                                                let (label, action) = s.options.get(i)?;
+                                                let offer_locate = matches!(action, Action::FindBranch(choice) if choice.intent != crate::navigation::BranchIntent::Locate);
                                                 Some(
                                                     button(("choice", n), Action::Choose(i), c, cx)
                                                         .aria_label(label.clone())
@@ -1634,6 +1638,12 @@ impl Vetvi {
                                                         .h(px(32.))
                                                         .when(n == s.pick, |v| v.bg(rgb(c.select)))
                                                         .child(txt(label.clone()).flex_1())
+                                                        .when(offer_locate, |v| {
+                                                            v.child(button(("locate-branch", n), Action::LocateBranch(i), c, cx)
+                                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                                .text_color(rgb(c.link))
+                                                                .child("Locate"))
+                                                        })
                                                         .when(n == s.pick, |v| {
                                                             v.child(icon("corner-down-left"))
                                                         }),

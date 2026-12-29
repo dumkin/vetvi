@@ -18,6 +18,8 @@ pub enum Action {
     Open(PathBuf),
     Close(PathBuf),
     Ref(usize),
+    FindBranch(navigation::BranchChoice),
+    LocateBranch(usize),
     Checkout(usize),
     Go(String),
     File(usize),
@@ -146,7 +148,21 @@ fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Ve
                 .then_some(i)
         })
         .collect();
-    if rank {
+    if matches!(options.first(), Some((_, Action::FindBranch(_)))) {
+        hits.sort_by_cached_key(|&i| {
+            let Action::FindBranch(choice) = &options[i].1 else {
+                return 3;
+            };
+            let name = choice.name.to_lowercase();
+            if name == query {
+                0
+            } else if name.starts_with(&query) {
+                1
+            } else {
+                2
+            }
+        });
+    } else if rank {
         // An exact title must beat a token match, especially for "Delete
         // branch" vs "Delete remote branch". Preserve scope order on ties.
         hits.sort_by_cached_key(|&i| {
@@ -1474,6 +1490,12 @@ impl Vetvi {
             Action::Folder(key) => self.t.folder(key, self.tree),
             Action::Go(oid) => self.jump(oid, w, cx),
             Action::Checkout(i) => self.checkout_reference(i, w, cx),
+            Action::FindBranch(choice) => self.choose_branch(choice, false, w, cx),
+            Action::LocateBranch(i) => {
+                if let Some((_, Action::FindBranch(choice))) = self.options.get(i).cloned() {
+                    self.choose_branch(choice, true, w, cx);
+                }
+            }
             Action::Ref(i) => {
                 self.expanded_refs = None;
                 self.t.reveal_reference(i);
@@ -2332,16 +2354,14 @@ impl Vetvi {
                 self.t.offset =
                     (self.t.offset + 1).min(self.t.graph.width().saturating_sub(self.lanes))
             }
-            "Find branch" | "Branch labels" => self.list(
+            "Find branch" => self.list(k, self.t.branch_choices(!self.preview), w, cx),
+            "Branch labels" => self.list(
                 k,
                 self.t
                     .refs
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| {
-                        r.symbolic.is_none()
-                            && (k == "Find branch" || r.oid == oid && self.t.visible_ref(r))
-                    })
+                    .filter(|(_, r)| r.symbolic.is_none() && r.oid == oid && self.t.visible_ref(r))
                     .map(|(i, r)| {
                         let state = if self.t.visible_ref(r) {
                             ""
