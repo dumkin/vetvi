@@ -5,7 +5,7 @@ use gpui_kit::base::A11yDisabledExt;
 
 impl Vetvi {
     pub(super) fn work_heading(&self, st: &read::Status, c: Paint) -> Div {
-        let n = st.files.len();
+        let n = self.t.work_count(st);
         let branch = self.t.branch();
         line()
             .px_2()

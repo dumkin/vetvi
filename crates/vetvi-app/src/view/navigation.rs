@@ -426,7 +426,7 @@ impl Vetvi {
             .t
             .status
             .as_ref()
-            .map(|s| s.files.len().to_string())
+            .map(|s| self.t.work_count(s).to_string())
             .unwrap_or_default();
         let (visible, total) = self.t.explorer.refs;
         let caption = self.t.solo_caption();

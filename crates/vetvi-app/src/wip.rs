@@ -20,10 +20,8 @@ pub struct Preview {
 
 impl Work {
     pub fn new(path: &Path, root: &Path, key: &str, status: &read::Status) -> Self {
-        // Porcelain provides one record per path. A partially staged file can
-        // have two rows in the inspector but must count only once in WIP.
         let mut changes = explorer::Changes::default();
-        for f in &status.files {
+        for f in status.changed_paths() {
             changes.add(if f.conflict {
                 'U'
             } else if f.staged() && matches!(f.worktree, '.' | 'M') {
@@ -41,7 +39,7 @@ impl Work {
                 .branch
                 .clone()
                 .unwrap_or_else(|| "Detached HEAD".into()),
-            count: status.files.len(),
+            count: changes.total(),
             conflicts: status.files.iter().filter(|f| f.conflict).count(),
             changes,
         }
@@ -98,6 +96,26 @@ impl Tab {
 
     pub fn current_work(&self) -> Option<&Work> {
         self.work.get(&self.path).filter(|work| work.count > 0)
+    }
+
+    pub fn work_count(&self, status: &read::Status) -> usize {
+        self.work
+            .get(&self.path)
+            .map_or_else(|| status.changed_paths().count(), |w| w.count)
+    }
+
+    pub fn preview_summary(&self) -> (String, explorer::Changes) {
+        let (count, changes) = self
+            .linked
+            .as_ref()
+            .map_or((self.files.len(), self.explorer.changes), |preview| {
+                (preview.work.count, preview.work.changes)
+            });
+        let mut label = format!("{count} {}", if count == 1 { "file" } else { "files" });
+        if self.linked.is_some() {
+            label.push_str(&format!(" · {} staged", self.explorer.staged));
+        }
+        (label, changes)
     }
 
     /// Status and history arrive independently. Reserve a lane before laying
@@ -339,6 +357,49 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn linked_preview_counts_paths_and_keeps_both_sides_actionable() {
+        let mut status = read::Status::default();
+        for (path, index, worktree) in [
+            ("edited", 'M', 'M'),
+            ("back", 'D', '.'),
+            ("back", '?', '?'),
+            ("Back", '?', '?'),
+        ] {
+            status.files.push(read::StatusFile {
+                raw_path: path.as_bytes().to_vec(),
+                path: path.into(),
+                original_path: None,
+                raw_original_path: None,
+                index,
+                worktree,
+                conflict: false,
+            });
+        }
+        let root = std::path::Path::new("checkout");
+        let work = Work::new(root, root, "id", &status);
+        assert_eq!(work.count, 3);
+        assert_eq!(crate::projects::Summary::from(&status).dirty, 3);
+        assert_eq!(crate::navigation::summary(&status), "3 changed");
+        let mut t = Tab {
+            files: Tab::working_files(&status),
+            linked: Some(super::Preview { work, status }),
+            ..Tab::default()
+        };
+        t.build_files(true);
+        assert_eq!(t.files.len(), 5);
+        let (summary, changes) = t.preview_summary();
+        assert_eq!(summary, "3 files · 2 staged");
+        assert_eq!(
+            changes.groups().collect::<Vec<_>>(),
+            [
+                (Change::Modified, 1),
+                (Change::Added, 1),
+                (Change::Deleted, 1)
+            ]
+        );
+    }
+
     #[test]
     fn late_status_replays_the_graph_only_when_the_base_changes() {
         let mut tab = Tab {

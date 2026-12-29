@@ -456,6 +456,7 @@ impl Vetvi {
                     );
                 }
             } else if t.linked.is_none() && !st.files.is_empty() {
+                let files = t.work_count(st);
                 panel = panel.child(
                     button_base("view-working-changes", Action::Run("Working tree"), c, cx)
                         .aria_label("View working tree changes")
@@ -468,8 +469,8 @@ impl Vetvi {
                         .child(
                             txt(format!(
                                 "{} {}",
-                                st.files.len(),
-                                if st.files.len() == 1 {
+                                files,
+                                if files == 1 {
                                     "changed file"
                                 } else {
                                     "changed files"
@@ -868,21 +869,18 @@ impl Vetvi {
                 .child(self.commit_area(room.clamp(52., 88.), c, cx));
         }
         let pending_files = t.pending_files(self.preview);
+        let (total, changes) = t.preview_summary();
         let count = if pending_files.is_some() {
             String::new()
         } else if t.progress.reviewed == 0 && t.progress.changed == 0 {
-            format!(
-                "{} {}",
-                t.files.len(),
-                if t.files.len() == 1 { "file" } else { "files" }
-            )
+            total
         } else {
             format!("{} / {} reviewed", t.progress.reviewed, t.files.len())
         };
-        if pending_files.is_none() && t.explorer.changes.total() > 0 {
-            let description = changes::description(t.explorer.changes, c);
+        if pending_files.is_none() && changes.total() > 0 {
+            let description = changes::description(changes, c);
             panel = panel.child(
-                changes::summary(t.explorer.changes, width - 18., c)
+                changes::summary(changes, width - 18., c)
                     .id("change-summary")
                     .aria_label(description.clone())
                     .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))

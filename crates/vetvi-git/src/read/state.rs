@@ -490,6 +490,22 @@ pub struct Status {
 }
 
 impl Status {
+    /// Count each destination once in a summary, but keep the original
+    /// entries for file actions. A staged deletion followed by recreating
+    /// the path produces both a D record and an untracked record. The
+    /// deletion describes the next commit, even when the file is back.
+    pub fn changed_paths(&self) -> impl Iterator<Item = &StatusFile> {
+        let deleted = self
+            .files
+            .iter()
+            .filter(|f| f.index == 'D' && !f.conflict)
+            .map(|f| f.raw_path.as_slice())
+            .collect::<HashSet<_>>();
+        self.files
+            .iter()
+            .filter(move |f| !f.untracked() || !deleted.contains(f.raw_path.as_slice()))
+    }
+
     pub fn same_changes(&self, other: &Self) -> bool {
         self.files == other.files
             && self.staged_proof == other.staged_proof

@@ -437,7 +437,7 @@ pub(crate) fn summary(status: &read::Status) -> String {
     if conflicts > 0 {
         conflict_count(conflicts)
     } else if !status.files.is_empty() {
-        format!("{} changed", status.files.len())
+        format!("{} changed", status.changed_paths().count())
     } else if status.filters_disabled {
         "Filters off".into()
     } else {

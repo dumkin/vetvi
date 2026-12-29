@@ -20,7 +20,7 @@ impl From<&read::Status> for Summary {
                 .branch
                 .clone()
                 .unwrap_or_else(|| s.head.as_deref().map(short).unwrap_or_default().to_owned()),
-            dirty: s.files.len(),
+            dirty: s.changed_paths().count(),
             conflicts: s.files.iter().filter(|f| f.conflict).count(),
             ahead: s.ahead,
             behind: s.behind,
