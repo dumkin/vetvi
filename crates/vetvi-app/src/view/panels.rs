@@ -27,7 +27,8 @@ impl Vetvi {
         let summary = format!("From {} · {}\n{}", point.name, point.oid, edit.subject);
         let source = line()
             .id("branch-source")
-            .flex_1()
+            .role(Role::Label)
+            .when(width >= 960., |v| v.max_w(px((width - 555.).min(560.))))
             .min_w_0()
             .gap_2()
             .aria_label(summary.clone())
@@ -83,6 +84,7 @@ impl Vetvi {
             .px_3()
             .py_1()
             .when(width < 960., |row| row.flex_col().items_start())
+            .when(width >= 960., |row| row.justify_center())
             .bg(rgb(c.panel))
             .border_b_1()
             .border_color(rgb(c.edge))

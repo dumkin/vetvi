@@ -129,6 +129,37 @@ pub(super) fn ref_operation(command: &str, r: &Reference) -> Option<Op> {
     }
 }
 
+// Only replace known, unqualified success messages. A warning about a
+// concurrent checkout, incomplete refresh or journal failure must stay visible.
+fn branch_success(op: &Op, output: &str) -> Option<String> {
+    let target = match (op, output.trim()) {
+        (
+            Op::Switch(name)
+            | Op::Checkout {
+                name, track: None, ..
+            },
+            "switch completed",
+        ) => format!("Switched to {name}"),
+        (
+            Op::CreateBranch {
+                name, switch: true, ..
+            },
+            "switch completed",
+        ) => format!("Created and switched to {name}"),
+        (
+            Op::CreateBranch {
+                name,
+                switch: false,
+                ..
+            },
+            "branch completed",
+        ) => format!("Created branch {name}"),
+        (Op::RenameBranch { new, .. }, "branch completed") => format!("Renamed branch to {new}"),
+        _ => return None,
+    };
+    Some(target)
+}
+
 fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Vec<usize> {
     let query = query
         .split_whitespace()
@@ -1047,7 +1078,9 @@ impl Vetvi {
                 } else {
                     output
                 };
-                if undoable && (index_only || matches!(op, Op::Commit { .. })) {
+                let success = branch_success(&op, &self.message);
+                if undoable && (index_only || success.is_some() || matches!(op, Op::Commit { .. }))
+                {
                     let label = match &op {
                         Op::Undo | Op::Redo => self.message.clone(),
                         Op::Stage(paths) | Op::Unstage(paths) => {
@@ -1071,7 +1104,7 @@ impl Vetvi {
                                 n => format!("{name} {n} lines"),
                             }
                         }
-                        _ => format!("{} completed", op.kind()),
+                        _ => success.unwrap_or_else(|| format!("{} completed", op.kind())),
                     };
                     self.message.clear();
                     self.undo_notice = Some(UndoNotice {
@@ -3022,6 +3055,24 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Action, filtered_options};
+
+    #[test]
+    fn ordinary_switch_uses_brief_feedback_and_keeps_all_warnings_visible() {
+        let switch = super::Op::Switch("team/one".to_string());
+        let done = "switch completed";
+        assert_eq!(
+            super::branch_success(&switch, done).as_deref(),
+            Some("Switched to team/one")
+        );
+        assert!(super::branch_success(&switch, "switch completed\nUndo unavailable").is_none());
+        assert!(super::branch_success(&switch, "switch completed\nRefresh failed").is_none());
+        let tracking = super::Op::Checkout {
+            name: "one".into(),
+            track: Some("origin/one".into()),
+            tip: "abc".into(),
+        };
+        assert!(super::branch_success(&tracking, done).is_none());
+    }
 
     #[test]
     fn exact_command_precedes_a_remote_or_partial_match_in_help_and_palette() {
