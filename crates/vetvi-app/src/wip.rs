@@ -97,6 +97,16 @@ impl Tab {
     pub fn current_work(&self) -> Option<&Work> {
         self.work.get(&self.path).filter(|work| work.count > 0)
     }
+    pub fn unresolved_files(&self) -> usize {
+        self.work.get(&self.path).map_or_else(
+            || {
+                self.status
+                    .as_ref()
+                    .map_or(0, |s| s.files.iter().filter(|f| f.conflict).count())
+            },
+            |work| work.conflicts,
+        )
+    }
 
     pub fn work_count(&self, status: &read::Status) -> usize {
         self.work

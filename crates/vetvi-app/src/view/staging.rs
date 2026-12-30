@@ -1,7 +1,6 @@
 //! Pinned staging controls. Keep positions in one logical file tree so
 //! keyboard ranges and context menus can cross the two scroll viewports.
 use super::*;
-use gpui_kit::base::A11yDisabledExt;
 
 const SUBJECT_GUIDE: usize = 72;
 
@@ -17,6 +16,56 @@ fn subject_length(message: &str) -> usize {
 }
 
 impl Vetvi {
+    pub(super) fn operation_banner(&self, op: &str, c: Paint, cx: &Context<Self>) -> Div {
+        let count = self.t.unresolved_files();
+        let ready = self.t.status.is_some() && !self.preview && !self.t.stale;
+        let caption = if count > 0 {
+            format!(
+                "{op} in progress  ·  {}",
+                crate::navigation::conflict_count(count)
+            )
+        } else {
+            format!("{op} in progress")
+        };
+        let mut actions = line().gap_1();
+        if ready && count > 0 {
+            actions = actions.child(
+                btn("Resolve", "Resolve conflict", c, cx)
+                    .aria_label(format!(
+                        "Open unresolved file · {}",
+                        crate::navigation::conflict_count(count)
+                    ))
+                    .text_color(rgb(c.link)),
+            );
+        } else if ready && op != "am" {
+            actions = actions.child(btn("Continue", "Continue", c, cx).text_color(rgb(c.accent)));
+        } else if self.t.health.status.is_some() || self.t.stale {
+            actions = actions.child(btn("Refresh", "Refresh", c, cx));
+        } else if !ready {
+            actions = actions.child(txt("Checking files…").text_color(rgb(c.muted)));
+        }
+        if op == "am" {
+            actions = actions.child(txt("Finish git am in a terminal").text_color(rgb(c.muted)));
+        } else if ready {
+            actions = actions
+                .child(fill())
+                .when(op != "merge", |v| v.child(btn("Skip", "Skip", c, cx)))
+                .child(btn("Abort", "Abort", c, cx).text_color(rgb(c.red)));
+        }
+        col()
+            .bg(rgb(tint(c.panel, c.gold, 10)))
+            .p_2()
+            .gap_1()
+            .child(
+                line()
+                    .gap_2()
+                    .text_color(rgb(c.gold))
+                    .child(icon("git-merge"))
+                    .child(txt(caption)),
+            )
+            .child(actions)
+    }
+
     pub(super) fn working_scope(&self, untracked: bool, c: Paint, cx: &Context<Self>) -> Div {
         let nested = self.t.explorer.show_nested;
         let modules = &self.t.modules;
@@ -313,7 +362,14 @@ impl Vetvi {
             .overflow_hidden()
             .border_t_1()
             .border_color(rgb(c.edge))
-            .child(line().h(px(36.)).px_2().gap_2().child(heading).child(bulk));
+            .child(
+                line()
+                    .h(px(36.))
+                    .px_2()
+                    .gap_2()
+                    .child(heading)
+                    .when(count > 0 || t.unresolved_files() == 0, |v| v.child(bulk)),
+            );
         if pane.body.is_empty() && pane.header.is_some() {
             return area.flex_shrink_0();
         }
@@ -353,7 +409,14 @@ impl Vetvi {
             .gap_1()
             .h(px(28.))
             .child(icon("git-commit-horizontal"))
-            .child(txt("Commit").font_weight(FontWeight::SEMIBOLD))
+            .child(
+                txt(if t.ongoing.is_some() {
+                    "Changes"
+                } else {
+                    "Commit"
+                })
+                .font_weight(FontWeight::SEMIBOLD),
+            )
             .child(fill());
         if let Some(pending) = &t.pending_index {
             let (ex, files) = t.displayed_files(self.tree);
@@ -469,6 +532,14 @@ impl Vetvi {
             .pb_2()
             .pt_1();
         area = area.child(self.index_bar(c, cx));
+        // Continue uses the operation's existing message. Only an amend stop
+        // in a rebase can use the normal commit editor here.
+        if t.ongoing
+            .as_deref()
+            .is_some_and(|op| op != "rebase" || t.unresolved_files() > 0)
+        {
+            return area;
+        }
         if self.draft_key.is_some() {
             area = area.child(
                 div()

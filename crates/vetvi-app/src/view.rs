@@ -27,7 +27,7 @@ pub(crate) use resize::StagingSplit;
 mod staging;
 mod versions;
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{base::A11yDisabledExt, component::tooltip::Tooltip};
 use vetvi_core::graph::{Lane, Node};
 
 const TAB_BAR_HEIGHT: f32 = 36.;
@@ -451,18 +451,7 @@ impl Vetvi {
         if t.linked.is_none()
             && let Some(op) = &t.ongoing
         {
-            panel = panel.child(
-                col()
-                    .bg(rgb(tint(c.panel, c.gold, 12)))
-                    .p_2()
-                    .child(txt(format!("In progress · {op}")).text_color(rgb(c.gold)))
-                    .child(
-                        line()
-                            .child(btn("Continue", "Continue", c, cx))
-                            .when(op != "merge", |v| v.child(btn("Skip", "Skip", c, cx)))
-                            .child(btn("Abort", "Abort", c, cx)),
-                    ),
-            );
+            panel = panel.child(self.operation_banner(op, c, cx));
         }
         if let Some(st) = &t.status {
             if t.working {
@@ -1075,7 +1064,6 @@ impl Vetvi {
         panel
     }
     fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
-        use gpui_kit::base::A11yDisabledExt;
         if self.t.reader.continuous.is_some() {
             return self.continuous_view(width, c, cx);
         }
@@ -1839,7 +1827,7 @@ impl Vetvi {
                                                 && let Action::Run(title) = action
                                                 && let Some(reason) = s.t.operation_block(title)
                                             {
-                                                return Some(line().id(("choice", n))
+                                                return Some(div().id(("choice", n)).child(line().id(("blocked-choice", n))
                                                     .role(Role::Button)
                                                     .aria_label(format!("{label} · {reason}"))
                                                     .aria_selected(n == s.pick)
@@ -1848,7 +1836,7 @@ impl Vetvi {
                                                     .text_color(rgb(c.muted))
                                                     .child(icon("lock"))
                                                     .child(txt(label.clone()).flex_1())
-                                                    .child(txt(reason).text_size(px(12.))));
+                                                    .child(txt(reason).text_size(px(12.))).a11y_disabled(true)));
                                             }
                                                 let offer_locate = matches!(action, Action::FindBranch(choice) if choice.intent != crate::navigation::BranchIntent::Locate);
                                                 Some(
@@ -2081,7 +2069,10 @@ impl Render for Vetvi {
             .capture_key_up(cx.listener(|s, e: &KeyUpEvent, _, _| {
                 s.keys_down.remove(e.keystroke.key.as_str());
             }))
-            .capture_any_mouse_down(cx.listener(|s, _, _, cx| s.cancel_hints(cx)))
+            .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
+                s.t.conflict_arrival = resolution::Arrival::Idle;
+                s.cancel_hints(cx)
+            }))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 s.drag_code(e, w, cx);
                 if s.expanded_refs
@@ -2093,6 +2084,7 @@ impl Render for Vetvi {
                 }
             }))
             .on_scroll(cx.listener(|s, _, _, cx| {
+                s.t.conflict_arrival = resolution::Arrival::Idle;
                 if s.expanded_refs.take().is_some() {
                     cx.notify();
                 }

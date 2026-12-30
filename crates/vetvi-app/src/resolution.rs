@@ -4,6 +4,46 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::ops::Range;
 
+/// Only on the first visit. Any user input cancels the pending jump,
+/// including while the file versions are being read in the background.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Arrival {
+    #[default]
+    Idle,
+    Check,
+    Opening,
+}
+impl Arrival {
+    pub fn on_entry(mode: session::OpenMode, bare: bool, resuming_file: bool) -> Self {
+        if !bare
+            && (mode == session::OpenMode::Changes
+                || (!resuming_file
+                    && matches!(
+                        mode,
+                        session::OpenMode::Normal | session::OpenMode::Separate
+                    )))
+        {
+            Self::Check
+        } else {
+            Self::Idle
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Arrival;
+    use crate::session::OpenMode::*;
+    #[test]
+    fn conflict_arrival_respects_explicit_choices_and_resumed_files() {
+        assert_eq!(Arrival::on_entry(Normal, false, false), Arrival::Check);
+        assert_eq!(Arrival::on_entry(Normal, false, true), Arrival::Idle);
+        assert_eq!(Arrival::on_entry(Changes, false, true), Arrival::Check);
+        assert_eq!(Arrival::on_entry(Changes, true, false), Arrival::Idle);
+        assert_eq!(Arrival::on_entry(Join, false, false), Arrival::Idle);
+    }
+}
+
 #[derive(Default)]
 pub struct Source {
     text: String,
@@ -214,10 +254,42 @@ pub fn file_choices(file: Option<&read::StatusFile>) -> Vec<&'static str> {
 }
 
 impl Vetvi {
-    pub fn open_conflict(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn first_conflict(&mut self, automatic: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.stale || self.t.status.is_none() || self.t.unresolved_files() == 0 {
+            self.message = "Refresh the working tree to check for conflicts.".into();
+            return;
+        }
+        if !automatic && !self.t.working {
+            self.remember_visit();
+        }
+        self.show_changes(true, w, cx);
+        let Some(i) = self.t.files.iter().position(|f| f.conflict && !f.collision) else {
+            self.message = "Review conflicting paths before resolving files.".into();
+            return;
+        };
+        self.t.file = i;
+        self.t.explorer.clear_files();
+        self.t.show_file(self.tree);
+        self.t.reveal_file_row();
+        if let Some(path) = self.t.file_path() {
+            self.open_conflict(path, automatic, w, cx);
+        }
+    }
+
+    pub fn open_conflict(
+        &mut self,
+        path: PathBuf,
+        automatic: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let root = self.t.path.clone();
         let id = (self.ui_seq, self.review_seq);
-        self.message = "Reading conflict versions…".into();
+        if automatic {
+            self.t.conflict_arrival = Arrival::Opening;
+        } else {
+            self.message = "Reading conflict versions…".into();
+        }
         self.worker(
             w,
             cx,
@@ -229,15 +301,33 @@ impl Vetvi {
                 if id != (s.ui_seq, s.review_seq) {
                     return;
                 }
+                if automatic
+                    && (std::mem::take(&mut s.t.conflict_arrival) != Arrival::Opening
+                        || s.menu.is_some()
+                        || s.finder.is_some())
+                {
+                    return;
+                }
                 s.message.clear();
-                if Some(&path) != s.t.file_path().as_ref() || !s.t.working {
+                if Some(&path) != s.t.file_path().as_ref()
+                    || !s.t.working
+                    || !s.t.item().is_some_and(|f| f.conflict)
+                    || s.t.stale
+                {
                     return;
                 }
                 let doc = match result {
                     Ok(data) => data,
                     Err(e) => {
                         s.message = e.to_string();
-                        s.menu_commands("Resolve file", &file_choices(s.t.status_file()), w, cx);
+                        if !automatic {
+                            s.menu_commands(
+                                "Resolve file",
+                                &file_choices(s.t.status_file()),
+                                w,
+                                cx,
+                            );
+                        }
                         return;
                     }
                 };

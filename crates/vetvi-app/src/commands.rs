@@ -1422,6 +1422,7 @@ impl Vetvi {
         )
     }
     pub fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        self.t.conflict_arrival = resolution::Arrival::Idle;
         if self.t.bare() && a.requires_worktree() {
             self.message = Tab::BARE_HINT.into();
             return;
@@ -2977,6 +2978,12 @@ impl Vetvi {
                     self.message = "Open the worktree to resolve its conflicts.".into();
                     return;
                 }
+                if k == "Resolve conflict"
+                    && (!self.t.working || !self.t.item().is_some_and(|f| f.conflict))
+                {
+                    self.first_conflict(false, w, cx);
+                    return;
+                }
                 let Some(path) = self
                     .t
                     .file_path()
@@ -2986,7 +2993,7 @@ impl Vetvi {
                     return;
                 };
                 if k == "Resolve conflict" {
-                    self.open_conflict(path, w, cx);
+                    self.open_conflict(path, false, w, cx);
                 } else {
                     if k == "Resolve as deleted"
                         && let Some(editor) = &mut self.resolution

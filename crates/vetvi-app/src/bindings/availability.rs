@@ -43,6 +43,23 @@ impl Tab {
     pub fn operation_block(&self, title: &str) -> Option<String> {
         let op = self.ongoing.as_deref()?;
         let command = map::spec(title)?;
+        if op == "am"
+            && matches!(
+                command.id,
+                "operation.continue" | "operation.skip" | "operation.abort"
+            )
+        {
+            return Some("Finish git am in a terminal".into());
+        }
+        if command.id == "operation.continue" {
+            let count = self.unresolved_files();
+            if count != 0 {
+                return Some(format!(
+                    "Resolve {} first",
+                    crate::navigation::conflict_count(count)
+                ));
+            }
+        }
         let blocked = match command.group() {
             "branch" => command.requires_worktree() && command.id != "branch.checkout",
             "stash" => command.id != "stash.list",
@@ -56,7 +73,9 @@ impl Tab {
                     | "worktree.remove"
             ),
             "changes" => match command.id {
-                "changes.commit" | "changes.amend" => op != "rebase",
+                "changes.commit" | "changes.amend" | "changes.message" | "changes.sign" => {
+                    op != "rebase" || self.unresolved_files() > 0
+                }
                 "changes.discard" => true,
                 _ => false,
             },
@@ -132,12 +151,14 @@ impl Tab {
             "Skip" => {
                 self.linked.is_none() && self.ongoing.as_deref().is_some_and(|op| op != "merge")
             }
-            "Resolve conflict" | "Use ours" | "Use theirs" | "Use working file"
-            | "Resolve as deleted" => {
+            "Resolve conflict" => {
+                self.linked.is_none()
+                    && (self.item().is_some_and(|f| f.conflict) || self.unresolved_files() > 0)
+            }
+            "Use ours" | "Use theirs" | "Use working file" | "Resolve as deleted" => {
                 self.linked.is_none()
                     && self.item().is_some_and(|item| item.conflict)
-                    && (title == "Resolve conflict"
-                        || resolution::file_choices(self.status_file()).contains(&title))
+                    && resolution::file_choices(self.status_file()).contains(&title)
             }
             _ => true,
         }
@@ -147,6 +168,7 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::{FileItem, Mode, Tab, map};
+    use crate::read;
 
     #[test]
     fn interrupted_operations_explain_unavailable_commands_and_keep_navigation() {
@@ -194,6 +216,39 @@ mod tests {
         }
         tab.ongoing = Some("rebase".into());
         assert!(tab.operation_block("Amend").is_none());
+    }
+
+    #[test]
+    fn continuation_tracks_the_verified_index_even_on_a_commit_card() {
+        let mut status = read::Status::default();
+        status.files.push(read::StatusFile {
+            path: "x".into(),
+            original_path: None,
+            raw_path: b"x".to_vec(),
+            raw_original_path: None,
+            index: 'U',
+            worktree: 'U',
+            conflict: true,
+        });
+        let mut tab = Tab {
+            ongoing: Some("merge".into()),
+            status: Some(status),
+            ..Default::default()
+        };
+        assert_eq!(tab.unresolved_files(), 1);
+        assert_eq!(
+            tab.operation_block("Continue").as_deref(),
+            Some("Resolve 1 conflict first")
+        );
+        assert!(tab.offers_action("Resolve conflict"));
+        assert!(tab.operation_block("Edit commit message").is_some());
+        assert!(tab.operation_block("Sign commit").is_some());
+        tab.status.as_mut().unwrap().files.clear();
+        assert_eq!(tab.unresolved_files(), 0);
+        assert!(tab.operation_block("Continue").is_none());
+        assert!(!tab.offers_action("Resolve conflict"));
+        tab.ongoing = Some("am".into());
+        assert!(tab.operation_block("Continue").is_some());
     }
 
     #[test]

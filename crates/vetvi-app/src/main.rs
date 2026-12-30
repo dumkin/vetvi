@@ -141,6 +141,7 @@ struct Tab {
     activate_pending: bool,
     resume: Option<resume::Bookmark>,
     work_resume: Option<resume::Working>,
+    conflict_arrival: resolution::Arrival,
     restore_cursor: Option<(usize, Option<bool>)>,
     after_index: Option<commands::AfterIndex>,
     pending_index: Option<pending_index::PendingIndex>,

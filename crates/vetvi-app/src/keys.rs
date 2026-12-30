@@ -198,6 +198,7 @@ impl Vetvi {
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.t.conflict_arrival = resolution::Arrival::Idle;
         self.cancel_hints(cx);
         let k = e.keystroke.key.as_str();
         if k != "enter" {

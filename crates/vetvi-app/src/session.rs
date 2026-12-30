@@ -73,6 +73,7 @@ impl Vetvi {
     }
     fn park(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.t.switched = None;
+        self.t.conflict_arrival = resolution::Arrival::Idle;
         self.message.clear();
         self.finder = None;
         self.save_position();
@@ -236,6 +237,7 @@ impl Vetvi {
                         .filter(|_| !working),
                     working,
                     work_resume,
+                    conflict_arrival: resolution::Arrival::on_entry(mode, loc.bare, working),
                     focus: if working { Focus::Files } else { Focus::Graph },
                     topo: self.db.get(&format!("order/{key}")) == "topo",
                     explorer: explorer::Explorer {
@@ -747,6 +749,7 @@ impl Vetvi {
                         Ok(status) => s.accept_status(status, w, cx),
                         Err(e) => {
                             s.t.pending_index = None;
+                            s.t.conflict_arrival = resolution::Arrival::Idle;
                             s.t.work.remove(&s.t.path);
                             s.t.stale = true;
                             s.t.health.status = Some(format!("{e:#}"));
@@ -770,6 +773,22 @@ impl Vetvi {
             wip::Work::new(&self.t.path, &self.t.path, &self.t.key, &status),
         );
         self.t.sync_work_lane(&[]);
+        if self.t.conflict_arrival == resolution::Arrival::Check {
+            self.t.conflict_arrival = resolution::Arrival::Idle;
+            if self.t.unresolved_files() > 0
+                && !self.t.viewing
+                && !self.t.history.explicit
+                && self.menu.is_none()
+                && self.finder.is_none()
+                && self.t.linked.is_none()
+                && !self.draft.read(cx).focus_handle(cx).is_focused(w)
+            {
+                self.t.stale = false;
+                self.t.status = Some(status);
+                self.first_conflict(true, w, cx);
+                return;
+            }
+        }
         if self.t.working && self.t.viewing {
             self.reconcile_file(status, w, cx);
             return;
