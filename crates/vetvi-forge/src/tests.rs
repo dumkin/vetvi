@@ -8,6 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod checks;
 mod discussion;
 mod files;
 mod queue;

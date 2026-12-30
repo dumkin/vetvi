@@ -356,6 +356,7 @@ pub struct Detail {
     pub deletions: Option<u64>,
     pub commits: Option<u64>,
     pub merge_status: String,
+    pub pipeline: Option<crate::Pipeline>,
     pub source_project: String,
 }
 
@@ -434,6 +435,7 @@ impl Session {
             deletions: v["deletions"].as_u64(),
             commits: v["commits"].as_u64(),
             merge_status: field(&v, github, "mergeable_state", "detailed_merge_status"),
+            pipeline: crate::Pipeline::read(&v["head_pipeline"]),
             source_project: if github {
                 display(&v["head"]["repo"]["full_name"], 1024)
             } else {
