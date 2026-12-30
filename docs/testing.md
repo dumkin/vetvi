@@ -118,6 +118,15 @@ In continuous review, `loading` applies to the current file. The first `review` 
 
 For staging, compare the monotonic microsecond timestamps on the `load` lines. Measure from `index_click` (row button) or `index_started` (write dispatch) to the first `index_pending_frame` before completion. Report missing pending frames separately. A queued click can share an in-flight write. For verified updates, `index_written` records when the Git command succeeded. It arrives with the result and can have an earlier timestamp than intervening frames. `index_applied` means the worker returned success, while `index_review` and `index_failed` mean the intent needs attention. Use Git to verify the resulting paths and object IDs independently. Never infer a successful write from a pending frame.
 
+### Local checkout latency
+
+Use separate disposable copies of the same repository. Prepare two local branches that differ in five tracked files, with neither branch in use by another worktree. Run both a clean case and a case with unrelated edits, a partially staged file and a dirty submodule. Record the initial branch, staged blobs, modified bytes, untracked files and submodule status.
+
+1. Start a release build with a private profile. Wait for the active branch and file counts. Double-click the other branch in the sidebar, alternating directions for at least four round trips. Keep the first sample and any errors.
+2. Time the gesture through the first observation of the expected symbolic HEAD. Record the polling interval and input delivery time. Verify the tip, index and five files independently. Track any extra confirmation as a separate gesture. Check that local edits survive every round trip.
+3. Check the first visible toolbar, graph, sidebar and inspector state after the switch. Distinguish capture time from the moment a frame reached the monitor. A successful switch can precede Undo availability and the end of the refresh.
+4. Filter **Logs → Diagnostics** by `Switch`. With `VETVI_FRAME_TRACE=1`, compare `checkout_started`, `checkout_tip` (the worker confirmed the local tip), `switched` (the view accepted it), `checkout_applied` and the next `verified` and `status_accepted` events. A review or failed attempt has a separate marker. Keep these timings separate from the wall time of the gesture.
+
 ### Staging latency on Windows
 
 Use a release build on an otherwise idle desktop. Each run creates a private profile and checkout under a new output directory. One tracked file has an unstaged edit. You can vary the number of clean files around it.
@@ -188,11 +197,14 @@ Use a release build with no concurrent builds or GUI tests. The ignored tests cr
 ```sh
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact workflow_timings --nocapture
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact index_timings --nocapture
+cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact checkout_timings --nocapture
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact single_file_timings --nocapture
 cargo test --release --locked -p vetvi-git --test workflows -- --ignored --exact integration_timings --nocapture
 ```
 
 The index test starts with a loaded status and times the desktop's immediate write through recovery recording and the next file list. It covers a single file, a selected line, an entire hunk and a 100-file batch. Set `VETVI_INDEX_FILES` to add up to 100,000 unchanged tracked files. Set `VETVI_INDEX_BATCH_SIZE` to change how many files are staged at once (2 to 10,000, including one modified file). Set `VETVI_INDEX_FSCACHE_LFS=1` to declare the same filesystem cache and LFS settings in the test profile. `status_after_*` measures a separate status read after the write. The independent Git checks and this extra read run outside the write timer.
+
+The checkout test alternates local branches on five files, first clean and then with 13 edits including a partially staged file. Set `VETVI_CHECKOUT_SUBMODULE=1` to include an initialized local submodule with a pending edit in the second case. Each `_tip` value stops when the worker verifies the branch tip. The other value includes recovery recording. Independent checks and the next display status are outside both intervals.
 
 Report the first bulk Stage separately from later cycles. The first run writes new Git objects. Unstage restores the index but leaves the objects available, so a repeated Stage measures a different workload. Run each build in a fresh checkout of the fixture and keep its first sample.
 

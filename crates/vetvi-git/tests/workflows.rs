@@ -40,6 +40,114 @@ fn working_patch(root: &Path, mode: WorktreeMode, file: &read::StatusFile) -> Re
     Ok(())
 }
 
+/// Measure the same locked action used after selecting a local branch.
+/// Independent Git and file checks happen outside both timed intervals.
+#[test]
+#[ignore = "serial checkout benchmark, run separately"]
+fn checkout_timings() -> Result<()> {
+    if !isolated(Some("checkout_timings")) {
+        return Ok(());
+    }
+    let count = std::env::var("VETVI_REPETITIONS")
+        .ok()
+        .map(|v| v.parse::<usize>())
+        .transpose()?
+        .unwrap_or(3);
+    ensure!(count > 0);
+    let nested = std::env::var_os("VETVI_CHECKOUT_SUBMODULE").is_some();
+    let fx = Fixture::new();
+    let root = fx.root();
+    let loc = read::locate(root)?;
+    if nested {
+        let child = Fixture::new();
+        child.commit("inside", "base", "Child");
+        fx.git(&["submodule", "add", child.root().to_str().unwrap(), "module"]);
+        fx.git(&["-C", "module", "switch", "--detach"]);
+    }
+    fs::create_dir(root.join("delta"))?;
+    fs::create_dir(root.join("edits"))?;
+    for n in 0..13 {
+        fs::write(root.join(format!("edits/{n}")), "base")?;
+    }
+    for branch in ["topic", "main"] {
+        for n in 0..5 {
+            fs::write(root.join(format!("delta/{n}")), branch)?;
+        }
+        fx.git(&["add", "delta", "edits"]);
+        fx.git(&["commit", "-m", branch]);
+        if branch == "topic" {
+            fx.git(&["branch", branch]);
+        }
+    }
+    let tips = ["topic", "main"].map(|name| (name, fx.git(&["rev-parse", name])));
+    for case in ["clean", "carry"] {
+        if case == "carry" {
+            for n in 0..13 {
+                fs::write(root.join(format!("edits/{n}")), "pending")?;
+            }
+            fx.git(&["add", "edits/0"]);
+            fs::write(root.join("edits/0"), "unstaged")?;
+            if nested {
+                fs::write(root.join("module/inside"), "child edit")?;
+            }
+        }
+        let changes = || fx.git(&["status", "--porcelain=v2", "--ignore-submodules=none", "-z"]);
+        let expected = changes();
+        let mut status = read::status(root)?;
+        for run in 0..count {
+            for (name, tip) in &tips {
+                let op = Checkout {
+                    name: name.to_string(),
+                    tip: tip.clone(),
+                    track: None,
+                };
+                let request = ops::Direct::new(&op, &status)
+                    .ok_or_else(|| anyhow::anyhow!("Expected a local switch"))?;
+                let label = format!("checkout_{case}_{name}");
+                let mut verified = None;
+                let result = sample(run, &label, || {
+                    let start = Instant::now();
+                    request.run_reporting(
+                        &loc,
+                        || Ok(()),
+                        |branch| {
+                            assert_eq!(branch, *name);
+                            verified = Some(start.elapsed());
+                        },
+                    )
+                })?;
+                let ops::Attempt::Applied(report, None) = result else {
+                    anyhow::bail!("Unexpected checkout preview");
+                };
+                ensure!(!ops::undo_unavailable(&report), "{report}");
+                println!(
+                    "timing,{run},{label}_tip,{:.2}",
+                    verified.unwrap().as_secs_f64() * 1000.
+                );
+                ensure!(fx.git(&["rev-parse", "HEAD"]) == *tip);
+                ensure!(fx.git(&["branch", "--show-current"]) == *name);
+                fx.git(&["diff", "--quiet", "--cached", "HEAD", "--", "delta"]);
+                for n in 0..5 {
+                    ensure!(fs::read_to_string(root.join(format!("delta/{n}")))? == *name);
+                }
+                ensure!(changes() == expected);
+                if case == "carry" {
+                    ensure!(fx.git(&["show", ":edits/0"]) == "pending");
+                    for n in 0..13 {
+                        let text = if n == 0 { "unstaged" } else { "pending" };
+                        ensure!(fs::read_to_string(root.join(format!("edits/{n}")))? == text);
+                    }
+                    if nested {
+                        ensure!(fs::read(root.join("module/inside"))? == b"child edit");
+                    }
+                }
+                status = read::status(root)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// From a loaded working tree through a reversible write to the next file list.
 /// Keep independent disk checks outside the timed region.
 #[test]
