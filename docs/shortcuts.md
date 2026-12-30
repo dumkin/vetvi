@@ -64,7 +64,7 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 
 Use the book button beside **Path / Tree** or press **Alt+A** to start **Continuous review**. The list follows the active review filter and keeps staged and unstaged changes separate. Each heading shows the path and available line counts. Collapse a file with its chevron. Binary files and large patches have a short preview.
 
-- Scroll or use the arrow keys to read across file boundaries. **N** and **P** jump to the next and previous file. Select a file in the inspector to jump directly to it.
+- Scroll or use the arrow keys to read across file boundaries. Select a file in the inspector to jump directly to it. **N** and **P** step to the next and previous file from either the inspector or the diff.
 - In a working tree, **S** stages the file at its heading or the current hunk in a text patch. **U** unstages it. Use **X** or **Shift+X** for the entire file from any row. Hover over a changed line to act on just that line or choose **−1 +1** for a replacement. Partial actions require a complete text preview with whitespace visible.
 - Click a line or press **Enter** to inspect it in the regular reader, including split view, image comparison and staging tools. **Esc** returns to the list, then closes it. **Alt+A** switches between the current file and the list.
 - A line opens at its previous position only if the patch is still the same. If the working tree changes, reload it before continuing.

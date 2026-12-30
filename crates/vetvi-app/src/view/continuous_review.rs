@@ -37,6 +37,8 @@ impl Vetvi {
                 txt(subtitle.clone())
                     .flex_1()
                     .id("review-current-path")
+                    .role(Role::Status)
+                    .aria_label(format!("File {} of {count} · {subtitle}", list.current + 1))
                     .tooltip(move |w, cx| Tooltip::new(subtitle.clone()).build(w, cx)),
             );
         if t.stale {

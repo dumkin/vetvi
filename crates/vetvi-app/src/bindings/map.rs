@@ -632,6 +632,18 @@ mod tests {
         assert!(map.lookup("s", 0).is_none());
     }
     #[test]
+    fn file_steps_still_work_after_clicking_the_inspector_without_stealing_typing() {
+        let keys = Map::build(TEMPLATE, &Overrides::new()).unwrap();
+        for (key, title) in [("n", "Next file"), ("p", "Previous file")] {
+            for scope in [WORKINGDIFF, WORKINGFILES, REVIEW_DIFF, INSPECTOR] {
+                assert_eq!(keys.lookup(key, scope).unwrap().title, title);
+            }
+            for scope in [0, DRAFT] {
+                assert!(keys.lookup(key, scope).is_none());
+            }
+        }
+    }
+    #[test]
     fn overrides_replace_defaults_and_support_null_arrays_and_legacy() {
         let existing = legacy("Alt+X\tPin base\nAlt+Y\tRemoved command");
         assert_eq!(existing, legacy("Alt+X\tgraph.pin"));
