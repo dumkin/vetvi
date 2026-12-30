@@ -19,14 +19,30 @@ const DIAGNOSTIC: usize = 32 * 1024;
 // processes. Idle history producers are deliberately outside this pool: they
 // can wait on a full stdout pipe while the user inspects a file indefinitely.
 const MAX_QUERIES: usize = 4;
-static QUERIES: Mutex<usize> = Mutex::new(0);
+static QUERIES: Mutex<Active> = Mutex::new(Active {
+    total: 0,
+    background: 0,
+});
 static AVAILABLE: Condvar = Condvar::new();
+
+#[derive(Default)]
+struct Active {
+    total: usize,
+    background: usize,
+}
+
+impl Active {
+    fn full(&self, background: bool) -> bool {
+        self.total >= MAX_QUERIES || (background && self.background >= MAX_QUERIES - 1)
+    }
+}
 
 /// Shared by the synchronous reads for one view generation. A signal is
 /// permanent: a new request gets a new token, even for the same file.
 #[derive(Clone, Default)]
 pub struct Cancellation {
     canceled: Arc<AtomicBool>,
+    background: bool,
     // A parallel iterator may temporarily set and restore its interrupt
     // flag when dropped early. It cannot clear the request's permanent bit.
     interrupt: Arc<AtomicBool>,
@@ -37,6 +53,15 @@ thread_local! {
 }
 
 impl Cancellation {
+    /// Share cancellation with the parent request, but let interactive
+    /// status and diff reads use the last slot during a metadata fan-out.
+    pub fn background(&self) -> Self {
+        Self {
+            background: true,
+            ..self.clone()
+        }
+    }
+
     pub fn cancel(&self) {
         self.canceled.store(true, Ordering::Release);
         self.interrupt.store(true, Ordering::Release);
@@ -79,22 +104,29 @@ fn canceled() -> bool {
     CURRENT.with_borrow(|v| v.as_ref().is_some_and(Cancellation::canceled))
 }
 
-pub(super) struct Query;
+pub(super) struct Query {
+    background: bool,
+}
 impl Query {
     pub fn acquire() -> Result<Self> {
+        let background = CURRENT.with_borrow(|v| v.as_ref().is_some_and(|token| token.background));
         let count = QUERIES.lock().unwrap_or_else(|e| e.into_inner());
         let mut count = AVAILABLE
-            .wait_while(count, |n| *n >= MAX_QUERIES && !canceled())
+            .wait_while(count, |n| n.full(background) && !canceled())
             .unwrap_or_else(|e| e.into_inner());
         ensure!(!canceled(), "Read canceled");
-        *count += 1;
-        Ok(Self)
+        count.total += 1;
+        count.background += usize::from(background);
+        Ok(Self { background })
     }
 }
 impl Drop for Query {
     fn drop(&mut self) {
-        *QUERIES.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        AVAILABLE.notify_one();
+        let mut count = QUERIES.lock().unwrap_or_else(|e| e.into_inner());
+        count.total -= 1;
+        count.background -= usize::from(self.background);
+        // A waiting metadata reader may not be eligible for this slot.
+        AVAILABLE.notify_all();
     }
 }
 
@@ -507,6 +539,32 @@ fn pipes_drain_both_outputs_while_input_is_blocked() -> Result<()> {
     let result = capture(&mut cmd, Some(vec![b'@'; SIZE]), 4096, &[0])?;
     assert!(result.truncated && result.code == -1);
     assert_eq!(result.bytes.len(), 4096);
+    Ok(())
+}
+
+#[test]
+fn metadata_keeps_a_slot_free_and_obeys_session_cancellation() -> Result<()> {
+    let mut active = Active {
+        total: MAX_QUERIES - 1,
+        background: MAX_QUERIES - 1,
+    };
+    assert!(active.full(true));
+    assert!(!active.full(false));
+    active.background -= 1;
+    assert!(!active.full(true));
+    active.total += 1;
+    assert!(active.full(false) && active.full(true));
+
+    let session = Cancellation::default();
+    let metadata = session.background();
+    metadata.run(|| {
+        assert!(Cancellation::current().unwrap().background);
+        assert!(Query::acquire()?.background);
+        Ok(())
+    })?;
+    assert!(!Query::acquire()?.background);
+    session.cancel();
+    assert!(metadata.run::<()>(|| panic!("must not launch")).is_err());
     Ok(())
 }
 

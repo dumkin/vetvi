@@ -483,8 +483,12 @@ impl Vetvi {
                         .detach();
                     },
                 );
+                if !bare {
+                    s.read_status(w, cx);
+                }
                 let path = s.t.path.clone();
-                s.worker(
+                s.read_worker(
+                    &s.reads.session.background(),
                     w,
                     cx,
                     move || read::refs(&path),
@@ -509,11 +513,9 @@ impl Vetvi {
                         }
                     },
                 );
-                if !bare {
-                    s.read_status(w, cx);
-                }
                 let path = s.t.path.clone();
-                s.worker(
+                s.read_worker(
+                    &s.reads.session.background(),
                     w,
                     cx,
                     move || read::worktrees(&path),
@@ -531,7 +533,8 @@ impl Vetvi {
                     s.nav_loaded(4, w, cx);
                 } else {
                     let path = s.t.path.clone();
-                    s.worker(
+                    s.read_worker(
+                        &s.reads.session.background(),
                         w,
                         cx,
                         move || read::stashes(&path),
@@ -547,7 +550,8 @@ impl Vetvi {
                 let path = s.t.path.clone();
                 let branch = s.t.repo.as_ref().and_then(|r| r.branch.clone());
                 s.t.push_default = None;
-                s.worker(
+                s.read_worker(
+                    &s.reads.session.background(),
                     w,
                     cx,
                     move || {
@@ -574,7 +578,8 @@ impl Vetvi {
                                 && let Some(branch) = branch
                             {
                                 let root = s.t.path.clone();
-                                s.worker(
+                                s.read_worker(
+                                    &s.reads.session.background(),
                                     w,
                                     cx,
                                     move || ops::push_target(&root, &branch),
@@ -594,7 +599,8 @@ impl Vetvi {
                             .filter(|project| project.path.starts_with(&p))
                             .map(|project| (project.path, project.key))
                             .collect();
-                    s.worker(
+                    s.read_worker(
+                        &s.reads.session.background(),
                         w,
                         cx,
                         move || modules::inspect(&p, trusted),
