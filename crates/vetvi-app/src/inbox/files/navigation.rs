@@ -33,7 +33,7 @@ impl Vetvi {
             self.init_file_search(w, cx);
         }
         let width = f32::from(w.viewport_size().width);
-        let gutter = 168.;
+        let gutter = 200.;
         let available = width - Files::sidebar(width) - gutter;
         let columns = (available / Files::char_width(self.font)).clamp(12., 600.) as usize;
         let tab = self.prefs.tab;
@@ -218,6 +218,14 @@ impl Vetvi {
             return false;
         }
         let action = match key {
+            "c" if !e.is_held => {
+                if let Some(FileRow::Code { file, line, .. }) = f.rows.get(f.selection)
+                    && let Some(anchor) = f.items[*file].anchor(*line)
+                {
+                    self.feedback_action(Feedback::Begin(Target::Inline(anchor)), w, cx);
+                }
+                return true;
+            }
             "escape" if f.thread.is_some() => FileAction::CloseThread,
             "escape" => {
                 self.show_section(Section::Overview, w, cx);

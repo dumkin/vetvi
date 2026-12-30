@@ -1,0 +1,436 @@
+//! Per-account, per-revision review papers. Text is kept in this window,
+//! not in the repo, command history, profile preferences or the operation log.
+use super::*;
+use vetvi_forge::{Anchor, Inline, Receipt, Review as Draft, ThreadRef, Verdict};
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Comment,
+    Reply(ThreadRef),
+    Inline(Anchor),
+    Review,
+}
+
+impl Target {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Comment => "New comment".into(),
+            Self::Reply(_) => "Reply to thread".into(),
+            Self::Inline(anchor) => anchor.label(),
+            Self::Review => "Submit review".into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Feedback {
+    Begin(Target),
+    Decide(Verdict),
+    Keep(u64),
+    Post(u64),
+    Resolve(ThreadRef, bool),
+    DropLine(Anchor),
+    Close,
+    Clear,
+    Dismiss,
+    ShowSaved,
+}
+
+pub struct Editor {
+    pub id: u64,
+    pub target: Target,
+    pub field: Entity<TextareaState>,
+}
+
+#[derive(Default)]
+pub struct Paper {
+    pub review: Draft,
+    pub editor: Option<Editor>,
+    pub scratch: HashMap<Target, String>,
+    pub pending: Option<u64>,
+    pub error: Option<String>,
+    pub success: Option<String>,
+}
+
+impl Paper {
+    fn stash(&mut self, cx: &App) {
+        if let Some(editor) = self.editor.take() {
+            let body = editor.field.read(cx).value().to_string();
+            if body.trim().is_empty() {
+                self.scratch.remove(&editor.target);
+            } else {
+                self.scratch.insert(editor.target, body);
+            }
+        }
+    }
+
+    fn draft(&self, target: &Target) -> String {
+        if let Some(body) = self.scratch.get(target) {
+            return body.clone();
+        }
+        if let Target::Inline(anchor) = target
+            && let Some(comment) = self.review.comments.iter().find(|v| &v.anchor == anchor)
+        {
+            return comment.body.clone();
+        }
+        String::new()
+    }
+
+    fn forget(&mut self, target: &Target) {
+        self.scratch.remove(target);
+        if let Target::Inline(anchor) = target {
+            self.review
+                .comments
+                .retain(|comment| &comment.anchor != anchor);
+        }
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| &editor.target == target)
+        {
+            self.editor = None;
+        }
+    }
+
+    fn save(&mut self, anchor: Anchor, body: String) -> Result<()> {
+        anyhow::ensure!(
+            !body.trim().is_empty() && body.len() <= 65536,
+            "Enter a comment of up to 64 KiB."
+        );
+        self.scratch.remove(&Target::Inline(anchor.clone()));
+        if let Some(comment) = self.review.comments.iter_mut().find(|v| v.anchor == anchor) {
+            comment.body = body;
+        } else {
+            anyhow::ensure!(
+                self.review.comments.len() < 100,
+                "Submit the first 100 comments before adding more."
+            );
+            self.review.comments.push(Inline { anchor, body });
+        }
+        self.editor = None;
+        self.success = Some("Saved to this review".into());
+        self.error = None;
+        Ok(())
+    }
+
+    // Apply receipts even after the user switches tabs. Ignore duplicate or
+    // superseded responses. A failed batch may have sent the first n notes.
+    fn finish(&mut self, id: u64, target: Option<&Target>, result: Receipt, success: &str) -> bool {
+        if self.pending != Some(id) {
+            return false;
+        }
+        self.pending = None;
+        self.success = None;
+        if matches!(target, Some(Target::Review)) {
+            let n = result.inline_sent.min(self.review.comments.len());
+            self.review.comments.drain(..n);
+            if result.summary_sent {
+                self.scratch.remove(&Target::Review);
+                self.editor = None;
+            }
+        }
+        if let Some(error) = result.error {
+            let sent = result.inline_sent + usize::from(result.summary_sent);
+            self.error = Some(if sent == 0 {
+                error
+            } else {
+                format!("{sent} sent · Remaining drafts kept. {error}")
+            });
+            return true;
+        }
+        if let Some(target) = target {
+            self.forget(target);
+            if *target == Target::Review {
+                self.review = Draft::default();
+            }
+        }
+        self.error = None;
+        self.success = Some(success.into());
+        true
+    }
+}
+
+enum Write {
+    Comment(String),
+    Reply(ThreadRef, String),
+    Resolve(ThreadRef, bool),
+    Review(Draft),
+}
+
+impl Write {
+    fn success(&self) -> &'static str {
+        match self {
+            Self::Comment(_) => "Comment posted",
+            Self::Reply(..) => "Reply posted",
+            Self::Resolve(_, true) => "Thread resolved",
+            Self::Resolve(_, false) => "Thread reopened",
+            Self::Review(d) => match d.verdict {
+                Verdict::Comment => "Feedback posted",
+                Verdict::Approve => "Review approved",
+                Verdict::RequestChanges => "Changes requested",
+            },
+        }
+    }
+
+    fn send(self, client: &Session, key: &Edition) -> Result<Receipt> {
+        anyhow::ensure!(
+            client
+                .user()
+                .is_some_and(|user| Some(user.id) == key.account),
+            "Reconnect this review account."
+        );
+        let ticket = &key.ticket;
+        match self {
+            Self::Comment(body) => client.comment(ticket, &body)?,
+            Self::Reply(thread, body) => {
+                anyhow::ensure!(
+                    thread.ticket() == ticket,
+                    "This discussion changed. Refresh first."
+                );
+                client.reply(&thread, &body)?;
+            }
+            Self::Resolve(thread, resolved) => {
+                anyhow::ensure!(
+                    thread.ticket() == ticket,
+                    "This discussion changed. Refresh first."
+                );
+                client.resolve(&thread, resolved)?;
+            }
+            Self::Review(review) => {
+                let rev = key
+                    .revision
+                    .as_ref()
+                    .context("Refresh to load the current revision.")?;
+                return Ok(client.submit(ticket, rev, &review));
+            }
+        }
+        Ok(Receipt::default())
+    }
+}
+
+impl Vetvi {
+    pub fn paper(&self) -> Option<&Paper> {
+        self.hub.papers.get(&self.edition()?)
+    }
+
+    pub(in crate::inbox) fn feedback_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let editor = self.paper()?.editor.as_ref()?;
+        let key = e.keystroke.key.as_str();
+        let input = editor.field.read(cx);
+        if !input.focus_handle(cx).is_focused(w) && key != "escape" {
+            return None;
+        }
+        if input.is_composing() {
+            return Some(false);
+        }
+        if key == "escape" {
+            self.feedback_action(Feedback::Close, w, cx);
+            return Some(true);
+        }
+        let cmd = e.keystroke.modifiers.control
+            || cfg!(target_os = "macos") && e.keystroke.modifiers.platform;
+        if key == "enter" && cmd && !e.is_held {
+            let action = if matches!(editor.target, Target::Inline(_)) {
+                Feedback::Keep(editor.id)
+            } else {
+                Feedback::Post(editor.id)
+            };
+            self.feedback_action(action, w, cx);
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    pub(in crate::inbox) fn feedback_action(
+        &mut self,
+        action: Feedback,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.edition() else { return };
+        if key.account.is_none() {
+            self.account_form(key.ticket.provider(), None, w, cx);
+            return;
+        }
+        let serial = self.hub.stamp();
+        let paper = self.hub.papers.entry(key.clone()).or_default();
+        if paper.pending.is_some() {
+            return;
+        }
+        match action {
+            Feedback::Begin(target) => {
+                if let Target::Reply(thread) = &target
+                    && thread.ticket() != &key.ticket
+                {
+                    return;
+                }
+                paper.stash(cx);
+                let value = paper.draft(&target);
+                let hint = match target {
+                    Target::Comment => "Write a comment…",
+                    Target::Reply(_) => "Write a reply…",
+                    Target::Inline(_) => "Comment on this line…",
+                    Target::Review => "Summarize your review…",
+                };
+                let field = cx.new(|cx| {
+                    TextareaState::new(w, cx)
+                        .placeholder(hint)
+                        .default_value(value)
+                });
+                field.update(cx, |v, cx| v.focus(w, cx));
+                paper.editor = Some(Editor {
+                    id: serial,
+                    target,
+                    field,
+                });
+                paper.error = None;
+                paper.success = None;
+            }
+            Feedback::ShowSaved => {
+                let options = paper
+                    .scratch
+                    .keys()
+                    .map(|target| {
+                        (
+                            target.label(),
+                            crate::Action::Inbox(Box::new(Action::Feedback(Feedback::Begin(
+                                target.clone(),
+                            )))),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                self.context_menu("Unsent text", options, w, cx);
+            }
+            Feedback::Close => {
+                paper.stash(cx);
+                paper.error = None;
+                self.focus.focus(w, cx);
+            }
+            Feedback::Clear => {
+                if let Some(editor) = paper.editor.take() {
+                    paper.scratch.remove(&editor.target);
+                }
+                paper.error = None;
+                self.focus.focus(w, cx);
+            }
+            Feedback::Dismiss => {
+                paper.success = None;
+                paper.error = None;
+            }
+            Feedback::Decide(v) => paper.review.verdict = v,
+            Feedback::DropLine(anchor) => paper.forget(&Target::Inline(anchor)),
+            Feedback::Keep(id) => {
+                let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {
+                    return;
+                };
+                let Target::Inline(anchor) = editor.target.clone() else {
+                    return;
+                };
+                let body = editor.field.read(cx).value().to_string();
+                match paper.save(anchor, body) {
+                    Ok(()) => self.focus.focus(w, cx),
+                    Err(e) => paper.error = Some(e.to_string()),
+                }
+            }
+            Feedback::Post(id) => {
+                let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {
+                    return;
+                };
+                if editor.field.read(cx).is_composing() {
+                    return;
+                }
+                let body = editor.field.read(cx).value().to_string();
+                let target = editor.target.clone();
+                let write = match &target {
+                    Target::Comment => Write::Comment(body),
+                    Target::Reply(t) => Write::Reply(t.clone(), body),
+                    Target::Inline(a) => Write::Review(Draft {
+                        comments: vec![Inline {
+                            anchor: a.clone(),
+                            body,
+                        }],
+                        ..Default::default()
+                    }),
+                    Target::Review => {
+                        let review = Draft {
+                            body,
+                            ..paper.review.clone()
+                        };
+                        if let Err(e) = review.validate(key.ticket.provider()) {
+                            paper.error = Some(e.to_string());
+                            return;
+                        }
+                        Write::Review(review)
+                    }
+                };
+                self.send_feedback(key, Some(target), write, w, cx);
+            }
+            Feedback::Resolve(t, value) => {
+                self.send_feedback(key, None, Write::Resolve(t, value), w, cx);
+            }
+        }
+    }
+
+    fn send_feedback(
+        &mut self,
+        key: Edition,
+        target: Option<Target>,
+        write: Write,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.active_source().map(|v| v.space.clone()) else {
+            return;
+        };
+        let Some(client) = self.connection(&space) else {
+            return;
+        };
+        let nonce = self.hub.stamp();
+        let paper = self.hub.papers.entry(key.clone()).or_default();
+        if paper.pending.is_some() {
+            return;
+        }
+        paper.pending = Some(nonce);
+        paper.error = None;
+        paper.success = None;
+        self.focus.focus(w, cx);
+        let success = write.success();
+        let task_key = key.clone();
+        self.host_worker(
+            w,
+            cx,
+            move || write.send(&client, &task_key),
+            move |s, reply, w, cx| {
+                let outcome = reply.unwrap_or_else(|e| Receipt {
+                    error: Some(e.to_string()),
+                    ..Default::default()
+                });
+                let Some(paper) = s.hub.papers.get_mut(&key) else {
+                    return;
+                };
+                if !paper.finish(nonce, target.as_ref(), outcome, success) {
+                    return;
+                }
+                if let Some(r) = s
+                    .hub
+                    .desks
+                    .get_mut(&space)
+                    .and_then(|d| d.reading.as_mut())
+                    .filter(|r| r.ticket == key.ticket)
+                {
+                    r.discussion.load = Default::default();
+                    if s.edition().as_ref() == Some(&key) {
+                        s.fetch_section(Section::Overview, true, w, cx);
+                    }
+                }
+            },
+        );
+    }
+}

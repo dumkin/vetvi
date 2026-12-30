@@ -298,8 +298,9 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
             let Some(r) = s.hosted_item() else {
                 return Vec::new();
             };
+            let paper = s.paper();
             range
-                .filter_map(|n| row(r, n, s.font, s.prefs.tab, c, cx))
+                .filter_map(|n| row(r, n, s.font, s.prefs.tab, paper, c, cx))
                 .collect()
         }),
     );
@@ -353,7 +354,15 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
     panel
 }
 
-fn row(r: &Reading, n: usize, font: f32, tab: usize, c: Paint, cx: &Context<Vetvi>) -> Option<Div> {
+fn row(
+    r: &Reading,
+    n: usize,
+    font: f32,
+    tab: usize,
+    paper: Option<&crate::inbox::Paper>,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Option<Div> {
     let f = &r.files;
     let row = *f.rows.get(n)?;
     let i = row.file();
@@ -494,21 +503,55 @@ fn row(r: &Reading, n: usize, font: f32, tab: usize, c: Paint, cx: &Context<Vetv
                     .text_color(rgb(if color == c.bg { c.muted } else { color })),
             )
             .child(code_text);
+            let group = SharedString::from(format!("line-group-{n}"));
+            let anchor = file.anchor(index).filter(|_| {
+                start == 0 && r.detail.as_ref().is_some_and(|d| d.summary.state.open())
+            });
+            let mut gutter = line().w(px(26.)).h_full().justify_center();
+            if let Some(anchor) = anchor {
+                use crate::inbox::{Feedback, Target};
+                let saved =
+                    paper.is_some_and(|p| p.review.comments.iter().any(|d| d.anchor == anchor));
+                let label = if saved {
+                    "Edit draft · C"
+                } else {
+                    "Comment on line · C"
+                };
+                let a = Do::Feedback(Feedback::Begin(Target::Inline(anchor)));
+                gutter = gutter.child(
+                    control(("line-note", n), a, label, c, cx)
+                        .h(px(20.))
+                        .w(px(21.))
+                        .px_0()
+                        .justify_center()
+                        .text_color(rgb(c.bg))
+                        .bg(rgb(if saved { c.gold } else { c.link }))
+                        .hover(move |v| v.bg(rgb(c.accent)))
+                        .when(!chosen && !saved, |v| {
+                            v.opacity(0.).group_hover(group.clone(), |v| v.opacity(1.))
+                        })
+                        .child(icon(if saved { "message-square" } else { "plus" })),
+                );
+            }
             base = base
+                .group(group.clone())
                 .bg(rgb(bg))
                 .border_l_2()
                 .border_color(rgb(if chosen { c.accent } else { bg }))
                 .pr_2()
+                .child(gutter)
+                .child(clickable)
                 .child(
                     command(("copy-code", n), F::CopyLine(n), "Copy line", c, cx)
                         .h_full()
                         .w(px(26.))
                         .px_1()
                         .text_color(rgb(c.link))
-                        .when(!chosen, |v| v.opacity(0.).hover(|style| style.opacity(1.)))
+                        .when(!chosen, |v| {
+                            v.opacity(0.).group_hover(group, |style| style.opacity(1.))
+                        })
                         .child(icon("copy")),
-                )
-                .child(clickable);
+                );
         }
     }
     Some(base)

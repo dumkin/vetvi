@@ -4,6 +4,7 @@ use crate::inbox::{Action as Do, Desk, Queue, Reading, Source};
 use vetvi_forge::{Kind, Provider, Scope, State, Summary};
 mod activity;
 mod changes;
+mod feedback;
 
 fn control(
     id: impl Into<ElementId>,
@@ -251,7 +252,18 @@ impl Vetvi {
             } else {
                 self.queue_view(source, desk, kind, sidebar, c, cx)
             })
-            .child(self.ticket_view(source, desk, kind, width - sidebar, c, cx))
+            .child(
+                col()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(self.ticket_view(source, desk, kind, width - sidebar, c, cx))
+                    .when_some(
+                        self.hosted_item().and_then(|r| r.detail.as_ref()),
+                        |main, detail| {
+                            main.child(self.feedback_panel(source, detail, width - sidebar, c, cx))
+                        },
+                    ),
+            )
     }
 
     fn queue_view(

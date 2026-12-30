@@ -3,7 +3,9 @@
 use super::*;
 use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
+mod feedback;
 mod files;
+pub use feedback::{Feedback, Paper, Target};
 mod reader;
 pub use files::{FileAction, FileRow, Files};
 pub use reader::{Load, Reading, Section};
@@ -93,6 +95,7 @@ pub struct Hub {
     pub shown: Option<Kind>,
     pub search: Option<Entity<InputState>>,
     marks: HashMap<Edition, HashSet<[u8; 32]>>,
+    papers: HashMap<Edition, Paper>,
     next: u64,
 }
 
@@ -104,6 +107,7 @@ impl Hub {
 
     fn remove_disconnected(&mut self, accounts: &integrations::Accounts) {
         self.marks.retain(|key, _| key.connected(accounts));
+        self.papers.retain(|key, _| key.connected(accounts));
         self.desks.retain(|space, _| {
             space.account.is_none_or(|id| {
                 accounts
@@ -284,6 +288,7 @@ pub enum Action {
     ExternalCheck(usize),
     CommitPage(usize),
     Files(FileAction),
+    Feedback(Feedback),
 }
 
 impl Vetvi {
@@ -308,6 +313,9 @@ impl Vetvi {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let ctrl = modifiers.control || cfg!(target_os = "macos") && modifiers.platform;
+        if let Some(consumed) = self.feedback_key(event, w, cx) {
+            return consumed;
+        }
         if self
             .hosted_item()
             .is_some_and(|r| r.section == Section::Files)
@@ -681,6 +689,7 @@ impl Vetvi {
     pub fn inbox_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Open(kind) => self.open_inbox(kind, w, cx),
+            Action::Feedback(action) => self.feedback_action(action, w, cx),
             Action::Files(action) => self.review_file_action(action, w, cx),
             Action::Show(tab) => self.show_section(tab, w, cx),
             Action::NextSectionPage => {

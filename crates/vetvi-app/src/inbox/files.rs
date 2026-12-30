@@ -5,7 +5,7 @@ use vetvi_forge::{Conversation, File, Page};
 
 mod navigation;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone)]
 pub enum FileAction {

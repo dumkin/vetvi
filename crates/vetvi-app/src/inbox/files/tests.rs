@@ -3,7 +3,7 @@ use anyhow::{Result, bail};
 use serde_json::json;
 use vetvi_forge::{Conversation, Kind, Provider, Session};
 
-fn fixture() -> Result<(Files, Conversation)> {
+pub(in crate::inbox) fn fixture() -> Result<(Files, Conversation)> {
     let server = Provider::GitLab.cloud();
     let ticket = server
         .project("team/widget")?

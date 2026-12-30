@@ -388,5 +388,50 @@ pub(super) fn thread_card(
                 }),
         );
     }
+    if let Some(address) = &thread.target
+        && (thread.can_reply || thread.can_resolve)
+    {
+        use crate::inbox::{Feedback as Op, Target};
+        let mut footer = line()
+            .gap_1()
+            .h(px(39.))
+            .border_t_1()
+            .border_color(rgb(c.edge));
+        if thread.can_reply {
+            footer = footer.child(
+                control(
+                    ("reply", i),
+                    Do::Feedback(Op::Begin(Target::Reply(address.clone()))),
+                    "Reply to this discussion",
+                    c,
+                    cx,
+                )
+                .child(icon("reply"))
+                .child("Reply")
+                .text_color(rgb(c.link)),
+            );
+        }
+        if let Some(done) = thread.resolved
+            && thread.can_resolve
+        {
+            let label = if done {
+                "Reopen thread"
+            } else {
+                "Resolve thread"
+            };
+            footer = footer.child(fill()).child(
+                control(
+                    ("resolve", i),
+                    Do::Feedback(Op::Resolve(address.clone(), !done)),
+                    label,
+                    c,
+                    cx,
+                )
+                .child(icon(if done { "rotate-ccw" } else { "check" }))
+                .child(label),
+            );
+        }
+        card = card.child(footer);
+    }
     card
 }
