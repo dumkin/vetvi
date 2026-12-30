@@ -356,8 +356,9 @@ impl Vetvi {
                     shown,
                     HighlightStyle {
                         background_color: Some(
-                            rgb(if current { marks.selected } else { marks.found }).into(),
+                            rgb(if current { c.link } else { marks.found }).into(),
                         ),
+                        color: current.then(|| rgb(c.bg).into()),
                         font_weight: current.then_some(FontWeight::BOLD),
                         ..Default::default()
                     },

@@ -285,7 +285,7 @@ impl Vetvi {
         };
         f.input.update(cx, |v, cx| v.focus(w, cx));
         if let Some(review) = &mut f.review {
-            if review.step(reverse) {
+            if review.step(reverse, f.work.is_some()) {
                 self.show_review_hit();
             } else if f.work.is_none() && review.more() {
                 self.scan_review(false, cx);
@@ -316,7 +316,9 @@ impl Vetvi {
             return false;
         };
         let state = f.input.read(cx);
-        if !state.focus_handle(cx).is_focused(w) {
+        let dismiss =
+            e.keystroke.key == "escape" && self.t.focus == Focus::Diff && self.focus.is_focused(w);
+        if !state.focus_handle(cx).is_focused(w) && !dismiss {
             return false;
         }
         if state.is_composing() {
@@ -404,7 +406,12 @@ impl Vetvi {
                             .text_color(rgb(c.link))
                             .hover(move |v| v.bg(rgb(c.hover)))
                             .child(if width > 530. { "Search more" } else { "More" })
-                            .on_click(cx.listener(|s, _, _, cx| s.scan_review(false, cx))),
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(f) = s.t.reader.find.as_ref() {
+                                    f.input.update(cx, |v, cx| v.focus(w, cx));
+                                }
+                                s.scan_review(false, cx);
+                            })),
                     )
                 },
             )
@@ -414,6 +421,7 @@ impl Vetvi {
             .child(
                 line()
                     .id("close-patch-search")
+                    .role(Role::Button)
                     .aria_label("Close file search")
                     .p_1()
                     .cursor_pointer()

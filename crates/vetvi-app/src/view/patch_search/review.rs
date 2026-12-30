@@ -45,6 +45,7 @@ pub(super) struct Results {
     start: Site,
     reverse: bool,
     current: Option<usize>,
+    advance: Option<usize>,
     waiting: bool,
     changed: bool,
 }
@@ -74,12 +75,13 @@ impl Results {
         }
         Self {
             data: Batch::default(),
-            cancel: read::Cancellation::default(),
+            cancel: read::Cancellation::default().background(),
             origin: list.current,
             total: list.sections.len(),
             start,
             reverse: step == Some(true),
             current: None,
+            advance: None,
             waiting: false,
             changed: false,
         }
@@ -134,6 +136,16 @@ impl Results {
         self.data.limited += batch.limited;
         self.data.hits.extend(batch.hits);
         self.data.full = batch.full;
+        if let Some(pos) = self.advance {
+            if self.data.hits.len() > pos {
+                self.current = self.advance.take();
+                return true;
+            }
+            if self.data.scanned == end || !self.more() {
+                self.advance = None;
+            }
+            return false;
+        }
         if self.current.is_some() || !self.has_matches() {
             return false;
         }
@@ -156,13 +168,18 @@ impl Results {
         true
     }
 
-    pub(super) fn step(&mut self, reverse: bool) -> bool {
+    pub(super) fn step(&mut self, reverse: bool, busy: bool) -> bool {
         if self.changed {
             return false;
         }
+        self.advance = None;
         let n = self.data.hits.len();
         if n == 0 {
             self.reverse = reverse;
+            return false;
+        }
+        if !busy && !reverse && self.current == Some(n - 1) && self.more() {
+            self.advance = Some(n);
             return false;
         }
         self.current = Some(match self.current {
@@ -431,10 +448,10 @@ mod tests {
         next.push(3, &page(), &pattern("ä").unwrap(), 94);
         assert!(!r.append(next, 4));
         assert_eq!(r.status(false), "2 / 12 · 4/4 previews");
-        assert!(r.step(true) && r.step(true));
+        assert!(r.step(true, false) && r.step(true, false));
         assert_eq!(r.hit().unwrap().0, 1);
         assert_eq!(r.hit().unwrap().1.selection.anchor.byte, 6);
-        assert!(r.step(false));
+        assert!(r.step(false, false));
         assert_eq!(r.hit().unwrap().0, 2);
         assert!(!r.more());
     }
@@ -456,6 +473,30 @@ mod tests {
         assert_eq!(repeat(&list, true), Some(0));
         list.last_match.as_mut().unwrap().1 = [13; 32];
         assert_eq!(repeat(&list, false), Some(1));
+    }
+
+    #[test]
+    fn next_at_the_end_of_the_current_group_continues_without_repeating_the_first_hit() {
+        let list = List::new(vec![1, 2, 3], 1).unwrap();
+        let mut r = Results::new(&list, None);
+        let mut first = Batch::default();
+        first.push(0, &page(), &pattern("old").unwrap(), 8);
+        assert!(r.append(first, 1));
+        assert!(!r.step(false, false));
+        assert!(!r.append(
+            Batch {
+                scanned: 1,
+                ..Default::default()
+            },
+            3
+        ));
+        assert_eq!(r.hit().unwrap().0, 0);
+        let mut rest = Batch::default();
+        rest.push(2, &page(), &pattern("old").unwrap(), 7);
+        assert!(r.append(rest, 3));
+        assert_eq!(r.hit().unwrap().0, 2);
+        assert!(r.step(false, false));
+        assert_eq!(r.hit().unwrap().0, 0);
     }
 
     #[test]
