@@ -436,7 +436,7 @@ impl Tab {
         Some(match row.kind {
             Kind::Group(_) | Kind::Remote | Kind::Folder => Action::Group(row.key.clone()),
             Kind::Ref(i) => Action::Ref(i),
-            Kind::Stash(i) => Action::InspectStash(self.stashes.get(i)?.oid.clone()),
+            Kind::Stash(i) => stash::Verb::Inspect.on(i, self.stashes.get(i)?),
             Kind::Worktree(i) => {
                 let tree = self.worktrees.get(i)?;
                 if tree.prunable {

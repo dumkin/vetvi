@@ -101,6 +101,7 @@ struct Tab {
     work: HashMap<PathBuf, wip::Work>,
     linked: Option<wip::Preview>,
     stashes: Vec<read::Stash>,
+    inspected_stash: Option<(usize, String)>,
     remotes: Vec<String>,
     push_default: Option<ops::PushTarget>,
     push_review: Option<ops::ReviewedPush>,

@@ -616,11 +616,8 @@ impl Vetvi {
                         ),
                     );
             } else if let Some(d) = &t.detail {
-                if let Some((index, stash)) = t
-                    .stashes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, v)| v.oid == d.commit.oid)
+                if let Some(index) = t.current_stash()
+                    && let Some(stash) = t.stashes.get(index).filter(|v| v.oid == d.commit.oid)
                 {
                     details = details.child(
                         line()
@@ -629,11 +626,22 @@ impl Vetvi {
                             .child(txt(stash.name.clone()).text_color(rgb(c.accent)))
                             .child(fill())
                             .child(
-                                button("apply-stash", Action::Stash(index, false), c, cx)
+                                button("apply-stash", stash::Verb::Apply.on(index, stash), c, cx)
+                                    .aria_label(format!(
+                                        "Apply {} · {}",
+                                        stash.name,
+                                        short(&stash.oid)
+                                    ))
                                     .child("Apply"),
                             )
                             .child(
-                                button("pop-stash", Action::Stash(index, true), c, cx).child("Pop"),
+                                button("pop-stash", stash::Verb::Pop.on(index, stash), c, cx)
+                                    .aria_label(format!(
+                                        "Pop {} · {}",
+                                        stash.name,
+                                        short(&stash.oid)
+                                    ))
+                                    .child("Pop"),
                             ),
                     );
                 }

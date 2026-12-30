@@ -1,6 +1,93 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Inspect,
+    Apply,
+    RestoreFile,
+    Pop,
+    RestoreIndex,
+    Drop,
+}
+
+impl Verb {
+    pub fn on(self, index: usize, entry: &read::Stash) -> Action {
+        Action::Stash(index, entry.oid.clone(), self)
+    }
+}
+
+impl Vetvi {
+    pub fn stash_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let items = self
+            .t
+            .stashes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| {
+                [
+                    ("Inspect", Verb::Inspect),
+                    ("Apply", Verb::Apply),
+                    ("Restore file", Verb::RestoreFile),
+                    ("Pop", Verb::Pop),
+                    ("Apply with staged changes", Verb::RestoreIndex),
+                    ("Drop", Verb::Drop),
+                ]
+                .map(|(label, verb)| {
+                    (
+                        format!("{label}    {} · {}    {}", s.name, short(&s.oid), s.subject),
+                        verb.on(i, s),
+                    )
+                })
+            })
+            .collect();
+        self.list("Stashes", items, w, cx);
+    }
+
+    pub fn stash_action(
+        &mut self,
+        index: usize,
+        oid: String,
+        verb: Verb,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.t.matches_stash(index, &oid) {
+            self.message = "Stash list changed. Refresh and select the stash again.".into();
+            return;
+        }
+        match verb {
+            Verb::Inspect => {
+                if !self.t.nav_visible(&format!("Stashes/{oid}")) {
+                    self.message =
+                        "This stash is hidden. Use the eye or Show all to inspect it.".into();
+                    return;
+                }
+                self.info_visible = true;
+                self.t.inspected_stash = Some((index, oid.clone()));
+                self.jump(oid, w, cx);
+            }
+            Verb::RestoreFile => self.pick_stashed_file(index, oid, w, cx),
+            Verb::Drop => self.action(Action::Plan(Op::DropStash(index)), w, cx),
+            Verb::Apply | Verb::RestoreIndex | Verb::Pop => {
+                self.action(
+                    Action::Plan(Op::ApplyStash {
+                        index,
+                        pop: verb == Verb::Pop,
+                        restore_index: verb == Verb::RestoreIndex,
+                    }),
+                    w,
+                    cx,
+                );
+            }
+        }
+    }
+}
+
 impl Tab {
+    fn matches_stash(&self, index: usize, oid: &str) -> bool {
+        self.stashes.get(index).is_some_and(|e| e.oid == oid)
+    }
+
     pub fn current_stash(&self) -> Option<usize> {
         if self.working || self.linked.is_some() {
             return None;
@@ -8,6 +95,11 @@ impl Tab {
         let Review::Commit { oid, .. } = self.request.as_ref()? else {
             return None;
         };
+        if let Some((i, selected)) = &self.inspected_stash
+            && selected == oid
+        {
+            return self.matches_stash(*i, oid).then_some(*i);
+        }
         self.stashes.iter().position(|v| &v.oid == oid)
     }
 }
@@ -26,8 +118,8 @@ impl Vetvi {
                 .enumerate()
                 .map(|(i, s)| {
                     (
-                        format!("{}    {}", s.name, s.subject),
-                        Action::StashFiles(i, s.oid.clone()),
+                        format!("{} · {}    {}", s.name, short(&s.oid), s.subject),
+                        Verb::RestoreFile.on(i, s),
                     )
                 })
                 .collect();
@@ -86,5 +178,58 @@ impl Vetvi {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Review, Tab, Verb, read};
+
+    fn item(index: usize, id: &str) -> read::Stash {
+        read::Stash {
+            name: format!("stash@{{{index}}}"),
+            oid: id.into(),
+            subject: "same message".into(),
+        }
+    }
+
+    #[test]
+    fn open_menu_actions_never_follow_a_reused_stash_slot() {
+        let mut tab = Tab {
+            stashes: vec![item(0, "a"), item(1, "b")],
+            ..Default::default()
+        };
+        let picks = [
+            Verb::Drop,
+            Verb::Pop,
+            Verb::Apply,
+            Verb::RestoreIndex,
+            Verb::RestoreFile,
+            Verb::Inspect,
+        ]
+        .map(|v| v.on(1, &tab.stashes[1]));
+        tab.stashes = vec![item(0, "c"), item(1, "a"), item(2, "b")];
+        for pick in picks {
+            let Action::Stash(i, id, _) = pick else {
+                panic!("not a stash command")
+            };
+            assert!(!tab.matches_stash(i, &id));
+        }
+    }
+
+    #[test]
+    fn explicit_selection_keeps_the_requested_slot_for_duplicate_objects() {
+        let mut tab = Tab {
+            stashes: vec![item(0, "a"), item(1, "a")],
+            request: Some(Review::Commit {
+                oid: "a".into(),
+                parent: 0,
+            }),
+            inspected_stash: Some((1, "a".into())),
+            ..Default::default()
+        };
+        assert_eq!(tab.current_stash(), Some(1));
+        tab.stashes.pop();
+        assert_eq!(tab.current_stash(), None);
     }
 }

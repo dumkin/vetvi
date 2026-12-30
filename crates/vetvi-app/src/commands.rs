@@ -33,10 +33,8 @@ pub enum Action {
     Group(String),
     Nav(navigation::Command),
     Folder(String),
-    InspectStash(String),
     InspectTree(PathBuf),
-    Stash(usize, bool),
-    StashFiles(usize, String),
+    Stash(usize, String, stash::Verb),
     Plan(Op),
     Indexed(String, String),
     IndexedAgainst(std::sync::Arc<[String]>, usize),
@@ -63,9 +61,9 @@ impl Action {
                 bindings::requires_worktree(title) || *title == "Track remote branch"
             }
             Self::Plan(op) => !matches!(op, Op::Clone { .. } | Op::Init { .. }),
+            Self::Stash(_, _, stash::Verb::Inspect) => false,
             Self::Checkout(_)
             | Self::Stash(..)
-            | Self::StashFiles(..)
             | Self::Review(Review::Push { .. } | Review::Worktree(_)) => true,
             _ => false,
         }
@@ -897,12 +895,7 @@ impl Vetvi {
                 }
                 // Execution also rechecks the plan. The selection may predate the preview.
                 if let Some((index, oid)) = selected_stash {
-                    anyhow::ensure!(
-                        read::stashes(&path)?
-                            .get(index)
-                            .is_some_and(|s| s.oid == oid),
-                        "Stash list changed. Refresh and select the stash again."
-                    );
+                    plan.check_stash(index, &oid)?;
                 }
                 Ok(plan)
             },
@@ -1433,15 +1426,7 @@ impl Vetvi {
         match a {
             Action::Visit(pick) => self.travel(pick, w, cx),
             Action::InspectTree(path) => self.inspect_tree(path, w, cx),
-            Action::InspectStash(oid) => {
-                if !self.t.nav_visible(&format!("Stashes/{oid}")) {
-                    self.message =
-                        "This stash is hidden. Use the eye or Show all to inspect it.".into();
-                    return;
-                }
-                self.info_visible = true;
-                self.jump(oid, w, cx);
-            }
+            Action::Stash(index, oid, verb) => self.stash_action(index, oid, verb, w, cx),
             Action::Resume(value) => {
                 self.t.resume = resume::Bookmark::decode(&value);
                 self.start_resume(w, cx)
@@ -1685,16 +1670,6 @@ impl Vetvi {
                 Review::Commit {
                     oid: self.t.oid(),
                     parent,
-                },
-                w,
-                cx,
-            ),
-            Action::StashFiles(index, oid) => self.pick_stashed_file(index, oid, w, cx),
-            Action::Stash(index, pop) => self.prepare(
-                Op::ApplyStash {
-                    index,
-                    pop,
-                    restore_index: false,
                 },
                 w,
                 cx,
@@ -2748,38 +2723,7 @@ impl Vetvi {
                 ),
             },
             "Restore file from stash" => self.choose_stash(w, cx),
-            "Stashes" => self.list(
-                k,
-                self.t
-                    .stashes
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(i, r)| {
-                        [
-                            (format!("Apply    {}", r.subject), Action::Stash(i, false)),
-                            (
-                                format!("Restore file    {}", r.subject),
-                                Action::StashFiles(i, r.oid.clone()),
-                            ),
-                            (format!("Pop    {}", r.subject), Action::Stash(i, true)),
-                            (
-                                format!("Restore index    {}", r.subject),
-                                Action::Plan(Op::ApplyStash {
-                                    index: i,
-                                    pop: false,
-                                    restore_index: true,
-                                }),
-                            ),
-                            (
-                                format!("Drop    {}", r.subject),
-                                Action::Plan(Op::DropStash(i)),
-                            ),
-                        ]
-                    })
-                    .collect(),
-                w,
-                cx,
-            ),
+            "Stashes" => self.stash_menu(w, cx),
             "Remove remote" => match self.t.remotes.as_slice() {
                 [] => self.message = "This repository has no remotes.".into(),
                 [name] => self.prepare(Op::RemoveRemote(name.clone()), w, cx),

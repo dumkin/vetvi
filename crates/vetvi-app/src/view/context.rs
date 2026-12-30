@@ -108,6 +108,7 @@ fn group(action: &Action) -> usize {
             | Op::DeleteTag(_)
             | Op::DropStash(_),
         )
+        | Action::Stash(_, _, stash::Verb::Drop)
         | Action::Run(
             "Delete branch" | "Delete tag" | "Discard hunk" | "Discard lines" | "Discard"
             | "Reset hard",

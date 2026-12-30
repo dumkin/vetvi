@@ -1241,25 +1241,16 @@ impl Vetvi {
             Kind::Stash(i) => {
                 title = "Stash actions";
                 let stash = &self.t.stashes[i];
+                use stash::Verb;
                 add(
                     &format!("Inspect {}", stash.name),
-                    Action::InspectStash(stash.oid.clone()),
+                    Verb::Inspect.on(i, stash),
                 );
-                add("Apply stash", Action::Stash(i, false));
-                add(
-                    "Restore file from stash",
-                    Action::StashFiles(i, stash.oid.clone()),
-                );
-                add(
-                    "Apply with staged changes",
-                    Action::Plan(Op::ApplyStash {
-                        index: i,
-                        restore_index: true,
-                        pop: false,
-                    }),
-                );
-                add("Pop stash", Action::Stash(i, true));
-                add("Drop stash", Action::Plan(Op::DropStash(i)));
+                add("Apply stash", Verb::Apply.on(i, stash));
+                add("Restore file from stash", Verb::RestoreFile.on(i, stash));
+                add("Apply with staged changes", Verb::RestoreIndex.on(i, stash));
+                add("Pop stash", Verb::Pop.on(i, stash));
+                add("Drop stash", Verb::Drop.on(i, stash));
                 add("Copy stash ID", Action::Copy(stash.oid.clone()));
             }
             Kind::Module(i) => {
