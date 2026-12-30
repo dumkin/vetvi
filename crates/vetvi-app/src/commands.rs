@@ -33,6 +33,7 @@ pub enum Action {
     IndexFile(FileTarget),
     IndexFolder(String),
     EditPatch(PatchTarget),
+    EditReview(continuous::Edit),
     Parent(usize),
     Bind(&'static str),
     Group(String),
@@ -68,6 +69,7 @@ impl Action {
             Self::Plan(op) => !matches!(op, Op::Clone { .. } | Op::Init { .. }),
             Self::Stash(_, _, stash::Verb::Inspect) => false,
             Self::Checkout(_)
+            | Self::EditReview(_)
             | Self::TagRemote(_)
             | Self::Stash(..)
             | Self::Review(Review::Push { .. } | Review::Worktree(_)) => true,
@@ -1292,6 +1294,17 @@ impl Vetvi {
     }
 
     pub fn file_op(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.t.reader.continuous.is_some()
+            && self.t.focus == Focus::Diff
+            && !matches!(k, "Stage all" | "Unstage all")
+        {
+            if k.starts_with("Discard") {
+                self.message = "Open the file to review changes before discarding them.".into();
+            } else {
+                self.review_file_op(k, w, cx);
+            }
+            return;
+        }
         if matches!(k, "Stage" | "Unstage") && self.t.pending_index.is_some() {
             let (ex, _) = self.t.displayed_files(self.tree);
             if self.t.focus == Focus::Files
@@ -1706,6 +1719,7 @@ impl Vetvi {
                     self.file_op(cmd, w, cx);
                 }
             }
+            Action::EditReview(target) => self.apply_review_edit(target, w, cx),
             Action::EditPatch(target) => {
                 if let Some(cmd) = target.select(&mut self.t, self.split, self.ignore) {
                     self.focus.focus(w, cx);

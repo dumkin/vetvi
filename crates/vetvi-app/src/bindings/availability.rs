@@ -18,6 +18,7 @@ impl Vetvi {
             }
             "Retry saving reviews" => self.t.progress.unavailable || self.unsaved_marks.pending(),
             "Last fetch" => self.transfers.report(&self.t.path).is_some(),
+            "Discard" if self.t.reader.continuous.is_some() && self.t.focus == Focus::Diff => false,
             "Stage file"
             | "Stage hunk"
             | "Stage lines"

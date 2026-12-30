@@ -18,6 +18,16 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// A compact preview never loads image data, but observes the same
+    /// limits on partial changes as the regular patch reader.
+    pub(crate) fn regular_text(file: &read::Change, diff: &Diff) -> bool {
+        file.status == 'M'
+            && matches!(file.old_mode.as_str(), "100644" | "100755")
+            && file.old_mode == file.new_mode
+            && pointer(diff, true).is_none()
+            && pointer(diff, false).is_none()
+    }
+
     pub fn whole_file(&self) -> bool {
         self.pointer || self.submodule || self.link || self.mode_change || self.image.is_some()
     }

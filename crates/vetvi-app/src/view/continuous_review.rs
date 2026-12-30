@@ -1,4 +1,5 @@
 use super::*;
+use continuous::Scope;
 use std::ops::Range;
 
 impl Vetvi {
@@ -122,6 +123,52 @@ impl Vetvi {
         let file = &self.t.files[section.file];
         let selected = row == list.cursor();
         let page = section.page.as_deref();
+        let staged = file.mode == Some(Mode::Staged);
+        let action_color = if staged { c.gold } else { c.green };
+        let edit = |scope: Scope| self.t.review_edit(i, offset, scope, self.ignore);
+        let action =
+            |target: continuous::Edit, key: &'static str, caption: &'static str, primary: bool| {
+                let title = target.title();
+                let tip = match page.and_then(|p| p.diff.lines.get(offset.checked_sub(1)?)) {
+                    Some(line) if line.kind == '@' => {
+                        format!("{title} {} · {}", line.hunk + 1, file.path)
+                    }
+                    Some(line) => format!(
+                        "{title} · {} · {caption} · line {}",
+                        file.path,
+                        line.new.or(line.old).unwrap_or_default()
+                    ),
+                    None => format!("{title} · {}", file.path),
+                };
+                button_base((key, row), Action::EditReview(target), c, cx)
+                    .when(c.reader, |v| {
+                        v.accessibility_id(format!("continuous.{key}.{row}"))
+                    })
+                    .aria_label(tip.clone())
+                    .flex_shrink_0()
+                    .h(px(height - 2.))
+                    .px(px(6.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(if primary {
+                        action_color
+                    } else {
+                        tint(c.bg, action_color, 15)
+                    }))
+                    .text_color(rgb(if primary { c.bg } else { action_color }))
+                    .hover(move |v| {
+                        v.bg(rgb(tint(action_color, c.txt, 18)))
+                            .text_color(rgb(c.bg))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(if caption.is_empty() { title } else { caption })
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            };
+        let waiting = self
+            .t
+            .pending_index
+            .as_ref()
+            .is_some_and(|pending| pending.waiting_for(section.file));
         let base = base
             .role(Role::ListItem)
             .when(c.reader, |v| {
@@ -199,6 +246,16 @@ impl Vetvi {
                     v.child(mono(format!("+{added}")).text_color(rgb(c.green)))
                         .child(mono(format!("−{removed}")).text_color(rgb(c.red)))
                 })
+                .when_some(edit(Scope::File), |v, target| {
+                    v.child(action(target, "stage-file", "", false))
+                })
+                .when(waiting, |v| {
+                    v.child(
+                        txt(if staged { "Unstaging…" } else { "Staging…" })
+                            .text_size(px(12.))
+                            .text_color(rgb(action_color)),
+                    )
+                })
                 .child(line().text_color(rgb(c.link)).child(icon("arrow-up-right")))
                 .tooltip(move |w, cx| Tooltip::new(format!("Open {name}")).build(w, cx));
         }
@@ -255,6 +312,33 @@ impl Vetvi {
             source::body(code)
         };
         let rendered = source::DisplayLine::new(raw, 0, self.prefs.tab).text;
+        let (base, buttons) = if let Some(single) = edit(Scope::Line) {
+            let group = SharedString::from(format!("review-line-{row}"));
+            let pair = edit(Scope::Replacement);
+            let only = pair.is_none();
+            let controls = line()
+                .absolute()
+                .left_0()
+                .top_0()
+                .h_full()
+                .pl_1()
+                .gap(px(2.))
+                .bg(rgb(tint(background, c.link, 14)))
+                .opacity(0.)
+                .group_hover(group.clone(), |v| v.opacity(1.))
+                .when_some(pair, |v, target| {
+                    v.child(action(target, "stage-pair", "−1 +1", true))
+                })
+                .child(action(
+                    single,
+                    "stage-line",
+                    if code.kind == '+' { "+1" } else { "−1" },
+                    only,
+                ));
+            (base.group(group).relative(), Some(controls))
+        } else {
+            (base, None)
+        };
         base.bg(rgb(background))
             .when(c.reader, |v| {
                 v.aria_label(patch::spoken_line(
@@ -275,5 +359,11 @@ impl Vetvi {
                     .flex_1()
                     .when(code.kind == '@', |v| v.text_color(rgb(c.link))),
             )
+            .children(buttons)
+            .when(code.kind == '@', |v| {
+                v.when_some(edit(Scope::Hunk), |v, target| {
+                    v.child(action(target, "stage-hunk", "", false))
+                })
+            })
     }
 }

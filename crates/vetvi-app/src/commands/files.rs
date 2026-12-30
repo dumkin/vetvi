@@ -188,29 +188,7 @@ impl Tab {
         row: usize,
         right: bool,
     ) -> Option<(usize, [usize; 2])> {
-        let i = source::index(&self.diff, split, row, right)?;
-        let lines = &self.diff.lines;
-        let first = match lines.get(i)?.kind {
-            '-' => i,
-            '+' => i.checked_sub(1)?,
-            _ => return None,
-        };
-        let old = lines.get(first)?;
-        let new = lines.get(first + 1)?;
-        if old.kind != '-'
-            || new.kind != '+'
-            || old.hunk != new.hunk
-            || first
-                .checked_sub(1)
-                .and_then(|prev| lines.get(prev))
-                .is_some_and(|line| matches!(line.kind, '+' | '-'))
-            || lines
-                .get(first + 2)
-                .is_some_and(|line| matches!(line.kind, '+' | '-'))
-        {
-            return None;
-        }
-        Some((old.hunk, [old.offset, new.offset]))
+        source::replacement(&self.diff, split, row, right)
     }
 
     pub(crate) fn working_selection(&self, k: &str) -> Result<(Vec<PathBuf>, bool)> {
@@ -284,7 +262,7 @@ impl Tab {
         }
         Ok((paths, bulk))
     }
-    pub(super) fn add_paths(
+    pub(crate) fn add_paths(
         st: &read::Status,
         item: &FileItem,
         include_source: bool,
@@ -309,6 +287,15 @@ impl Tab {
     /// The palette and the context menu must refer to the same side of
     /// the working diff. In file view only whole-file staging is valid.
     pub(crate) fn patch_commands(&self, ignore: bool, split: bool) -> Vec<&'static str> {
+        if self.reader.continuous.is_some() {
+            return if self.focus == Focus::Diff {
+                self.review_edits(ignore)
+                    .map(|target| target.title())
+                    .collect()
+            } else {
+                vec![]
+            };
+        }
         let mut commands = Vec::new();
         let Some(action) = self
             .item()

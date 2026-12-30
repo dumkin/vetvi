@@ -4,6 +4,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, ops::Range};
+mod edit;
+pub(crate) use edit::{Edit, Scope};
 
 const MAX_PREVIEW_BYTES: usize = 512 * 1024;
 const MAX_LINES: usize = 4096;
@@ -56,6 +58,7 @@ impl Heights {
 
 #[derive(Default)]
 pub struct Page {
+    editing: edit::Editing,
     pub diff: Diff,
     pub counts: Option<(usize, usize)>,
     pub note: String,
@@ -73,7 +76,16 @@ impl Page {
     }
 
     fn prepare(patch: read::Patch, file: read::Change, ignore: bool) -> Self {
+        Self::build(patch, file, ignore, false)
+    }
+
+    fn build(patch: read::Patch, file: read::Change, ignore: bool, working: bool) -> Self {
         let mut page = Page {
+            editing: if working {
+                edit::Editing::File
+            } else {
+                edit::Editing::ReadOnly
+            },
             source: file.original_path.clone(),
             ..Default::default()
         };
@@ -115,8 +127,10 @@ impl Page {
         .into();
         // Large minified lines belong in the full reader. Preserve row
         // numbers and the digest of the full patch for exact navigation.
+        let mut shortened = false;
         for line in &mut page.diff.lines {
             if line.text.len() > 4096 {
+                shortened = true;
                 line.text.truncate(line.text.floor_char_boundary(4096));
                 line.text.push('…');
                 line.text.shrink_to_fit();
@@ -128,6 +142,16 @@ impl Page {
             .iter()
             .map(|line| line.text.capacity() + 224)
             .sum();
+        if working
+            && !ignore
+            && !shortened
+            && page.note.is_empty()
+            && patch.text.as_bytes() == patch.bytes
+            && inspector::Summary::regular_text(&file, &page.diff)
+        {
+            page.bytes += patch.text.capacity() + patch.bytes.capacity();
+            page.editing = edit::Editing::Text(Box::new(patch));
+        }
         page
     }
 
@@ -139,7 +163,7 @@ impl Page {
 pub struct Section {
     pub file: usize,
     pub collapsed: bool,
-    pub page: Option<Box<Page>>,
+    pub page: Option<Arc<Page>>,
     height: usize,
 }
 
@@ -314,7 +338,7 @@ impl List {
         let size = page.bytes;
         let height = page.rows();
         let item = &mut self.sections[i];
-        item.page = Some(Box::new(page));
+        item.page = Some(Arc::new(page));
         item.height = height;
         if !item.collapsed {
             self.resize(i, height);
@@ -549,6 +573,7 @@ impl Vetvi {
             .cloned();
         let comparison = self.t.comparison.clone();
         let ignore = self.ignore;
+        let working = self.t.working && linked.is_none();
         let seq = self.patch_seq;
         self.read_worker(
             &self.reads.patch,
@@ -572,7 +597,7 @@ impl Vetvi {
                 if let Some(mode) = item.mode {
                     let file = file.context("The working tree changed. Refresh to retry.")?;
                     let (patch, f) = read::working_patch(&root, mode, &file, ignore, 3)?;
-                    return Ok(Page::prepare(patch, f, ignore));
+                    return Ok(Page::build(patch, f, ignore, working));
                 }
                 let c = comparison.context("Choose a comparison.")?;
                 let f = c.files.get(item.index).context("File changed.")?;
@@ -707,7 +732,8 @@ impl Vetvi {
 
 #[cfg(test)]
 mod tests {
-    use super::{CACHE_BYTES, Heights, Link, List, Page, read};
+    use super::{CACHE_BYTES, Focus, Heights, Link, List, Mode, Op, Page, Scope, Tab, read};
+    use vetvi_git::ops::ChangeKind;
 
     #[test]
     fn heights_track_mixed_fold_and_load_operations_including_a_large_jump() {
@@ -756,6 +782,141 @@ mod tests {
             old_mode: "100644".into(),
             new_mode: "100644".into(),
         }
+    }
+
+    const EDIT: &str = "diff --git a/lib/code b/lib/code\nindex abc..def 100644\n--- a/lib/code\n+++ b/lib/code\n@@ -1 +1 @@\n-a\n+b\n@@ -10 +10 @@\n-c\n+d\n";
+
+    fn editing(staged: bool, page: Page) -> Tab {
+        let mut status = read::Status::default();
+        status.files.push(read::StatusFile {
+            path: "lib/code".into(),
+            raw_path: b"lib/code".to_vec(),
+            original_path: None,
+            raw_original_path: None,
+            index: if staged { 'M' } else { '.' },
+            worktree: if staged { '.' } else { 'M' },
+            conflict: false,
+        });
+        let mut t = Tab {
+            working: true,
+            viewing: true,
+            focus: Focus::Diff,
+            files: Tab::working_files(&status),
+            status: Some(status),
+            ..Tab::default()
+        };
+        let mut list = List::new(vec![0], 0).unwrap();
+        list.install(0, page);
+        list.offset = 6;
+        t.reader.continuous = Some(list);
+        t
+    }
+
+    #[test]
+    fn inline_edits_bind_the_exact_second_hunk_and_side() {
+        for staged in [false, true] {
+            let tab = editing(staged, Page::build(patch(EDIT), file(), false, true));
+            assert_eq!(tab.patch_commands(false, false).len(), 4);
+            for (scope, expected) in [
+                (Scope::Hunk, vec![]),
+                (Scope::Replacement, vec![1, 2]),
+                (Scope::Line, vec![2]),
+            ] {
+                let edit = tab.review_edit(0, 6, scope, false).unwrap();
+                let Op::Partial { chunk, lines } = edit.operation(&tab, false).unwrap() else {
+                    panic!("lost partial scope")
+                };
+                assert_eq!(lines, expected);
+                assert_eq!(chunk.text, "@@ -10 +10 @@\n-c\n+d\n");
+                assert_eq!(
+                    chunk.kind,
+                    if staged {
+                        ChangeKind::Unstage
+                    } else {
+                        ChangeKind::Stage
+                    }
+                );
+            }
+            let op = tab
+                .review_edit(0, 0, Scope::File, false)
+                .unwrap()
+                .operation(&tab, false)
+                .unwrap();
+            assert!(matches!(
+                (op, staged),
+                (Op::Unstage(_), true) | (Op::Stage(_), false)
+            ));
+            assert!(tab.review_edit(0, 4, Scope::Line, false).is_none());
+            assert!(tab.review_edit(0, 0, Scope::Hunk, false).is_none());
+        }
+    }
+
+    #[test]
+    fn stale_section_buttons_never_follow_the_row_or_cross_sides() {
+        let mut t = editing(false, Page::build(patch(EDIT), file(), false, true));
+        let target = t.review_edit(0, 2, Scope::Line, false).unwrap();
+        assert!(target.operation(&t, true).is_err());
+        t.stale = true;
+        assert!(target.operation(&t, false).is_err());
+        t.stale = false;
+        t.files[0].mode = Some(Mode::Staged);
+        assert!(target.operation(&t, false).is_err());
+        t.files[0].mode = Some(Mode::Unstaged);
+        t.reader.continuous.as_mut().unwrap().sections[0].collapsed = true;
+        assert!(target.operation(&t, false).is_err());
+        let fresh = editing(false, Page::build(patch(EDIT), file(), false, true));
+        assert!(target.operation(&fresh, false).is_err());
+        assert!(fresh.review_edit(0, 2, Scope::Line, false).is_some());
+    }
+
+    #[test]
+    fn restricted_previews_do_not_expose_partial_or_read_only_actions() {
+        let mut truncated = patch(EDIT);
+        truncated.truncated = true;
+        let mut binary = patch(EDIT);
+        binary.binary = true;
+        let mut mode = file();
+        mode.new_mode = "100755".into();
+        let very_long = format!("{EDIT}+{}\n", "A".repeat(4097));
+        for page in [
+            Page::build(patch(EDIT), file(), true, true),
+            Page::build(patch(EDIT), mode, false, true),
+            Page::build(truncated, file(), false, true),
+            Page::build(binary, file(), false, true),
+            Page::build(patch(&very_long), file(), false, true),
+        ] {
+            let t = editing(false, page);
+            assert_eq!(t.patch_commands(false, false), ["Stage file"]);
+            assert!(t.review_edit(0, 2, Scope::Line, false).is_none());
+        }
+        for page in [
+            Page::prepare(patch(EDIT), file(), false),
+            Page::message("failed"),
+        ] {
+            let t = editing(false, page);
+            assert!(t.patch_commands(false, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn review_shortcuts_never_widen_an_implicit_hunk_action() {
+        let mut t = editing(false, Page::build(patch(EDIT), file(), false, true));
+        assert!(t.review_command("Unstage", false).is_none());
+        assert!(t.review_command("Stage", true).is_none());
+        assert_eq!(
+            t.review_command("Stage", false).unwrap().title(),
+            "Stage hunk"
+        );
+        assert_eq!(
+            t.review_command("Stage file", false).unwrap().title(),
+            "Stage file"
+        );
+        t.reader.continuous.as_mut().unwrap().offset = 0;
+        assert_eq!(
+            t.review_command("Stage", false).unwrap().title(),
+            "Stage file"
+        );
+        assert!(t.review_command("Stage hunk", false).is_none());
     }
 
     #[test]

@@ -3,6 +3,37 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use vetvi_core::diff::{Diff, Line};
 
+pub(crate) fn replacement(
+    diff: &Diff,
+    split: bool,
+    row: usize,
+    right: bool,
+) -> Option<(usize, [usize; 2])> {
+    let i = index(diff, split, row, right)?;
+    let lines = &diff.lines;
+    let first = match lines.get(i)?.kind {
+        '-' => i,
+        '+' => i.checked_sub(1)?,
+        _ => return None,
+    };
+    let old = lines.get(first)?;
+    let new = lines.get(first + 1)?;
+    if old.kind != '-'
+        || new.kind != '+'
+        || old.hunk != new.hunk
+        || first
+            .checked_sub(1)
+            .and_then(|prev| lines.get(prev))
+            .is_some_and(|line| matches!(line.kind, '+' | '-'))
+        || lines
+            .get(first + 2)
+            .is_some_and(|line| matches!(line.kind, '+' | '-'))
+    {
+        return None;
+    }
+    Some((old.hunk, [old.offset, new.offset]))
+}
+
 pub fn body(line: &Line) -> &str {
     let text = match line.kind {
         '+' | '-' | ' ' => line.text.get(1..).unwrap_or_default(),
