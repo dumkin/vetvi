@@ -51,6 +51,32 @@ impl Editor {
         Self::has_suggestion(&self.field.read(cx).value())
     }
 
+    pub(super) fn unchanged_suggestion(&self, body: &str) -> bool {
+        let Some(source) = self.suggestion.as_deref() else {
+            return false;
+        };
+        // The generated fence can itself surround code containing backticks.
+        let mut lines = body.lines();
+        while let Some(line) = lines.next() {
+            let suffix = line.trim_start_matches('`');
+            let fence = &line[..line.len() - suffix.len()];
+            if fence.len() >= 3 && suffix.starts_with("suggestion") {
+                let mut same = true;
+                let mut original = source.split('\n');
+                for row in lines.by_ref() {
+                    if row.trim_end() == fence {
+                        if same && original.next().is_none() {
+                            return true;
+                        }
+                        break;
+                    }
+                    same &= original.next() == Some(row);
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn insert_suggestion(
         &self,
         provider: Provider,

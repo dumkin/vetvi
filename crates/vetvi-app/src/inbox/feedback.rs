@@ -67,7 +67,8 @@ impl Paper {
     fn stash(&mut self, cx: &App) {
         if let Some(editor) = self.editor.take() {
             let body = editor.field.read(cx).value().to_string();
-            if body.trim().is_empty() {
+            if body.trim().is_empty() || self.queued(&editor.target).is_some_and(|n| n.body == body)
+            {
                 self.scratch.remove(&editor.target);
             } else {
                 self.scratch.insert(editor.target, body);
@@ -75,13 +76,54 @@ impl Paper {
         }
     }
 
+    pub fn queued(&self, target: &Target) -> Option<&Inline> {
+        let Target::Inline(anchor) = target else {
+            return None;
+        };
+        self.review.comments.iter().find(|n| n.anchor == *anchor)
+    }
+
+    pub fn unsaved_edit(&self, note: &Inline) -> Option<&str> {
+        if self.scratch.is_empty() {
+            return None;
+        }
+        self.scratch
+            .get(&Target::Inline(note.anchor.clone()))
+            .filter(|body| **body != note.body)
+            .map(String::as_str)
+    }
+
+    pub fn blocked(&self, body: &str, provider: vetvi_forge::Provider) -> Option<&'static str> {
+        let editor = self.editor.as_ref()?;
+        if body.len() > 65_536 || body.contains('\0') {
+            return Some("Shorten the message to 64 KiB and remove any null characters.");
+        }
+        if editor.target == Target::Review {
+            if self
+                .review
+                .comments
+                .iter()
+                .any(|n| self.unsaved_edit(n).is_some())
+            {
+                return Some("Save or discard the pending edits to your line comments first.");
+            }
+            if body.trim().is_empty() && self.review.validate(provider).is_err() {
+                return Some("Summary required");
+            }
+        } else if body.trim().is_empty() {
+            return Some("Write a comment first.");
+        }
+        if editor.unchanged_suggestion(body) {
+            return Some("Edit the suggested code or remove the suggestion.");
+        }
+        None
+    }
+
     fn draft(&self, target: &Target) -> String {
         if let Some(body) = self.scratch.get(target) {
             return body.clone();
         }
-        if let Target::Inline(anchor) = target
-            && let Some(comment) = self.review.comments.iter().find(|v| &v.anchor == anchor)
-        {
+        if let Some(comment) = self.queued(target) {
             return comment.body.clone();
         }
         String::new()
@@ -296,6 +338,23 @@ impl Vetvi {
         if paper.pending.is_some() {
             return;
         }
+        if let Feedback::Post(id) | Feedback::Keep(id) = action {
+            let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {
+                return;
+            };
+            let field = editor.field.read(cx);
+            if field.is_composing() {
+                return;
+            }
+            // Validation is rendered live next to the disabled action. Keep
+            // server errors separate, so typing can clear the validation hint.
+            if paper
+                .blocked(&field.value(), key.ticket.provider())
+                .is_some()
+            {
+                return;
+            }
+        }
         match action {
             Feedback::Preview(id) => {
                 if let Some(editor) = paper
@@ -349,6 +408,7 @@ impl Vetvi {
                 cx.subscribe(&field, move |s, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         s.schedule_review_save(&draft, serial, cx);
+                        cx.notify();
                     }
                 })
                 .detach();
@@ -427,9 +487,6 @@ impl Vetvi {
                 let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {
                     return;
                 };
-                if editor.field.read(cx).is_composing() {
-                    return;
-                }
                 let body = editor.field.read(cx).value().to_string();
                 let target = editor.target.clone();
                 if stale && matches!(target, Target::Inline(_) | Target::Review) {

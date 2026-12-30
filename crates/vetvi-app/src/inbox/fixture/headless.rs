@@ -101,6 +101,64 @@ fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut Te
 }
 
 #[gpui::test]
+fn unsaved_edits_and_unchanged_suggestions_cannot_send_stale_drafts(cx: &mut TestAppContext) {
+    use crate::inbox::Feedback;
+    let mut ui = Screen::new(cx, 1030.);
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.click("line-note-5");
+    ui.click("suggest-change");
+    let id = ui.read(|s| s.paper().unwrap().editor.as_ref().unwrap().id);
+    assert!(ui.cx.debug_bounds("save-line").is_none());
+    ui.press("ctrl-enter");
+    ui.action(Action::Feedback(Feedback::Keep(id)));
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert!(p.error.is_none() && p.review.comments.is_empty());
+        assert_eq!(p.editor.as_ref().unwrap().id, id);
+    });
+    ui.cx.simulate_input("        self.lookup(id)");
+    ui.flush();
+    ui.click("save-line");
+    ui.click("finish-review");
+    ui.click("edit-note-0");
+    ui.press(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    ui.cx.simulate_input("New text");
+    ui.press("escape");
+    ui.flush();
+    ui.click("finish-review");
+    assert!(ui.cx.debug_bounds("publish-feedback").is_none());
+    let id = ui.read(|s| s.paper().unwrap().editor.as_ref().unwrap().id);
+    ui.press("ctrl-enter");
+    ui.action(Action::Feedback(Feedback::Post(id)));
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert!(p.error.is_none() && p.pending.is_none());
+        assert_eq!(p.editor.as_ref().unwrap().id, id);
+        assert!(
+            p.blocked("", vetvi_forge::Provider::GitHub)
+                .unwrap()
+                .contains("pending edits")
+        );
+        assert_eq!(p.unsaved_edit(&p.review.comments[0]), Some("New text"));
+    });
+    ui.click("edit-note-0");
+    ui.click("save-line");
+    ui.click("finish-review");
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert_eq!(p.review.comments.len(), 1);
+        assert_eq!(p.review.comments[0].body, "New text");
+        assert!(p.scratch.is_empty());
+    });
+    assert!(ui.cx.debug_bounds("publish-feedback").is_some());
+}
+
+#[gpui::test]
 fn discarding_an_approval_does_not_arm_the_next_review_or_erase_queued_comments(
     cx: &mut TestAppContext,
 ) {

@@ -272,6 +272,7 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
                 .p_1();
             for (i, comment) in p.review.comments.iter().enumerate() {
                 let anchor = comment.anchor.clone();
+                let edited = p.unsaved_edit(comment);
                 drafts = drafts.child(
                     line()
                         .child(
@@ -284,10 +285,18 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
                             )
                             .flex_1()
                             .child(icon("pencil"))
+                            .when(edited.is_some(), |v| {
+                                v.child(txt("Edited").text_size(px(12.)).text_color(rgb(c.gold)))
+                            })
                             .child(mono(anchor.label()).max_w(px(250.)).text_color(rgb(c.link)))
                             .child(
-                                txt(comment.body.lines().next().unwrap_or_default().to_owned())
-                                    .flex_1(),
+                                txt(edited
+                                    .unwrap_or(&comment.body)
+                                    .lines()
+                                    .next()
+                                    .unwrap_or_default()
+                                    .to_owned())
+                                .flex_1(),
                             ),
                         )
                         .child(
@@ -336,12 +345,28 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
     } else {
         "Ctrl+Enter"
     };
+    let queued = p.queued(&editor.target).is_some();
+    let blocked = p.blocked(&text, provider);
     let mut footer = line()
         .gap_2()
         .child(
-            action("discard-message", Op::Clear, "Discard current text", c, cx)
-                .text_color(rgb(c.muted))
-                .child("Discard text"),
+            action(
+                "discard-message",
+                Op::Clear,
+                if queued {
+                    "Restore the saved comment"
+                } else {
+                    "Discard current text"
+                },
+                c,
+                cx,
+            )
+            .text_color(rgb(c.muted))
+            .child(if queued {
+                "Discard edit"
+            } else {
+                "Discard text"
+            }),
         )
         .child(fill());
     let label = match &editor.target {
@@ -354,7 +379,41 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
             Verdict::RequestChanges => "Request changes",
         },
     };
-    if inline {
+    let save = if queued {
+        "Update comment"
+    } else {
+        "Add to review"
+    };
+    if let Some(reason) = blocked {
+        if !text.trim().is_empty() || summary && reason != "Summary required" {
+            panel = panel.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.gold))
+                    .child(reason),
+            );
+        } else if summary && width >= 590. {
+            footer = footer.child(txt(reason).text_size(px(12.)).text_color(rgb(c.muted)));
+        }
+        let disabled = |name: &'static str| {
+            line()
+                .id(name)
+                .role(Role::Button)
+                .aria_label(name)
+                .aria_description(reason)
+                .h(px(28.))
+                .px_3()
+                .rounded(px(4.))
+                .bg(rgb(c.hover))
+                .text_color(rgb(c.muted))
+                .child(name)
+                .tooltip(move |w, cx| Tooltip::new(reason).build(w, cx))
+        };
+        footer = footer.child(disabled(label));
+        if inline {
+            footer = footer.child(disabled(save));
+        }
+    } else if inline {
         footer = footer
             .child(action("publish-line", Op::Post(id), label, c, cx).child(label))
             .child(
@@ -365,17 +424,9 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
                     c,
                     cx,
                 )
-                .child("Add to review"),
+                .child(save),
             );
     } else {
-        let needs_text = summary && text.trim().is_empty() && p.review.validate(provider).is_err();
-        if needs_text && width >= 590. {
-            footer = footer.child(
-                txt("Summary required")
-                    .text_size(px(12.))
-                    .text_color(rgb(c.muted)),
-            );
-        }
         footer = footer.child(
             primary(
                 "publish-feedback",
