@@ -11,6 +11,9 @@ struct Running {
     common: Option<PathBuf>,
     key: String,
     kind: &'static str,
+    // Requested destination is presentation only. Keep it separate from
+    // both the repository snapshot and the verified switch notification.
+    checkout: Option<String>,
     keep_open: bool,
     canceled_queue: bool,
     trace: diagnostics::Trace,
@@ -71,6 +74,13 @@ impl Writes {
             .find(|job| job.path == path)
             .map(|job| job.kind)
     }
+    pub fn switching_to(&self, key: &str) -> Option<&str> {
+        self.running
+            .iter()
+            .find(|job| job.key == key)?
+            .checkout
+            .as_deref()
+    }
     pub fn failed(&self, path: &Path) -> bool {
         self.results.iter().any(|r| r.path == path && r.failed)
     }
@@ -90,7 +100,10 @@ impl Writes {
     pub fn status(&self) -> Option<String> {
         let job = self.running.first()?;
         Some(if self.running.len() == 1 {
-            format!("{} · {}…", name(&job.path), job.kind)
+            match &job.checkout {
+                Some(dest) => format!("{} · Switching to {dest}…", name(&job.path)),
+                None => format!("{} · {}…", name(&job.path), job.kind),
+            }
         } else {
             format!("Git operations running · {}", self.running.len())
         })
@@ -117,6 +130,7 @@ impl Vetvi {
                     return;
                 };
                 job.kind = "Refreshing checkout";
+                job.checkout = None;
                 if s.seq == generation && s.t.key == job.key {
                     s.t.switched = Some(branch);
                     trace_load("switched");
@@ -218,6 +232,14 @@ impl Vetvi {
             key: self.t.key.clone(),
             common,
             kind: operation.kind(),
+            checkout: match &operation {
+                Op::Checkout { name, .. }
+                | Op::Switch(name)
+                | Op::CreateBranch {
+                    name, switch: true, ..
+                } => Some(name.clone()),
+                _ => None,
+            },
             keep_open,
             canceled_queue: false,
             trace,
@@ -419,6 +441,7 @@ mod tests {
             common: Some("common".into()),
             key: "key".into(),
             kind: "Commit",
+            checkout: None,
             keep_open: false,
             canceled_queue: false,
             trace: crate::diagnostics::Trace::begin(&crate::Op::Undo, None, false),
@@ -428,7 +451,18 @@ mod tests {
         assert!(!state.busy(Path::new("unrelated")));
         assert!(!state.keep_open());
         assert_eq!(state.progress(Path::new("a")), Some("Commit"));
+        assert!(state.switching_to("key").is_none());
+        state.running[0].checkout = Some("reports/monthly".into());
+        assert_eq!(state.switching_to("key"), Some("reports/monthly"));
+        assert!(state.switching_to("sibling").is_none());
+        assert!(
+            state
+                .status()
+                .unwrap()
+                .contains("Switching to reports/monthly")
+        );
         state.running.clear();
+        assert!(state.switching_to("key").is_none());
         for _ in 0..2 {
             state.remember(Outcome {
                 path: "a".into(),

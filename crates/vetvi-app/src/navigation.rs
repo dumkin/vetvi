@@ -540,6 +540,11 @@ impl Tab {
             .then(|| Action::InspectTree(tree.path.clone()))
     }
     pub fn tree_description(&self, tree: &read::Worktree) -> String {
+        if let Some(next) = &self.switched
+            && self.current_tree(tree)
+        {
+            return format!("{next}   Checking…   {}", view::display_path(&tree.path));
+        }
         let branch =
             tree.branch
                 .as_deref()
@@ -560,6 +565,9 @@ impl Tab {
             return "Bare".into();
         }
         if self.current_tree(tree) {
+            if self.switched.is_some() {
+                return "Checking…".into();
+            }
             return self
                 .status
                 .as_ref()

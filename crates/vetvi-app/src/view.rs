@@ -241,6 +241,14 @@ fn draggable(
 impl Vetvi {
     fn top(&self, c: Paint, width: f32, cx: &Context<Self>) -> Div {
         let tabs = self.tab_bar(c, cx);
+        let current = self.t.branch_label();
+        let destination = self.writes.switching_to(&self.t.key);
+        let display =
+            destination.map_or_else(|| current.clone(), |name| format!("Switching to {name}…"));
+        let branch_help = destination.map_or_else(
+            || "Find branch".to_owned(),
+            |name| format!("Current branch: {current} · Switching to {name}"),
+        );
         let mut bar = line()
             .bg(rgb(c.panel))
             .border_b_1()
@@ -270,15 +278,24 @@ impl Vetvi {
             )
             .child(txt("/").text_color(rgb(c.muted)))
             .child(
-                tool("git-branch", "", "Find branch", c, cx)
+                tool_help("git-branch", "", "Find branch", branch_help, c, cx)
                     .when(c.reader, |v| {
                         v.accessibility_id("workspace.branch")
-                            .aria_label(format!("Current branch: {}", self.t.branch_label()))
+                            .aria_label(match destination {
+                                Some(dest) => {
+                                    format!("Current branch: {current}. Switching to {dest}")
+                                }
+                                None => format!("Current branch: {current}"),
+                            })
                             .aria_description("Choose or find a branch")
                     })
                     .max_w(px(220.))
-                    .text_color(rgb(c.accent))
-                    .child(txt(self.t.branch_label()))
+                    .text_color(rgb(if destination.is_some() {
+                        c.gold
+                    } else {
+                        c.accent
+                    }))
+                    .child(txt(display))
                     .child(icon("chevron-down")),
             )
             .when_some(self.previous_worktree(), |v, tree| {

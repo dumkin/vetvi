@@ -32,6 +32,9 @@ impl Vetvi {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let ref_active = matches!(row.kind,Kind::Ref(i) if self.t.refs[i].kind==RefKind::Local && self.t.refs[i].name==branch);
+        let pending = matches!(row.kind, Kind::Ref(i)
+            if self.t.refs[i].kind == RefKind::Local
+            && self.writes.switching_to(&self.t.key) == Some(self.t.refs[i].name.as_str()));
         let current_tree =
             matches!(row.kind,Kind::Worktree(i) if self.t.current_tree(&self.t.worktrees[i]));
         let selected = if self.t.focus == Focus::Refs {
@@ -47,7 +50,7 @@ impl Vetvi {
         let indent = (row.depth.saturating_sub(1) as f32 * 15.).min((width * 0.27).floor());
         let group = SharedString::from(format!("nav-{pos}"));
         let active = ref_active || current_tree;
-        let bg = if solo {
+        let bg = if solo || pending {
             tint(c.panel, c.gold, 20)
         } else if active {
             tint(c.panel, c.green, if selected { 26 } else { 17 })
@@ -165,12 +168,22 @@ impl Vetvi {
                 if let Some(upstream) = &r.upstream {
                     details.push_str(&format!("   → {upstream}"));
                 }
+                let was_current = self.t.switched.is_some()
+                    && r.kind == RefKind::Local
+                    && Some(r.name.as_str()) == self.t.branch_name();
                 if let Some(tree) = &r.worktree
                     && !ref_active
+                    && !was_current
                 {
                     details.push_str(&format!("   {}", tree.display()));
                 }
-                if ref_active && let Some(st) = self.t.status.as_ref() {
+                if pending {
+                    details.push_str("   Switching to this branch…");
+                    metric.push_str(if width >= 268. { "Switching…" } else { "…" });
+                } else if ref_active
+                    && self.t.switched.is_none()
+                    && let Some(st) = self.t.status.as_ref()
+                {
                     if st.behind > 0 {
                         metric.push_str(&format!("↓{}", st.behind))
                     }
@@ -188,7 +201,7 @@ impl Vetvi {
                     "tag"
                 } else if r.kind == RefKind::Remote && !self.t.explorer.ref_query.is_empty() {
                     "cloud"
-                } else if !ref_active && r.worktree.is_some() {
+                } else if !ref_active && !was_current && r.worktree.is_some() {
                     "network"
                 } else {
                     "git-branch"
@@ -197,15 +210,18 @@ impl Vetvi {
             Kind::Worktree(i) => {
                 let tree = self.t.worktrees.get(i)?;
                 let state = self.t.tree_state(tree);
-                let branch = tree.branch.as_deref().unwrap_or(if tree.bare {
+                let tree_branch = tree.branch.as_deref().unwrap_or(if tree.bare {
                     "Bare"
                 } else {
                     "Detached HEAD"
                 });
                 label = if current_tree {
-                    format!("{label} · {branch}")
+                    format!(
+                        "{label} · {}",
+                        self.t.switched.as_deref().unwrap_or(tree_branch)
+                    )
                 } else {
-                    format!("{branch} · {label}")
+                    format!("{tree_branch} · {label}")
                 };
                 details = self.t.tree_description(tree);
                 draft = self.tree_draft(tree, cx);
@@ -383,7 +399,9 @@ impl Vetvi {
             )));
         }
         if !metric.is_empty() {
-            let color = if metric.contains("conflict") || metric.starts_with('!') {
+            let color = if pending {
+                c.gold
+            } else if metric.contains("conflict") || metric.starts_with('!') {
                 c.red
             } else if metric.starts_with('•') {
                 c.gold
@@ -430,7 +448,7 @@ impl Vetvi {
             "nav-list",
             self.t.explorer.rows.len(),
             cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                let branch = s.t.branch();
+                let branch = s.t.branch_label();
                 range
                     .filter_map(|pos| {
                         s.nav_row(s.t.explorer.rows.get(pos)?, pos, &branch, width, c, cx)
