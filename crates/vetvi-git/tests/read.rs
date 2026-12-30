@@ -56,6 +56,61 @@ fn first_patch(root: &Path, selected: &Comparison) -> Patch {
     patch(root, selected, &selected.files[0], false).unwrap()
 }
 #[test]
+fn batched_previews_match_literal_patches_in_display_order() {
+    let dir = repo();
+    let root = dir.path();
+    let paths = ["- start.txt", "icon.bin", "A b.txt", "東京.rs", "gone.md"];
+    for name in paths {
+        fs::write(root.join(name), format!("{name}\n")).unwrap();
+    }
+    run(root, &["add", "."]);
+    run(root, &["commit", "-m", "base"]);
+    fs::write(root.join(paths[0]), "diff --git a/fake b/fake\n").unwrap();
+    fs::write(root.join(paths[1]), [0, 1, 2, 3, 0, 4]).unwrap();
+    fs::write(root.join(paths[2]), "short\n").unwrap();
+    fs::write(root.join(paths[3]), "let hello = \"京都\";\n").unwrap();
+    fs::remove_file(root.join(paths[4])).unwrap();
+    for mode in [WorktreeMode::Unstaged, WorktreeMode::Staged] {
+        if mode == WorktreeMode::Staged {
+            fs::write(root.join("fresh"), "new file\n").unwrap();
+            run(root, &["add", "-A"]);
+        }
+        let mut state = status(root).unwrap();
+        state.files.reverse();
+        let items = preview_batch(root, PreviewBatch::Working(mode, &state.files)).unwrap();
+        assert_eq!(items.len(), state.files.len());
+        for (file, (patch, change)) in state.files.iter().zip(items) {
+            let (one, expected) = working_patch(root, mode, file, false, 3).unwrap();
+            assert_eq!(change, expected);
+            assert_eq!(patch.bytes, one.bytes, "{}", file.path);
+            assert_eq!(patch.binary, one.binary);
+            assert_eq!(patch.filters_disabled, one.filters_disabled);
+        }
+        state.files[0].worktree = '?';
+        state.files[0].index = 'R';
+        assert!(preview_batch(root, PreviewBatch::Working(mode, &state.files)).is_err());
+    }
+    run(root, &["commit", "-m", "changes"]);
+    let c = review(
+        root,
+        &Review::Commit {
+            oid: discover(root).unwrap().head.unwrap(),
+            parent: 0,
+        },
+    )
+    .unwrap();
+    let ids = (0..c.files.len()).rev().collect::<Vec<_>>();
+    let items = preview_batch(root, PreviewBatch::Comparison(&c, &ids)).unwrap();
+    assert_eq!(items.len(), ids.len());
+    for (i, (p, f)) in ids.into_iter().zip(items) {
+        assert_eq!(f, c.files[i]);
+        assert_eq!(p.bytes, patch(root, &c, &f, false).unwrap().bytes);
+    }
+    assert!(preview_batch(root, PreviewBatch::Comparison(&c, &[0, 0])).is_err());
+    assert!(preview_batch(root, PreviewBatch::Comparison(&c, &[0; PREVIEW_BATCH + 1])).is_err());
+}
+
+#[test]
 fn unborn_index_and_untracked_without_side_effects() {
     let dir = repo();
     let root = dir.path();

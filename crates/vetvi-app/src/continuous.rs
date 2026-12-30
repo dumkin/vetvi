@@ -164,6 +164,7 @@ pub struct Section {
     pub file: usize,
     pub collapsed: bool,
     pub page: Option<Arc<Page>>,
+    individual: bool,
     height: usize,
 }
 
@@ -193,6 +194,7 @@ impl List {
                 file,
                 collapsed: false,
                 page: None,
+                individual: false,
                 height: 2,
             })
             .collect();
@@ -310,6 +312,34 @@ impl List {
         }
         self.pending = next;
         next
+    }
+
+    /// The active section is always first. Only combine unloaded neighbors
+    /// that use the same Git endpoints and fit in the current viewport.
+    fn group(&self, i: usize, files: &[FileItem], ignore: bool) -> Vec<usize> {
+        let mut batch = vec![i];
+        let item = &files[self.sections[i].file];
+        let can_read = |j: usize| {
+            let section = &self.sections[j];
+            let f = &files[section.file];
+            !section.individual
+                && !section.collapsed
+                && section.page.is_none()
+                && !f.collision
+                && !f.conflict
+                && f.mode == item.mode
+                && matches!(f.status, 'A' | 'D' | 'M')
+        };
+        if !ignore && can_read(i) {
+            let first = self.locate(self.viewport.start).0;
+            let last = self.locate(self.viewport.end.saturating_sub(1)).0;
+            batch.extend(
+                (first..=last)
+                    .filter(|&j| j != i && can_read(j))
+                    .take(read::PREVIEW_BATCH - 1),
+            );
+        }
+        batch
     }
 
     fn resize(&mut self, i: usize, rows: usize) {
@@ -522,7 +552,7 @@ impl Vetvi {
         }
     }
 
-    /// Run at most one read at a time per reader. The measured row is a
+    /// Run at most one query at a time per reader. The measured row is a
     /// layout probe, not a request for the first file after every jump.
     pub fn read_visible(
         &mut self,
@@ -566,14 +596,24 @@ impl Vetvi {
         let root = linked
             .as_ref()
             .map_or_else(|| self.t.path.clone(), |p| p.root.clone());
-        let file = self
+        let group = list.group(section, &self.t.files, self.ignore);
+        let indices = group
+            .iter()
+            .map(|&i| self.t.files[list.sections[i].file].index)
+            .collect::<Vec<_>>();
+        let status = self
             .t
             .linked
             .as_ref()
             .map(|p| &p.status)
-            .or(self.t.status.as_ref())
-            .and_then(|status| status.files.get(item.index))
-            .cloned();
+            .or(self.t.status.as_ref());
+        let files = item.mode.and_then(|_| {
+            let status = status?;
+            indices
+                .iter()
+                .map(|&i| status.files.get(i).cloned())
+                .collect::<Option<Vec<_>>>()
+        });
         let comparison = self.t.comparison.clone();
         let ignore = self.ignore;
         let working = self.t.working && linked.is_none();
@@ -584,28 +624,50 @@ impl Vetvi {
             cx,
             move || {
                 if item.conflict {
-                    return Ok(Page::message(
+                    return Ok(vec![Page::message(
                         "Unresolved conflict · Open to inspect both sides",
-                    ));
+                    )]);
                 }
                 if item.collision {
-                    return Ok(Page::message(
+                    return Ok(vec![Page::message(
                         "Ambiguous path · Review the path collision first",
-                    ));
+                    )]);
                 }
                 anyhow::ensure!(trusted, "Open that worktree to review trust first.");
                 if let Some(work) = linked {
                     work.verify()?;
                 }
+                if indices.len() > 1 {
+                    let source = if let Some(mode) = item.mode {
+                        read::PreviewBatch::Working(
+                            mode,
+                            files.as_deref().context("Working tree changed.")?,
+                        )
+                    } else {
+                        read::PreviewBatch::Comparison(
+                            comparison.as_deref().context("Choose a comparison.")?,
+                            &indices,
+                        )
+                    };
+                    if let Ok(pages) = read::preview_batch(&root, source) {
+                        return Ok(pages
+                            .into_iter()
+                            .map(|(patch, f)| Page::build(patch, f, false, working))
+                            .collect());
+                    }
+                }
                 if let Some(mode) = item.mode {
-                    let file = file.context("The working tree changed. Refresh to retry.")?;
-                    let (patch, f) = read::working_patch(&root, mode, &file, ignore, 3)?;
-                    return Ok(Page::build(patch, f, ignore, working));
+                    let file = files
+                        .as_ref()
+                        .and_then(|files| files.first())
+                        .context("The working tree changed. Refresh to retry.")?;
+                    let (patch, f) = read::working_patch(&root, mode, file, ignore, 3)?;
+                    return Ok(vec![Page::build(patch, f, ignore, working)]);
                 }
                 let c = comparison.context("Choose a comparison.")?;
                 let f = c.files.get(item.index).context("File changed.")?;
                 let patch = read::patch(&root, &c, f, ignore)?;
-                Ok(Page::prepare(patch, f.clone(), ignore))
+                Ok(vec![Page::prepare(patch, f.clone(), ignore)])
             },
             move |s, result, _, _| {
                 if s.patch_seq != seq || s.t.stale {
@@ -615,9 +677,24 @@ impl Vetvi {
                     && list.pending == Some(section)
                     && list.sections.get(section).is_some_and(|p| p.file == index)
                 {
-                    let page = result
-                        .unwrap_or_else(|e| Page::message(format!("Preview unavailable · {e}")));
-                    list.install(section, page);
+                    let pages = result.unwrap_or_else(|e| {
+                        vec![Page::message(format!("Preview unavailable · {e}"))]
+                    });
+                    if pages.len() != group.len() {
+                        // An oversized or unusual file should not cause repeated
+                        // failed group requests as the reader advances.
+                        for &i in &group {
+                            list.sections[i].individual = true;
+                        }
+                    }
+                    trace_load(if pages.len() > 1 {
+                        "review_batch"
+                    } else {
+                        "review_file"
+                    });
+                    for (i, page) in group.into_iter().zip(pages) {
+                        list.install(i, page);
+                    }
                 }
             },
         );
@@ -899,6 +976,26 @@ mod tests {
             let t = editing(false, page);
             assert!(t.patch_commands(false, false).is_empty());
         }
+    }
+
+    #[test]
+    fn group_only_unloaded_visible_files_from_one_side() {
+        let t = editing(false, Page::build(patch(EDIT), file(), false, true));
+        let mut files = vec![t.files[0].clone(); 20];
+        let mut list = List::new((0..20).collect(), 7).unwrap();
+        list.viewport = 2..24;
+        list.sections[1].collapsed = true;
+        list.sections[2].individual = true;
+        files[3].mode = Some(Mode::Staged);
+        files[4].collision = true;
+        files[5].conflict = true;
+        files[6].status = 'R';
+        list.sections[9].page = Some(super::Arc::default());
+        assert_eq!(list.group(8, &files, false), [8, 7, 10, 11]);
+        assert_eq!(list.group(8, &files, true), [8]);
+        assert_eq!(list.group(3, &files, false), [3]);
+        list.viewport = 0..40;
+        assert_eq!(list.group(7, &files, false).len(), read::PREVIEW_BATCH);
     }
 
     #[test]

@@ -6,6 +6,9 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, fs, path::Path, process::Command};
 
+mod batch;
+pub use batch::{PREVIEW_BATCH, PreviewBatch, preview_batch};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorktreeMode {
     Staged,
