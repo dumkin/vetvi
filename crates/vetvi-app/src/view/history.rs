@@ -46,9 +46,27 @@ fn primary_label(t: &Tab, indices: &[usize]) -> Option<(usize, bool, usize)> {
     Some((first, pair, indices.len() - 1 - usize::from(pair)))
 }
 
+// A sidebar selection is tied to the old ref list. Its index is discarded
+// on reload, but the confirmed current branch still belongs to this commit.
+pub(super) fn inspector_branch<'a>(tab: &'a Tab, oid: &str) -> Option<(&'a str, &'static str)> {
+    if let Some(r) = tab.selected().filter(|r| r.oid == oid) {
+        return match r.kind {
+            RefKind::Tag => None, // Already has a tag card.
+            RefKind::Local => Some((&r.name, "refs/heads/")),
+            RefKind::Remote => Some((&r.name, "refs/remotes/")),
+        };
+    }
+    if tab.display_head() != Some(oid) {
+        return None;
+    }
+    Some((tab.display_branch()?, "refs/heads/"))
+}
+
 fn visible_trees<'a>(tab: &'a Tab, oid: &'a str) -> impl Iterator<Item = &'a read::Worktree> {
+    let at_head = tab.display_head() == Some(oid);
     tab.worktrees.iter().filter(move |tree| {
         !tree.bare
+            && (at_head || tree.head.as_deref() == Some(oid))
             && tab.tree_head(tree) == Some(oid)
             && tab.nav_visible(&crate::navigation::tree_key(&tree.path))
     })
@@ -1927,8 +1945,8 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{
-        Chip, RefKind, Reference, Tab, Tracks, grouped_refs, middle_label, primary_label, read,
-        visible_trees,
+        Chip, RefKind, Reference, Tab, Tracks, grouped_refs, inspector_branch, middle_label,
+        primary_label, read, visible_trees,
     };
 
     #[test]
@@ -2027,6 +2045,33 @@ mod tests {
         tab.note_checkout("dev".into(), "a".repeat(40));
         assert_eq!(primary_label(&tab, &all), Some((2, false, 3)));
         assert_eq!(tab.branch_name(), Some("main"));
+    }
+
+    #[test]
+    fn inspector_branch_stays_with_its_commit_across_checkout_and_ref_reload() {
+        let mut tab = Tab {
+            refs: vec![
+                reference(RefKind::Local, "feature/ui"),
+                reference(RefKind::Tag, "stable"),
+                reference(RefKind::Remote, "origin/main"),
+            ],
+            selected_ref: Some(0),
+            ..Tab::default()
+        };
+        let tip = tab.refs[0].oid.clone();
+        let expected = Some(("feature/ui", "refs/heads/"));
+        assert_eq!(inspector_branch(&tab, &tip), expected);
+        assert_eq!(inspector_branch(&tab, "different"), None);
+        tab.note_checkout("feature/ui".into(), tip.clone());
+        tab.selected_ref = None;
+        assert_eq!(inspector_branch(&tab, &tip), expected);
+        tab.selected_ref = Some(1);
+        assert_eq!(inspector_branch(&tab, &tip), None);
+        tab.selected_ref = Some(2);
+        assert_eq!(
+            inspector_branch(&tab, &tip),
+            Some(("origin/main", "refs/remotes/"))
+        );
     }
 
     #[test]

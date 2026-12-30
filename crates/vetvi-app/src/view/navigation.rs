@@ -71,7 +71,15 @@ impl Vetvi {
             c.txt
         };
         let action = self.t.nav_action(pos)?;
-        let mut el = button(("nav-item", pos), action, c, cx)
+        let hover = if pending || solo {
+            tint(c.panel, c.gold, 28)
+        } else if active {
+            tint(c.panel, c.green, 32)
+        } else {
+            c.hover
+        };
+        let mut el = button_base(("nav-item", pos), action, c, cx)
+            .hover(move |v| v.bg(rgb(hover)))
             .role(Role::TreeItem)
             .aria_selected(selected)
             .when(

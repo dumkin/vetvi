@@ -786,11 +786,31 @@ impl Vetvi {
                                     ),
                             )
                             .child(
-                                col().child(txt(d.commit.author.clone())).child(
+                                col().flex_1().child(txt(d.commit.author.clone())).child(
                                     txt(format!("Authored   {}", self.format_date(&d.authored)))
                                         .text_size(px(12.))
                                         .text_color(rgb(c.muted)),
                                 ),
+                            )
+                            .when_some(
+                                history::inspector_branch(t, &d.commit.oid),
+                                |row, (name, prefix)| {
+                                    let full = format!("{prefix}{name}");
+                                    row.child(
+                                        line()
+                                            .id("inspected-branch")
+                                            .aria_label(full.clone())
+                                            .tooltip(move |w, cx| {
+                                                Tooltip::new(full.clone()).build(w, cx)
+                                            })
+                                            .max_w(relative(0.42))
+                                            .gap_1()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(c.accent))
+                                            .child(icon("git-branch"))
+                                            .child(txt(name.to_owned()).min_w_0()),
+                                    )
+                                },
                             ),
                     );
                 if d.commit.author != d.committer || d.author_email != d.committer_email {
@@ -807,9 +827,6 @@ impl Vetvi {
                         })
                         .text_color(rgb(c.muted)),
                     );
-                }
-                if let Some(r) = self.t.selected() {
-                    details = details.child(txt(r.full_name.clone()).text_color(rgb(c.accent)));
                 }
             } else {
                 details = details.child(txt(t.caption()).font_weight(FontWeight::SEMIBOLD));
