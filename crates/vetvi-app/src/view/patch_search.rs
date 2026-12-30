@@ -14,23 +14,32 @@ struct Matches {
     error: Option<&'static str>,
 }
 
-fn lookup(diff: &Diff, split: bool, right: bool, query: &str) -> Matches {
-    let mut result = Matches::default();
-    if query.is_empty() {
-        return result;
-    }
+fn pattern(query: &str) -> Result<regex::Regex, &'static str> {
     if query.len() > QUERY_LIMIT {
-        result.error = Some("Search limited to 1 KiB");
-        return result;
+        return Err("Search limited to 1 KiB");
     }
     // Keep original byte offsets, including case folds of different lengths.
-    let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(query))
+    regex::RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
         .build()
-    else {
-        result.error = Some("Shorten the search text");
-        return result;
-    };
+        .map_err(|_| "Shorten the search text")
+}
+
+fn lookup(diff: &Diff, split: bool, right: bool, query: &str) -> Matches {
+    if query.is_empty() {
+        return Matches::default();
+    }
+    match pattern(query) {
+        Ok(pattern) => scan(diff, split, right, &pattern, MAX),
+        Err(error) => Matches {
+            error: Some(error),
+            ..Default::default()
+        },
+    }
+}
+
+fn scan(diff: &Diff, split: bool, right: bool, pattern: &regex::Regex, limit: usize) -> Matches {
+    let mut result = Matches::default();
     for row in 0..diff.count(split) {
         for side in [false, true] {
             if !split && side {
@@ -48,7 +57,7 @@ fn lookup(diff: &Diff, split: bool, right: bool, query: &str) -> Matches {
                 continue;
             }
             for m in pattern.find_iter(source::body(line)) {
-                if result.hits.len() == MAX {
+                if result.hits.len() == limit {
                     result.partial = true;
                     return result;
                 }

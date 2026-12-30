@@ -791,6 +791,91 @@ impl Vetvi {
         }
     }
 
+    /// Capture only the metadata needed for one group. The viewport and
+    /// background readers share endpoint, trust and truncation rules.
+    pub(crate) fn preview_job(
+        &self,
+        group: &[usize],
+    ) -> Option<impl FnOnce() -> Result<Vec<Page>> + Send + 'static + use<>> {
+        let list = self.t.reader.continuous.as_ref()?;
+        let index = list.sections.get(*group.first()?)?.file;
+        let item = self.t.files.get(index)?.clone();
+        let linked = self.t.linked.as_ref().map(|p| p.work.clone());
+        let trusted = linked
+            .as_ref()
+            .is_none_or(|p| self.db.trusted(&p.root, &p.key));
+        let root = linked
+            .as_ref()
+            .map_or_else(|| self.t.path.clone(), |p| p.root.clone());
+        let indices = group
+            .iter()
+            .map(|&i| self.t.files[list.sections[i].file].index)
+            .collect::<Vec<_>>();
+        let status = self
+            .t
+            .linked
+            .as_ref()
+            .map(|p| &p.status)
+            .or(self.t.status.as_ref());
+        let files = item.mode.and_then(|_| {
+            let status = status?;
+            indices
+                .iter()
+                .map(|&i| status.files.get(i).cloned())
+                .collect::<Option<Vec<_>>>()
+        });
+        let comparison = self.t.comparison.clone();
+        let ignore = self.ignore;
+        let working = self.t.working && linked.is_none();
+        Some(move || {
+            if item.conflict {
+                return Ok(vec![Page::message(
+                    "Unresolved conflict · Open to inspect both sides",
+                )]);
+            }
+            if item.collision {
+                return Ok(vec![Page::message(
+                    "Ambiguous path · Review the path collision first",
+                )]);
+            }
+            anyhow::ensure!(trusted, "Open that worktree to review trust first.");
+            if let Some(work) = linked {
+                work.verify()?;
+            }
+            if indices.len() > 1 {
+                let source = if let Some(mode) = item.mode {
+                    read::PreviewBatch::Working(
+                        mode,
+                        files.as_deref().context("Working tree changed.")?,
+                    )
+                } else {
+                    read::PreviewBatch::Comparison(
+                        comparison.as_deref().context("Choose a comparison.")?,
+                        &indices,
+                    )
+                };
+                if let Ok(pages) = read::preview_batch(&root, source) {
+                    return Ok(pages
+                        .into_iter()
+                        .map(|(patch, f)| Page::build(patch, f, false, working))
+                        .collect());
+                }
+            }
+            if let Some(mode) = item.mode {
+                let file = files
+                    .as_ref()
+                    .and_then(|files| files.first())
+                    .context("The working tree changed. Refresh to retry.")?;
+                let (patch, f) = read::working_patch(&root, mode, file, ignore, 3)?;
+                return Ok(vec![Page::build(patch, f, ignore, working)]);
+            }
+            let c = comparison.context("Choose a comparison.")?;
+            let f = c.files.get(item.index).context("File changed.")?;
+            let patch = read::patch(&root, &c, f, ignore)?;
+            Ok(vec![Page::prepare(patch, f.clone(), ignore)])
+        })
+    }
+
     /// Run at most one query at a time per reader. The measured row is a
     /// layout probe, not a request for the first file after every jump.
     pub fn read_visible(
@@ -834,122 +919,42 @@ impl Vetvi {
             return;
         };
         let index = list.sections[section].file;
-        let Some(item) = self.t.files.get(index).cloned() else {
+        let group = list.group(section, &self.t.files, self.ignore);
+        let Some(load) = self.preview_job(&group) else {
             return;
         };
-        let linked = self.t.linked.as_ref().map(|p| p.work.clone());
-        let trusted = linked
-            .as_ref()
-            .is_none_or(|p| self.db.trusted(&p.root, &p.key));
-        let root = linked
-            .as_ref()
-            .map_or_else(|| self.t.path.clone(), |p| p.root.clone());
-        let group = list.group(section, &self.t.files, self.ignore);
-        let indices = group
-            .iter()
-            .map(|&i| self.t.files[list.sections[i].file].index)
-            .collect::<Vec<_>>();
-        let status = self
-            .t
-            .linked
-            .as_ref()
-            .map(|p| &p.status)
-            .or(self.t.status.as_ref());
-        let files = item.mode.and_then(|_| {
-            let status = status?;
-            indices
-                .iter()
-                .map(|&i| status.files.get(i).cloned())
-                .collect::<Option<Vec<_>>>()
-        });
-        let comparison = self.t.comparison.clone();
-        let ignore = self.ignore;
-        let working = self.t.working && linked.is_none();
         let seq = self.patch_seq;
-        self.read_worker(
-            &self.reads.patch,
-            w,
-            cx,
-            move || {
-                if item.conflict {
-                    return Ok(vec![Page::message(
-                        "Unresolved conflict · Open to inspect both sides",
-                    )]);
-                }
-                if item.collision {
-                    return Ok(vec![Page::message(
-                        "Ambiguous path · Review the path collision first",
-                    )]);
-                }
-                anyhow::ensure!(trusted, "Open that worktree to review trust first.");
-                if let Some(work) = linked {
-                    work.verify()?;
-                }
-                if indices.len() > 1 {
-                    let source = if let Some(mode) = item.mode {
-                        read::PreviewBatch::Working(
-                            mode,
-                            files.as_deref().context("Working tree changed.")?,
-                        )
-                    } else {
-                        read::PreviewBatch::Comparison(
-                            comparison.as_deref().context("Choose a comparison.")?,
-                            &indices,
-                        )
-                    };
-                    if let Ok(pages) = read::preview_batch(&root, source) {
-                        return Ok(pages
-                            .into_iter()
-                            .map(|(patch, f)| Page::build(patch, f, false, working))
-                            .collect());
+        self.read_worker(&self.reads.patch, w, cx, load, move |s, result, _, _| {
+            if s.patch_seq != seq || s.t.stale {
+                return;
+            }
+            if let Some(list) = s.t.reader.continuous.as_mut()
+                && list.pending == Some(section)
+                && list.sections.get(section).is_some_and(|p| p.file == index)
+            {
+                let pages = result
+                    .unwrap_or_else(|e| vec![Page::message(format!("Preview unavailable · {e}"))]);
+                if pages.len() != group.len() {
+                    // An oversized or unusual file should not cause repeated
+                    // failed group requests as the reader advances.
+                    for &i in &group {
+                        list.sections[i].individual = true;
                     }
                 }
-                if let Some(mode) = item.mode {
-                    let file = files
-                        .as_ref()
-                        .and_then(|files| files.first())
-                        .context("The working tree changed. Refresh to retry.")?;
-                    let (patch, f) = read::working_patch(&root, mode, file, ignore, 3)?;
-                    return Ok(vec![Page::build(patch, f, ignore, working)]);
-                }
-                let c = comparison.context("Choose a comparison.")?;
-                let f = c.files.get(item.index).context("File changed.")?;
-                let patch = read::patch(&root, &c, f, ignore)?;
-                Ok(vec![Page::prepare(patch, f.clone(), ignore)])
-            },
-            move |s, result, _, _| {
-                if s.patch_seq != seq || s.t.stale {
-                    return;
-                }
-                if let Some(list) = s.t.reader.continuous.as_mut()
-                    && list.pending == Some(section)
-                    && list.sections.get(section).is_some_and(|p| p.file == index)
-                {
-                    let pages = result.unwrap_or_else(|e| {
-                        vec![Page::message(format!("Preview unavailable · {e}"))]
-                    });
-                    if pages.len() != group.len() {
-                        // An oversized or unusual file should not cause repeated
-                        // failed group requests as the reader advances.
-                        for &i in &group {
-                            list.sections[i].individual = true;
-                        }
-                    }
-                    trace_load(if pages.len() > 1 {
-                        "review_batch"
-                    } else {
-                        "review_file"
-                    });
-                    for (i, page) in group.into_iter().zip(pages) {
-                        if list.install(i, page) {
-                            s.message =
-                                "The preview changed. Review this file from the beginning.".into();
-                        }
+                trace_load(if pages.len() > 1 {
+                    "review_batch"
+                } else {
+                    "review_file"
+                });
+                for (i, page) in group.into_iter().zip(pages) {
+                    if list.install(i, page) {
+                        s.message =
+                            "The preview changed. Review this file from the beginning.".into();
                     }
                 }
-                s.t.reader.excerpt = None;
-            },
-        );
+            }
+            s.t.reader.excerpt = None;
+        });
     }
 
     pub fn toggle_section(&mut self, section: usize, seq: u64, cx: &mut Context<Self>) {
