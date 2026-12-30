@@ -94,7 +94,11 @@ pub(super) fn bar(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
         .border_color(rgb(c.edge));
     if total <= s.lanes {
         return footer
-            .child(txt("Compact lanes").pl_2().text_color(rgb(c.muted)))
+            .child(
+                txt(format!("Compact lanes · {total}"))
+                    .pl_2()
+                    .text_color(rgb(c.muted)),
+            )
             .child(fill())
             .child(toggle);
     }

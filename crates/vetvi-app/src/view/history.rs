@@ -635,6 +635,12 @@ impl Tracks {
 
     fn new(width: f32, spacing: f32, total: usize, join: Option<usize>) -> Self {
         let mut inset = (width * 0.25).round().clamp(15., 40.);
+        // Only reserve room for edge hints when there really are hidden
+        // lanes. A centered set of dots can fit where the avatar inset can't.
+        if spacing == Self::COMPACT {
+            let span = total.saturating_sub(1) as f32 * spacing;
+            inset = ((width - span) * 0.5).floor().clamp(12., inset);
+        }
         let mut visible = 1 + ((width - inset - 11.) / spacing).floor() as usize;
         if total > visible {
             // Keep a gutter at both edges for offscreen tips. Pan without
@@ -1950,7 +1956,19 @@ mod tests {
         // A graph that fits uses the available slots without any gutters.
         assert_eq!(Tracks::new(187., 22., 7, None).visible, 7);
         assert!(Tracks::new(187., Tracks::COMPACT, 84, None).visible >= 12);
-        assert!(Tracks::new(187., Tracks::COMPACT, 14, None).visible >= 14);
+    }
+
+    #[test]
+    fn compact_graph_fits_without_edge_hints_and_leaves_room_for_wip() {
+        for (width, count) in [(60., 4), (187., 15), (187., 17), (198., 18)] {
+            let tracks = Tracks::new(width, Tracks::COMPACT, count, Some(2));
+            assert!(tracks.contains(count - 1));
+            assert!(tracks.x(0) >= 12.);
+            assert!(tracks.x(count - 1) <= width - 11.);
+            assert!(tracks.hint(count - 1).is_none());
+        }
+        let overflow = Tracks::new(187., Tracks::COMPACT, 18, None);
+        assert!(overflow.hint(17).is_some());
     }
 
     fn reference(kind: RefKind, name: &str) -> Reference {
