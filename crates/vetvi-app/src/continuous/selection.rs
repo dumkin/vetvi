@@ -98,6 +98,28 @@ impl List {
         self.drag = None;
     }
 
+    pub fn target_menu(&mut self, i: usize, offset: usize) -> Option<usize> {
+        let section = self.sections.get(i)?;
+        if (offset > 0 && section.collapsed) || offset >= section.height {
+            return None;
+        }
+        let inside = self.current == i
+            && offset > 0
+            && self
+                .selection()
+                .is_some_and(|range| range.row_range().contains(&(offset - 1)));
+        if !inside {
+            self.selection = None;
+            self.current = i;
+            self.offset = offset;
+        }
+        self.drag = None;
+        self.restore = None;
+        self.pending_hunk = None;
+        self.jump_slot = None;
+        Some(section.file)
+    }
+
     pub fn select_all(&mut self) {
         let Some(page) = self.text_page() else { return };
         self.selection = Some(RangeSelection {

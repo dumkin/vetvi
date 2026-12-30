@@ -439,12 +439,9 @@ impl Vetvi {
             _ => None,
         };
         let mut commands = Vec::new();
-        let patch = clicked.is_none()
-            && !multiple
-            && t.focus == Focus::Diff
-            && t.viewing
-            && t.reader.continuous.is_none();
-        let text = patch && !t.patch.as_ref().is_some_and(|p| p.binary);
+        let patch = clicked.is_none() && !multiple && t.focus == Focus::Diff && t.viewing;
+        let review = t.reader.continuous.as_ref().filter(|_| patch);
+        let text = patch && review.is_none() && !t.patch.as_ref().is_some_and(|p| p.binary);
         let moved = t
             .files
             .get(index)
@@ -456,7 +453,7 @@ impl Vetvi {
                 commands.extend(["Expand context", "Collapse context"]);
             }
         }
-        if text {
+        if text || review.is_some_and(|list| list.can_select() && !t.stale) {
             commands.extend(["Copy selected text", "Select all code", "Copy patch lines"]);
         }
         if folder.is_none() && !multiple {
@@ -503,7 +500,9 @@ impl Vetvi {
                     t.status.as_ref().and_then(|s| s.files.get(file.index)),
                 ));
             } else if patch {
-                commands.extend(t.patch_commands(self.ignore, self.split));
+                if review.is_none() {
+                    commands.extend(t.patch_commands(self.ignore, self.split));
+                }
             } else if let Some(cmd) = file.index_action() {
                 commands.push(cmd);
                 if cmd == "Stage" {
@@ -517,6 +516,17 @@ impl Vetvi {
             commands.push("Restore file from stash");
         }
         let mut entries = Vec::new();
+        if review.is_some() {
+            entries.push(("Open current file".into(), Action::Run("Continuous review")));
+            // Capture the actual page and selection now. A background read
+            // must not redirect an open menu to the next hunk or other side.
+            entries.extend(t.review_edits(self.ignore).map(|target| {
+                (
+                    self.binding_label(target.title()),
+                    Action::EditReview(target),
+                )
+            }));
+        }
         if !patch
             && folder.is_none()
             && !multiple

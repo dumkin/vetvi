@@ -242,6 +242,26 @@ impl Vetvi {
                 v.aria_active_descendant()
             })
             .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    if s.patch_seq != seq || s.t.stale {
+                        return;
+                    }
+                    let Some(list) = &mut s.t.reader.continuous else {
+                        return;
+                    };
+                    let Some(file) = list.target_menu(i, offset) else {
+                        return;
+                    };
+                    s.focus.focus(w, cx);
+                    s.t.focus = Focus::Diff;
+                    s.t.file = file;
+                    s.t.show_file(s.tree);
+                    s.file_menu(None, w, cx);
+                }),
+            )
             .on_click(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
                 if offset > 0

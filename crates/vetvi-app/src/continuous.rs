@@ -1746,6 +1746,26 @@ mod tests {
     }
 
     #[test]
+    fn review_context_click_preserves_the_selection_only_inside_its_exact_side() {
+        let mut list = List::new(vec![0, 1], 0).unwrap();
+        for i in 0..2 {
+            list.install(i, Page::build(patch(EDIT), file(), false, true));
+        }
+        list.go(0, 2, ScrollStrategy::Top);
+        list.extend_selection(1);
+        assert_eq!(list.target_menu(0, 2), Some(0));
+        assert_eq!(list.copy_selection(true), Some(("-a\n+b".into(), false)));
+        assert_eq!(list.target_menu(0, 6), Some(0));
+        assert_eq!(list.copy_selection(true), Some(("+d".into(), false)));
+        list.select_all();
+        assert_eq!(list.target_menu(1, 3), Some(1));
+        assert_eq!(list.copy_selection(true), Some(("+b".into(), false)));
+        assert!(list.selection().is_none());
+        assert!(list.target_menu(1, 7).is_none());
+        assert!(list.target_menu(2, 1).is_none());
+    }
+
+    #[test]
     fn dragging_text_keeps_unicode_and_stops_at_the_edge_of_the_original_page() {
         let mut list = List::new(vec![0, 1], 0).unwrap();
         for i in 0..2 {
