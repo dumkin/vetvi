@@ -152,6 +152,10 @@ fn row_style(label: &str, c: Paint) -> (&'static str, u32) {
         "Show" => "eye",
         "Solo" | "Stop" => "circle-dot",
         "Copy" => "copy",
+        "Fast-forward" => "arrow-right",
+        "Soft" => "undo-2",
+        "Mixed" => return ("undo-2", c.gold),
+        "Hard" => return ("undo-2", c.red),
         "Merge" => "git-merge",
         "Switch" => "git-branch",
         "Rebase" | "Interactive" => "git-pull-request",
@@ -208,7 +212,7 @@ impl Vetvi {
             .flatten();
         let is_file = file.is_some();
         let heading = file.or_else(|| self.graph_target.as_ref()?.heading.clone());
-        let header = if heading.is_some() {
+        let header = if heading.is_some() || self.parent_menu.is_some() {
             (self.font + 16.).max(32.)
         } else {
             0.
@@ -229,7 +233,7 @@ impl Vetvi {
                 } else {
                     226.
                 },
-                if title == "Branch actions" {
+                if title == "Branch actions" || self.parent_menu.is_some() {
                     540.
                 } else {
                     387.
@@ -266,7 +270,23 @@ impl Vetvi {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        if let Some((section, path)) = heading {
+        if let Some(parent) = &self.parent_menu {
+            let hint = parent.label.clone();
+            card = card.child(
+                button("context-back", Action::MenuParent, c, cx)
+                    .aria_label(format!("Back · {}", parent.label))
+                    .w_full()
+                    .h(px(header))
+                    .px_2()
+                    .gap_1()
+                    .text_color(rgb(c.link))
+                    .border_b_1()
+                    .border_color(rgb(c.edge))
+                    .child(icon("chevron-left"))
+                    .child(txt(parent.label.clone()).flex_1())
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
+            );
+        } else if let Some((section, path)) = heading {
             let color = match section.as_str() {
                 "Staged" => c.green,
                 "Unstaged" | "Untracked" => c.gold,
@@ -429,6 +449,9 @@ impl Vetvi {
                                                     .when(!ico.is_empty(), |v| v.child(icon(ico))),
                                             )
                                             .child(txt(label.to_owned()).flex_1())
+                                            .when(matches!(action, Action::Submenu(_)), |v| {
+                                                v.child(icon("chevron-right"))
+                                            })
                                             .when(!key.is_empty(), |v| {
                                                 v.child(
                                                     mono(key.to_owned()).text_color(rgb(c.muted)),

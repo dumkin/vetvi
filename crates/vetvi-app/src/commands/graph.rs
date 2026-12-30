@@ -87,6 +87,52 @@ fn worktree_actions(work: &wip::Work, groups: bool) -> Vec<(String, Action)> {
 }
 
 impl Tab {
+    pub(crate) fn reset_menu(&self, name: &str, oid: &str) -> Option<(String, Action)> {
+        let branch = self.branch_name()?;
+        if self.bare() || self.linked.is_some() || self.ongoing.is_some() || oid.is_empty() {
+            return None;
+        }
+        let moving = self.head()? != oid;
+        let options = [
+            ("Soft · Keep staged and unstaged changes", Reset::Soft),
+            ("Mixed · Unstage changes and keep files", Reset::Mixed),
+            ("Hard · Discard tracked changes", Reset::Hard),
+        ]
+        .into_iter()
+        .filter(|(_, mode)| moving || !matches!(mode, Reset::Soft))
+        .map(|(label, mode)| {
+            (
+                label.to_owned(),
+                Action::Plan(Op::Reset {
+                    target: oid.to_owned(),
+                    mode,
+                }),
+            )
+        })
+        .collect();
+        Some((
+            format!("Reset {branch} to {name}"),
+            Action::Submenu(options),
+        ))
+    }
+
+    pub(crate) fn tag_menu(&self, oid: &str) -> (String, Action) {
+        let choices = [
+            ("Lightweight tag…", "Create tag"),
+            ("Annotated tag…", "Annotated tag"),
+            ("Signed tag…", "Signed tag"),
+        ]
+        .into_iter()
+        .map(|(label, kind)| {
+            let mut fields = vec![("Tag name", String::new()), ("Target", oid.to_owned())];
+            if kind != "Create tag" {
+                fields.push(("Message", String::new()));
+            }
+            (label.to_owned(), Action::Prompt(kind, fields))
+        })
+        .collect();
+        ("Create tag here".into(), Action::Submenu(choices))
+    }
     fn graph_heading(&self) -> Option<(String, String)> {
         if let Some(preview) = &self.linked {
             return Some(("Worktree".into(), preview.work.caption()));
@@ -218,7 +264,15 @@ impl Vetvi {
             let entries = labels
                 .into_iter()
                 .filter(|&k| self.t.operation_block(k).is_none())
-                .map(|k| (self.binding_label(k), Action::Run(k)))
+                .filter_map(|k| match k {
+                    "Reset hard" => {
+                        let oid = self.t.command_oid()?;
+                        self.t.reset_menu(short(oid), oid)
+                    }
+                    "Reset soft" | "Reset mixed" => None,
+                    "Create tag" => Some(self.t.tag_menu(self.t.command_oid()?)),
+                    _ => Some((self.binding_label(k), Action::Run(k))),
+                })
                 .collect();
             self.context_menu(title, entries, w, cx);
         }
@@ -257,6 +311,39 @@ mod tests {
                 .to_vec(),
             ..Tab::default()
         }
+    }
+
+    #[test]
+    fn reset_submenu_pins_the_exact_commit_and_skips_meaningless_modes() {
+        use super::{Action, Op, Reset};
+        let mut t = fixture();
+        let (label, Action::Submenu(modes)) = t.reset_menu("origin/main", "b").unwrap() else {
+            panic!()
+        };
+        assert_eq!(label, "Reset main to origin/main");
+        assert_eq!(modes.len(), 3);
+        assert!(
+            matches!(&modes[0].1, Action::Plan(Op::Reset { target, mode: Reset::Soft }) if target == "b")
+        );
+        assert!(
+            matches!(&modes[1].1, Action::Plan(Op::Reset { target, mode: Reset::Mixed }) if target == "b")
+        );
+        assert!(
+            matches!(&modes[2].1, Action::Plan(Op::Reset { target, mode: Reset::Hard }) if target == "b")
+        );
+        let choices = vec![(label, Action::Submenu(modes))];
+        for q in ["reset hard", "mixed", "reset origin/main", "soft"] {
+            assert_eq!(super::filtered_options(&choices, q, false), [0]);
+        }
+        let Some((_, Action::Submenu(modes))) = t.reset_menu("HEAD", "a") else {
+            panic!()
+        };
+        assert_eq!(modes.len(), 2);
+        t.ongoing = Some("rebase".into());
+        assert!(t.reset_menu("origin/main", "b").is_none());
+        t.ongoing = None;
+        t.repo.as_mut().unwrap().bare = true;
+        assert!(t.reset_menu("origin/main", "b").is_none());
     }
 
     #[test]

@@ -59,6 +59,34 @@ impl Tab {
                     ),
                 );
             }
+            if verified && !self.bare() && self.linked.is_none() && self.ongoing.is_none() {
+                if let Some(current) = self.branch_name().filter(|_| different_tip) {
+                    add(
+                        &format!("Fast-forward {current} to {}", r.name),
+                        Action::Plan(Op::FastForward(r.oid.clone())),
+                    );
+                    add(
+                        &format!("Merge {} into {current}…", r.name),
+                        Action::Plan(Op::Merge(r.full_name.clone())),
+                    );
+                    add(
+                        &format!("Rebase {current} onto {}…", r.name),
+                        Action::Plan(Op::Rebase(r.full_name.clone())),
+                    );
+                    add("Interactive rebase…", Action::Run("Interactive rebase"));
+                }
+                if let Some((label, action)) = self.reset_menu(&r.name, &r.oid) {
+                    add(&label, action);
+                }
+                if self.branch_name().is_some() && head.is_some() {
+                    if different_tip {
+                        add("Cherry-pick commit…", Action::Run("Cherry-pick"));
+                    }
+                    add("Revert commit…", Action::Run("Revert"));
+                }
+                let (label, action) = self.tag_menu(&r.oid);
+                add(&label, action);
+            }
             if head.as_ref() == Some(&r.oid) {
                 if !self.bare() {
                     add(
@@ -111,26 +139,6 @@ impl Tab {
                 );
             }
             add("Create branch here", Action::Run("Create branch here"));
-            if different_tip
-                && verified
-                && !self.bare()
-                && self.linked.is_none()
-                && let Some(current) = self.branch_name()
-            {
-                add(
-                    &format!("Fast-forward {current} to {}", r.name),
-                    Action::Plan(Op::FastForward(r.full_name.clone())),
-                );
-                add(
-                    &format!("Merge {} into {current}…", r.name),
-                    Action::Plan(Op::Merge(r.full_name.clone())),
-                );
-                add(
-                    &format!("Rebase {current} onto {}…", r.name),
-                    Action::Plan(Op::Rebase(r.full_name.clone())),
-                );
-                add("Interactive rebase…", Action::Run("Interactive rebase"));
-            }
         }
         let delete = match r.kind {
             RefKind::Local => {

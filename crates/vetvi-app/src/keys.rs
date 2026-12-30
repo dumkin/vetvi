@@ -334,6 +334,23 @@ impl Vetvi {
                         _ => isize::MAX,
                     })
                 }
+                "escape" | "left" if self.parent_menu.is_some() => self.back_to_context(w, cx),
+                "right"
+                    if self.context.is_some()
+                        && !ctrl
+                        && !shift
+                        && !m.alt
+                        && self
+                            .fields
+                            .first()
+                            .is_none_or(|f| f.read(cx).value().is_empty())
+                        && self
+                            .filtered(cx)
+                            .get(self.pick)
+                            .is_some_and(|&i| matches!(self.options[i].1, Action::Submenu(_))) =>
+                {
+                    self.submit(w, cx);
+                }
                 "escape" => self.cancel(w, cx),
                 "tab" if compact => self.pick = usize::from(self.pick == 0),
                 "left" | "right" if compact && !shift => self.pick = usize::from(k == "left"),

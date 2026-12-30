@@ -5,8 +5,22 @@ mod files;
 mod graph;
 pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
 pub(crate) use graph::GraphTarget;
+
+/// Keep the parent, its filter, and the clicked target intact as a submenu
+/// opens. Only choosing a leaf can dismiss the menu or start an operation.
+pub struct ParentMenu {
+    pub label: String,
+    context: (Point<Pixels>, usize),
+    options: Vec<(String, Action)>,
+    fields: Vec<Entity<InputState>>,
+    pick: usize,
+    scroll: UniformListScrollHandle,
+}
+
 #[derive(Clone)]
 pub enum Action {
+    Submenu(Vec<(String, Action)>),
+    MenuParent,
     Browse(forge::Browse),
     Resume(String),
     Review(Review),
@@ -65,6 +79,7 @@ pub enum Action {
 impl Action {
     fn requires_worktree(&self) -> bool {
         match self {
+            Self::Submenu(options) => options.iter().all(|(_, a)| a.requires_worktree()),
             Self::Prompt(title, _) | Self::Run(title) => {
                 bindings::requires_worktree(title) || *title == "Track remote branch"
             }
@@ -214,7 +229,13 @@ fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Ve
             if let Action::Recent(item) = action {
                 return item.matches(label, &query).then_some(i);
             }
-            let label = label.to_lowercase();
+            let mut label = label.to_lowercase();
+            if let Action::Submenu(children) = action {
+                for (name, _) in children {
+                    label.push(' ');
+                    label.push_str(&name.to_lowercase());
+                }
+            }
             query
                 .split_whitespace()
                 .all(|q| label.contains(q))
@@ -321,6 +342,7 @@ impl Vetvi {
         }
         self.ui_seq += 1;
         self.context = None;
+        self.parent_menu = None;
         self.file_target = None;
         self.ref_target = None;
         self.graph_target = None;
@@ -342,6 +364,7 @@ impl Vetvi {
         self.edit_branch = None;
         self.expanded_refs = None;
         self.context = None;
+        self.parent_menu = None;
         self.file_target = None;
         self.ref_target = None;
         self.graph_target = None;
@@ -427,6 +450,45 @@ impl Vetvi {
             self.inputs(vec![("Filter actions", String::new())], w, cx);
         }
     }
+    fn open_submenu(
+        &mut self,
+        label: String,
+        children: Vec<(String, Action)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(context) = self.context else { return };
+        if self.parent_menu.is_some() || children.is_empty() {
+            return;
+        }
+        self.parent_menu = Some(Box::new(ParentMenu {
+            label,
+            context,
+            options: std::mem::replace(&mut self.options, children),
+            fields: std::mem::take(&mut self.fields),
+            pick: std::mem::take(&mut self.pick),
+            scroll: std::mem::take(&mut self.palette_scroll),
+        }));
+        self.context = Some((context.0, 0));
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    pub fn back_to_context(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.parent_menu.take() else {
+            return;
+        };
+        self.context = Some(parent.context);
+        self.fields = parent.fields;
+        self.options = parent.options;
+        self.pick = parent.pick;
+        self.palette_scroll = parent.scroll;
+        if let Some(field) = self.fields.first() {
+            field.read(cx).focus_handle(cx).focus(w, cx);
+        }
+        cx.notify();
+    }
+
     pub fn filtered(&self, cx: &App) -> Vec<usize> {
         let query = self
             .fields
@@ -1489,6 +1551,8 @@ impl Vetvi {
             return;
         }
         match a {
+            Action::MenuParent => self.back_to_context(w, cx),
+            Action::Submenu(_) => {}
             Action::Browse(action) => self.browse_request(action, w, cx),
             Action::Visit(pick) => self.travel(pick, w, cx),
             Action::TagDetails(key) => self.tag_details(key, true, w, cx),
@@ -1507,7 +1571,11 @@ impl Vetvi {
             Action::Run(k) => self.run(k, w, cx),
             Action::RevealGap => self.read_context(2000, w, cx),
             Action::Choose(i) => {
-                if let Some((_, a)) = self.options.get(i).cloned() {
+                if let Some((label, a)) = self.options.get(i).cloned() {
+                    if let Action::Submenu(children) = a {
+                        self.open_submenu(label, children, w, cx);
+                        return;
+                    }
                     if matches!(self.menu, Some(Menu::List("Commands")))
                         && let Action::Run(title) = &a
                         && self.t.operation_block(title).is_some()

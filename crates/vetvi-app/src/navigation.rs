@@ -1682,6 +1682,26 @@ mod tests {
             assert!(!has(0, label), "{label}");
         }
         assert!(has(0, "Compare HEAD"));
+        for label in [
+            "Fast-forward",
+            "Cherry-pick",
+            "Reset feature/a to origin/feature/a",
+            "Revert commit",
+            "Create tag here",
+        ] {
+            assert!(has(3, label), "{label}");
+        }
+        assert!(!has(0, "Fast-forward") && !has(0, "Cherry-pick"));
+        assert!(t.reference_options(3, true, true).iter().any(|(_, action)| {
+            matches!(action, Action::Submenu(choices) if choices.iter().any(|(_, a)| {
+                matches!(a, Action::Plan(Op::Reset { target, mode: vetvi_git::ops::ResetMode::Hard }) if target == "dd")
+            }))
+        }));
+        assert!(
+            !t.reference_options(3, false, true)
+                .iter()
+                .any(|(label, _)| label.starts_with("Reset"))
+        );
         assert!(has(1, "Switch to feature.b") && !has(1, "Merge"));
         assert!(has(2, "Open linked") && has(2, "Open in new tab"));
         assert!(!has(2, "Switch") && !has(2, "Delete") && !has(2, "Check out"));
