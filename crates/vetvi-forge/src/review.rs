@@ -56,11 +56,14 @@ fn message(body: &str) -> Result<()> {
 
 impl Review {
     pub fn validate(&self, provider: Provider) -> Result<()> {
-        if !self.body.trim().is_empty()
-            || self.verdict != Verdict::Approve
-                && (provider == Provider::GitHub
-                    || self.verdict == Verdict::Comment && self.comments.is_empty())
-        {
+        let needs_summary = match self.verdict {
+            Verdict::Approve => false,
+            Verdict::Comment => {
+                self.comments.is_empty() || provider == Provider::GitHub && self.comments.len() > 1
+            }
+            Verdict::RequestChanges => provider == Provider::GitHub,
+        };
+        if needs_summary || !self.body.trim().is_empty() {
             message(&self.body)?;
         }
         ensure!(
@@ -200,6 +203,22 @@ impl Session {
         review: &Review,
         receipt: &mut Receipt,
     ) -> Result<()> {
+        // The standalone endpoint accepts one line note without inventing a
+        // summary or accidentally submitting a pending review.
+        if review.verdict == Verdict::Comment
+            && review.body.trim().is_empty()
+            && let [Inline { anchor, body }] = review.comments.as_slice()
+        {
+            let data = json!({"commit_id":expected.head,"body":body,"path":anchor.new_path,
+                "line":anchor.new.or(anchor.old),"side":if anchor.new.is_some(){"RIGHT"}else{"LEFT"}});
+            self.request(
+                Method::POST,
+                &format!("{}/comments", ticket.api()),
+                Some(data),
+            )?;
+            receipt.inline_sent = 1;
+            return Ok(());
+        }
         let event = match review.verdict {
             Verdict::Comment => "COMMENT",
             Verdict::Approve => "APPROVE",

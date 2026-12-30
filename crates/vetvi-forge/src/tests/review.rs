@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn one_line_can_be_posted_without_a_second_message() {
+    let p = Provider::GitHub;
+    let (s, session, project) = Script::session(p);
+    let t = project.ticket(Kind::Request, 17).unwrap();
+    let mut draft = Review {
+        comments: review().comments,
+        ..Review::default()
+    };
+    assert!(draft.validate(p).is_err());
+    draft.comments.truncate(1);
+    s.reply(detail(p));
+    s.reply(json!({"id":944}));
+    let result = session.submit(&t, &revision(p), &draft);
+    assert_eq!(result.inline_sent, 1);
+    assert!(result.error.is_none() && !result.summary_sent);
+    let calls = s.take();
+    assert!(calls[1].url.path().ends_with("/pulls/17/comments"));
+    assert_eq!(calls[1].body["commit_id"], revision(p).head);
+    assert_eq!(calls[1].body["side"], "LEFT");
+}
+
 fn review() -> Review {
     let inline = |old, new| Inline {
         body: "line note".into(),
