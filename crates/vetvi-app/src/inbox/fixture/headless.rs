@@ -101,6 +101,29 @@ fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut Te
 }
 
 #[gpui::test]
+fn discarding_an_approval_does_not_arm_the_next_review_or_erase_queued_comments(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Screen::new(cx, 1030.);
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.click("line-note-4");
+    ui.cx.simulate_input("Check the refresh.");
+    ui.click("save-line");
+    ui.click("finish-review");
+    ui.click("review-verdict-1");
+    ui.cx.simulate_input("Looks good");
+    ui.click("discard-message");
+    ui.click("finish-review");
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert_eq!(p.review.verdict, vetvi_forge::Verdict::Comment);
+        assert_eq!(p.review.comments.len(), 1);
+        assert!(p.scratch.is_empty() && p.pending.is_none());
+    });
+}
+
+#[gpui::test]
 fn preview_keeps_markdown_decision_and_focus_without_opening_external_content(
     cx: &mut TestAppContext,
 ) {

@@ -385,6 +385,9 @@ impl Vetvi {
             }
             Feedback::Clear => {
                 if let Some(editor) = paper.editor.take() {
+                    if editor.target == Target::Review {
+                        paper.review.verdict = Verdict::Comment;
+                    }
                     paper.scratch.remove(&editor.target);
                 }
                 paper.error = None;
