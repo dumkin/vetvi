@@ -212,11 +212,36 @@ impl Vetvi {
                 if let Some(error) = &a.failure {
                     card = card.child(div().text_color(rgb(c.gold)).child(error.clone()));
                 }
+                if a.saved && a.session.is_some() {
+                    card = card.child(
+                        line()
+                            .id(("store-drafts", index))
+                            .role(Role::Button)
+                            .aria_label(format!(
+                                "Keep review drafts for @{} on this device",
+                                a.login
+                            ))
+                            .cursor_pointer()
+                            .gap_2()
+                            .text_size(px(13.))
+                            .text_color(rgb(if a.local_drafts { c.link } else { c.muted }))
+                            .hover(move |v| v.text_color(rgb(c.txt)))
+                            .child(icon(if a.local_drafts {
+                                "square-check"
+                            } else {
+                                "square"
+                            }))
+                            .child("Keep review drafts and viewed files on this device")
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.toggle_review_storage(index, cx)),
+                            ),
+                    );
+                }
             }
             panel = panel.child(card);
         }
         panel.child(div().text_color(rgb(c.muted)).text_size(px(12.)).child(
-            "Git fetch and push continue to use your Git credentials. Disconnecting removes the saved review token from this device."
+            "Local drafts are optional and stored as plain text in this profile. Turning this off or disconnecting removes saved drafts and viewed files. Disconnect also removes the review token. Git uses your usual credentials."
         ))
     }
 }

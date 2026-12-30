@@ -746,6 +746,12 @@ impl Vetvi {
         app
     }
     fn can_close(&mut self, discard: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.hub.pending_send() {
+            self.message =
+                "A review is still sending. Wait for the response before closing.".into();
+            cx.notify();
+            return false;
+        }
         if self.accounts.busy {
             self.message = "Wait for the account change to finish before closing.".into();
             cx.notify();
@@ -768,6 +774,9 @@ impl Vetvi {
             return false;
         }
         let mut at_risk = Vec::new();
+        if self.unsaved_feedback(cx) {
+            at_risk.push("review drafts");
+        }
         if self.unsaved_drafts.pending() || self.db.temporary_drafts() {
             at_risk.push("commit drafts");
         }

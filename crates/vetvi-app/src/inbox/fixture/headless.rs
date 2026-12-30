@@ -5,6 +5,104 @@ use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
 use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
+#[gpui::test]
+fn local_drafts_survive_reopen_and_new_revisions_never_inherit_approval(cx: &mut TestAppContext) {
+    use crate::inbox::{Feedback, Target};
+    use vetvi_forge::Verdict;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = Screen::new(cx, 980.);
+    ui.click("review-open-0");
+    let key = ui.read(|s| s.edition().unwrap());
+    let account = key.account.unwrap();
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, _| {
+            s.db = crate::Profile::open(Some(dir.path())).unwrap();
+            s.db.remember(&s.t.path, &s.t.key).unwrap();
+            s.accounts.items[1].saved = true;
+        })
+    });
+    ui.click("review-section-1");
+    ui.click("line-note-5");
+    ui.cx.simulate_input("Consider a lock.");
+    ui.click("save-line");
+    ui.click("viewed-file-0");
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, cx| {
+            assert!(
+                s.db.review_versions(&key.ticket, account)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(s.unsaved_feedback(cx));
+            s.toggle_review_storage(1, cx);
+            assert_eq!(s.db.review_versions(&key.ticket, account).unwrap().len(), 1);
+        })
+    });
+    ui.click("finish-review");
+    ui.action(Action::Feedback(Feedback::Decide(Verdict::Approve)));
+    ui.cx.simulate_input("Check ownership first.");
+    ui.flush();
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, cx| {
+            assert!(
+                !s.unsaved_feedback(cx),
+                "Closing must flush the active editor"
+            );
+            let saved = s.db.review_versions(&key.ticket, account).unwrap();
+            assert!(saved[0].1.contains("Check ownership first."));
+            assert!(!saved[0].1.contains("Approve"));
+            s.hub.papers.clear();
+            s.hub.marks.clear();
+            s.hub.restored.clear();
+            s.db = crate::Profile::open(Some(dir.path())).unwrap();
+            s.restore_hosted_review(&key);
+            assert_eq!(s.hub.marks[&key].len(), 1);
+            let paper = s.paper().unwrap();
+            assert_eq!(paper.review.verdict, Verdict::Comment);
+            assert_eq!(paper.review.comments[0].body, "Consider a lock.");
+            assert_eq!(paper.scratch[&Target::Review], "Check ownership first.");
+            let r = s.hosted_item_mut().unwrap();
+            let mut detail = r.detail.clone().unwrap();
+            detail.revision.as_mut().unwrap().head = "d".repeat(40);
+            r.received(detail);
+            r.section = Section::Overview;
+            let updated = s.edition().unwrap();
+            s.restore_hosted_review(&updated);
+            assert!(s.paper().is_none_or(|p| p.review.comments.is_empty()));
+            assert!(s.hub.marks.get(&updated).is_none_or(|v| v.is_empty()));
+            assert_eq!(s.earlier_notes(&updated, cx), 2);
+            cx.notify();
+        })
+    });
+    ui.flush();
+    ui.click("earlier-drafts");
+    ui.read(|s| {
+        let Some(crate::Menu::Notice(_, text)) = &s.menu else {
+            panic!("Missing draft notice")
+        };
+        for part in [
+            "aaaaaaa",
+            "Consider a lock.",
+            "Check ownership first.",
+            "src/cache.rs:",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+    });
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.toggle_review_storage(1, cx);
+            assert!(
+                s.db.review_versions(&key.ticket, account)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(s.unsaved_feedback(cx));
+            s.accounts.items[1].saved = false;
+        })
+    });
+}
+
 struct Screen {
     app: Entity<Vetvi>,
     cx: VisualTestContext,

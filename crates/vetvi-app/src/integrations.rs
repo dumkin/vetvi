@@ -27,6 +27,8 @@ struct Saved {
     host: String,
     id: u64,
     login: String,
+    #[serde(default)]
+    local_drafts: bool,
 }
 
 impl Saved {
@@ -45,6 +47,7 @@ pub struct Account {
     pub session: Option<Session>,
     pub failure: Option<String>,
     pub saved: bool,
+    pub local_drafts: bool,
     checking: bool,
     generation: u64,
 }
@@ -56,6 +59,7 @@ impl Account {
             host: self.server.host().into(),
             id: self.id,
             login: self.login.clone(),
+            local_drafts: self.local_drafts,
         }
     }
 }
@@ -79,6 +83,7 @@ impl Accounts {
             session: Some(session),
             failure: None,
             saved: false,
+            local_drafts: false,
             checking: false,
             generation: 0,
         });
@@ -101,6 +106,7 @@ impl Accounts {
                 session: None,
                 failure: None,
                 saved: true,
+                local_drafts: login.local_drafts,
                 checking: false,
                 generation: 0,
             });
@@ -115,13 +121,21 @@ impl Accounts {
     }
 
     fn persist(&self, db: &Profile) -> Result<()> {
+        db.set(SAVED, &self.serialized()?)
+    }
+
+    fn serialized(&self) -> Result<String> {
         let entries: Vec<_> = self
             .items
             .iter()
             .filter(|a| a.saved)
             .map(Account::metadata)
             .collect();
-        db.set(SAVED, &serde_json::to_string(&entries)?)
+        Ok(serde_json::to_string(&entries)?)
+    }
+
+    fn purge(&self, db: &Profile, account: &Account) -> Result<()> {
+        db.remove_reviews(&account.server, account.id, (SAVED, &self.serialized()?))
     }
 
     fn next(&mut self) -> u64 {
@@ -139,6 +153,7 @@ impl Accounts {
             session: Some(session),
             failure: None,
             saved,
+            local_drafts: slot.is_some_and(|i| self.items[i].local_drafts),
             checking: false,
             generation: self.next(),
         };
@@ -361,12 +376,51 @@ impl Vetvi {
         cx.notify();
     }
 
+    pub fn toggle_review_storage(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(account) = self.accounts.items.get_mut(index) else {
+            return;
+        };
+        if self.accounts.busy || !account.saved || account.session.is_none() {
+            return;
+        }
+        account.local_drafts = !account.local_drafts;
+        let enable = account.local_drafts;
+        let server = account.server.clone();
+        let id = account.id;
+        let result = if enable {
+            self.accounts.persist(&self.db)
+        } else {
+            self.accounts.purge(&self.db, &self.accounts.items[index])
+        };
+        if result.is_err() {
+            self.accounts.items[index].local_drafts = !enable;
+            self.accounts.status = "Could not update your local draft setting. Try again.".into();
+        } else {
+            self.review_storage_changed(&server, id, enable, cx);
+            self.accounts.status = if enable {
+                "Review drafts and viewed files will be saved in this profile."
+            } else {
+                "Removed saved reviews from this profile. Open drafts are still in memory."
+            }
+            .into();
+        }
+        cx.notify();
+    }
+
     pub fn disconnect_account(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.accounts.busy || index >= self.accounts.items.len() {
             return;
         }
         let account = self.accounts.items.remove(index);
-        if account.saved && self.accounts.persist(&self.db).is_err() {
+        if self.hub.sending(&account.server, account.id) {
+            self.accounts.items.insert(index, account);
+            self.accounts.status = "Wait for the review to finish sending.".into();
+            cx.notify();
+            return;
+        }
+        if (account.saved || account.local_drafts)
+            && self.accounts.purge(&self.db, &account).is_err()
+        {
             self.accounts.items.insert(index, account);
             self.accounts.status = "Could not update your profile. Try disconnecting again.".into();
             cx.notify();

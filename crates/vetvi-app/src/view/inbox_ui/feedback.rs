@@ -77,6 +77,13 @@ impl Vetvi {
             );
         };
         if let Some(paper) = paper {
+            if paper.write_failed {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(c.gold))
+                        .child("Could not save this review locally. Keep this window open."),
+                );
+            }
             if paper.pending.is_some() {
                 return panel.child(
                     line()
@@ -107,6 +114,29 @@ impl Vetvi {
                 return panel.child(editor(paper, d, login, width, c, cx));
             }
         }
+        if let Some(key) = self.edition() {
+            let n = self.earlier_notes(&key, cx);
+            if n > 0 {
+                panel = panel.child(
+                    line()
+                        .gap_2()
+                        .text_color(rgb(c.gold))
+                        .child(icon("history"))
+                        .child(txt("Drafts on earlier revisions").flex_1())
+                        .child(
+                            action(
+                                "earlier-drafts",
+                                Op::Earlier,
+                                "Read and copy previous drafts",
+                                c,
+                                cx,
+                            )
+                            .child(format!("View · {n}"))
+                            .text_color(rgb(c.link)),
+                        ),
+                );
+            }
+        }
         let mut actions = line().gap_2().child(
             txt(format!("@{login}"))
                 .flex_1()
@@ -118,16 +148,10 @@ impl Vetvi {
         {
             let n = paper.scratch.len();
             actions = actions.child(
-                action(
-                    "unsent",
-                    Op::ShowSaved,
-                    "Resume unsent text in this window",
-                    c,
-                    cx,
-                )
-                .child(icon("pencil"))
-                .child(format!("Unsent · {n}"))
-                .text_color(rgb(c.gold)),
+                action("unsent", Op::ShowSaved, "Resume an unsent message", c, cx)
+                    .child(icon("pencil"))
+                    .child(format!("Unsent · {n}"))
+                    .text_color(rgb(c.gold)),
             );
         }
         actions = actions.child(
@@ -191,18 +215,11 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
     {
         header = header.child(mono(rev.head[..8].to_owned()).text_color(rgb(c.muted)));
     }
-    panel = panel.child(
-        header.child(
-            action(
-                "hide-draft",
-                Op::Close,
-                "Keep draft in this window · Esc",
-                c,
-                cx,
-            )
-            .child(icon("x")),
-        ),
-    );
+    panel =
+        panel
+            .child(header.child(
+                action("hide-draft", Op::Close, "Keep draft · Esc", c, cx).child(icon("x")),
+            ));
     if summary {
         let mut decisions = line().gap_1();
         let own = provider == Provider::GitHub && d.summary.author.eq_ignore_ascii_case(login);

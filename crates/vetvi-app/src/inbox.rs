@@ -102,6 +102,7 @@ pub struct Hub {
     pub search: Option<Entity<InputState>>,
     marks: HashMap<Edition, HashSet<[u8; 32]>>,
     papers: HashMap<Edition, Paper>,
+    restored: HashSet<(Ticket, u64)>,
     next: u64,
 }
 
@@ -114,6 +115,12 @@ impl Hub {
     fn remove_disconnected(&mut self, accounts: &integrations::Accounts) {
         self.marks.retain(|key, _| key.connected(accounts));
         self.papers.retain(|key, _| key.connected(accounts));
+        self.restored.retain(|(ticket, id)| {
+            accounts
+                .items
+                .iter()
+                .any(|a| a.id == *id && &a.server == ticket.project().server())
+        });
         self.desks.retain(|space, _| {
             space.account.is_none_or(|id| {
                 accounts
@@ -622,6 +629,11 @@ impl Vetvi {
                 match result {
                     Ok(detail) => {
                         let summary = detail.summary.clone();
+                        let edition = Edition {
+                            ticket: summary.ticket.clone(),
+                            account: space.account,
+                            revision: detail.revision.clone(),
+                        };
                         reading.received(detail);
                         let section = reading.section;
                         if let Some(row) = desk
@@ -632,6 +644,7 @@ impl Vetvi {
                         {
                             *row = summary;
                         }
+                        s.restore_hosted_review(&edition);
                         if s.active_source()
                             .is_some_and(|source| source.space == space)
                             && s.inbox_kind().is_some()

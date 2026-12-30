@@ -7,6 +7,7 @@ use vetvi_git::read::Location;
 
 mod file_list;
 mod reports;
+mod reviews;
 
 pub struct Profile {
     db: Connection,

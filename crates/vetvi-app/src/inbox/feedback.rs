@@ -1,7 +1,8 @@
-//! Per-account, per-revision review papers. Text is kept in this window,
-//! not in the repo, command history, profile preferences or the operation log.
+//! Per-account, per-revision reviews. Text stays in this window unless the
+//! reviewer opts into local drafts in Settings.
 use super::*;
 use vetvi_forge::{Anchor, Inline, Receipt, Review as Draft, ThreadRef, Verdict};
+mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +37,7 @@ pub enum Feedback {
     Clear,
     Dismiss,
     ShowSaved,
+    Earlier,
 }
 
 pub struct Editor {
@@ -52,6 +54,8 @@ pub struct Paper {
     pub pending: Option<u64>,
     pub error: Option<String>,
     pub success: Option<String>,
+    pub write_failed: bool,
+    save: Option<Task<()>>,
 }
 
 impl Paper {
@@ -260,17 +264,33 @@ impl Vetvi {
             return;
         }
         let serial = self.hub.stamp();
+        if matches!(action, Feedback::Earlier) {
+            let text = self.read_earlier(&key, cx);
+            self.dialog(
+                Menu::Notice("Drafts on earlier revisions".into(), text),
+                w,
+                cx,
+            );
+            return;
+        }
         let paper = self.hub.papers.entry(key.clone()).or_default();
         if paper.pending.is_some() {
             return;
         }
         match action {
+            Feedback::Earlier => unreachable!(),
             Feedback::Begin(target) => {
-                if let Target::Reply(thread) = &target
-                    && thread.ticket() != &key.ticket
-                {
-                    return;
-                }
+                let target = if let Target::Reply(thread) = target {
+                    if thread.ticket() != &key.ticket {
+                        return;
+                    }
+                    let Some(reply) = ThreadRef::for_reply(&key.ticket, &thread.reply_key()) else {
+                        return;
+                    };
+                    Target::Reply(reply)
+                } else {
+                    target
+                };
                 paper.stash(cx);
                 let value = paper.draft(&target);
                 let hint = match target {
@@ -284,6 +304,13 @@ impl Vetvi {
                         .placeholder(hint)
                         .default_value(value)
                 });
+                let draft = key.clone();
+                cx.subscribe(&field, move |s, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        s.schedule_review_save(&draft, serial, cx);
+                    }
+                })
+                .detach();
                 field.update(cx, |v, cx| v.focus(w, cx));
                 paper.editor = Some(Editor {
                     id: serial,
@@ -371,11 +398,14 @@ impl Vetvi {
                     }
                 };
                 self.send_feedback(key, Some(target), write, w, cx);
+                return;
             }
             Feedback::Resolve(t, value) => {
                 self.send_feedback(key, None, Write::Resolve(t, value), w, cx);
+                return;
             }
         }
+        self.checkpoint(&key, cx);
     }
 
     fn send_feedback(
@@ -400,6 +430,7 @@ impl Vetvi {
         paper.pending = Some(nonce);
         paper.error = None;
         paper.success = None;
+        self.checkpoint(&key, cx);
         self.focus.focus(w, cx);
         let success = write.success();
         let task_key = key.clone();
@@ -418,6 +449,7 @@ impl Vetvi {
                 if !paper.finish(nonce, target.as_ref(), outcome, success) {
                     return;
                 }
+                s.checkpoint(&key, cx);
                 if let Some(r) = s
                     .hub
                     .desks

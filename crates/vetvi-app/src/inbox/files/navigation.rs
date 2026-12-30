@@ -159,7 +159,8 @@ impl Vetvi {
                 }
                 let needs_more = f.load.more && f.viewed_count() == f.items.len();
                 let marks = f.viewed.clone();
-                self.hub.marks.insert(key, marks);
+                self.hub.marks.insert(key.clone(), marks);
+                self.checkpoint(&key, cx);
                 if needs_more {
                     self.fetch_section(Section::Files, true, w, cx);
                 }
