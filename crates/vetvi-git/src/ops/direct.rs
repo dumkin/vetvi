@@ -139,6 +139,10 @@ impl Direct {
                 && builtin.still_valid(&location.root, &before.common)
             {
                 *cmd = cmd.clone().builtin_if(true);
+            } else if let Some(before) = plan.before.as_mut() {
+                // A hook or driver may have appeared during preparation.
+                // Use Git for the post-write snapshot even if it disappears.
+                before.checkout_builtin = None;
             }
         }
         ensure!(

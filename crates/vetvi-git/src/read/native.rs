@@ -345,8 +345,8 @@ pub(crate) fn observe_parent(root: &Path, config: &[u8], display: bool) -> Optio
     collect(root, config, display, false, |_| true)
 }
 
-/// Only the initial checkpoint of a locked switch can use this observation.
-/// Git must still confirm the entire worktree, including nested edits.
+/// For a locked local switch, including its post-write Undo checkpoint.
+/// Git must confirm the entire worktree before the switch and before Undo.
 pub(crate) fn observe_checkout(root: &Path, config: &[u8]) -> Option<Observation> {
     collect(root, config, false, true, |_| true)
 }

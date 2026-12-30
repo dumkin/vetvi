@@ -1,8 +1,8 @@
 //! The parent index can be verified without running Git inside a submodule.
 //! Accept only an empty checkout directory or an ordinary absorbed gitdir
 //! with a detached HEAD equal to the index. Never follow an arbitrary gitfile
-//! or resolve symbolic refs. Only an initial checkout checkpoint may look
-//! inside the child, and its result still requires a full Git comparison.
+//! or resolve symbolic refs. Only a checkout checkpoint may look inside the
+//! child. Git checks the full status before a switch or its reversal.
 use super::{Cancellation, Changes, Mode, Path, State};
 use crate::ops::{is_link, regular_file, validate_path};
 use std::{fs, io::Read};
@@ -72,7 +72,7 @@ pub(super) fn unchanged(
 }
 
 // Only predict Git's two dirty bits, never an object ID or a new gitlink.
-// The second scan uses Git's own per-module settings before any write.
+// Git checks its own per-module settings before any switch or reversal.
 fn nested_status(
     settings: &super::settings::Settings<'_>,
     dir: &Path,

@@ -319,6 +319,7 @@ impl Snapshot {
         };
         let after = before.zip(journal);
         let display = after.is_some();
+        let switched = before.and_then(|old| old.checkout_builtin.as_ref());
         const REFS: &[&str] = &[
             "for-each-ref",
             "--exclude=refs/vetvi/undo",
@@ -356,16 +357,30 @@ impl Snapshot {
                 git.read(INDEX)?
             };
             (dirs, Some([refs, config, index]))
-        } else if let Some(name) = switch {
-            Git::existing_branch(name)?;
+        } else if switch.is_some() || switched.is_some() {
+            if let Some(name) = switch {
+                Git::existing_branch(name)?;
+            }
             let [dirs, refs, config] = git.read_batch([Git::DIRS, REFS, CONFIG])?;
             let dirs = git.parse_dirs(&dirs)?;
-            let index = match crate::read::native::observe_checkout(&git.root, &config) {
-                Some(observation) => {
-                    native = observation.raw;
-                    observation.index
-                }
-                None => git.read(INDEX)?,
+            if let Some(old) = before {
+                ensure!(
+                    old.git_dir == dirs.0 && old.common == dirs.1,
+                    "Repository changed during checkout. Reopen the working tree."
+                );
+            }
+            // A direct, hook-free switch already compared the native scan
+            // with a full Git status. Read the new index and worktree afresh.
+            // Undo only records matching edits, and checks them with Git
+            // again before any restore. Never carry a pre-switch index over.
+            let index = if switched
+                .is_none_or(|guard| guard.can_verify(&git.root, &dirs.1, &config))
+                && let Some(observation) = crate::read::native::observe_checkout(&git.root, &config)
+            {
+                native = observation.raw;
+                observation.index
+            } else {
+                git.read(INDEX)?
             };
             (dirs, Some([refs, config, index]))
         } else if !fetch && crate::local_git() != crate::git_path() {
@@ -445,7 +460,7 @@ impl Snapshot {
             // and the checked-out child commit. Record this exact scope for
             // recovery instead of tying Undo to unselected child edits.
             s.parent_only = links && s.builtin_index && op.index_only();
-            if links && !s.parent_only && switch.is_none() {
+            if links && !s.parent_only && switch.is_none() && switched.is_none() {
                 native = None;
             }
             local = s.builtin_index && !has_filters(config) && (!links || s.parent_only);

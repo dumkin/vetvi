@@ -13,6 +13,7 @@ const HOOKS: [&str; 3] = [
 #[derive(PartialEq, Eq)]
 pub(in crate::ops) struct Builtin {
     directories: BTreeSet<PathBuf>,
+    config: [u8; 32],
 }
 
 impl Builtin {
@@ -58,7 +59,16 @@ impl Builtin {
                 }
             }
         }
-        Some(Self { directories })
+        Some(Self {
+            directories,
+            config: Sha256::digest(config).into(),
+        })
+    }
+
+    // A conditional include can change the active settings just by
+    // switching branches. Never reuse the earlier reader in that case.
+    pub(super) fn can_verify(&self, root: &Path, common: &Path, config: &[u8]) -> bool {
+        self.config == <[u8; 32]>::from(Sha256::digest(config)) && self.still_valid(root, common)
     }
 
     /// Check again after the final status scan. This includes ignored and
@@ -92,6 +102,8 @@ mod tests {
         };
         let prepared = Builtin::prepare(&common, config, &[], &paths).unwrap();
         assert!(prepared.still_valid(root, &common));
+        assert!(prepared.can_verify(root, &common, config));
+        assert!(!prepared.can_verify(root, &common, b"core.hookspath\nhooks\0"));
         assert!(Builtin::prepare(&common, b"core.hookspath\nhooks\0", &[], &paths).is_none());
         let attributes = root.join("nested/.gitattributes");
         fs::write(&attributes, "* filter=lfs")?;

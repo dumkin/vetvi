@@ -151,6 +151,33 @@ fn checkout_keeps_existing_child_edits_when_the_parent_list_is_empty() -> Result
 }
 
 #[test]
+fn checkout_checks_for_a_save_after_git_exits_before_recording_undo() -> Result<()> {
+    if !isolated(Some(
+        "checkout_checks_for_a_save_after_git_exits_before_recording_undo",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("draft", "base", "base");
+    r.commit("branch", "topic", "topic");
+    r.git(&["branch", "topic"]);
+    r.commit("branch", "main", "main");
+    let draft = r.root().join("draft");
+    fs::write(&draft, "edit")?;
+    let location = read::locate(r.root())?;
+    let result =
+        request(&r)?.run_reporting(&location, || Ok(()), |_| fs::write(&draft, "save").unwrap())?;
+    let Attempt::Applied(report, None) = result else {
+        bail!("Expected a completed switch");
+    };
+    assert!(ops::undo_unavailable(&report), "{report}");
+    assert!(ops::plan(r.root(), Undo).is_err());
+    assert_eq!(r.git(&["branch", "--show-current"]), "topic");
+    assert_eq!(fs::read(draft)?, b"save");
+    Ok(())
+}
+
+#[test]
 fn checkout_rejects_late_edits_and_checks_both_sides_of_a_move() -> Result<()> {
     if !isolated(Some(
         "checkout_rejects_late_edits_and_checks_both_sides_of_a_move",
