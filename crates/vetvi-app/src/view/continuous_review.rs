@@ -82,6 +82,9 @@ impl Vetvi {
                         .when(self.ignore, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
                     );
             }
+            if t.accepts_marks() && width > 420. {
+                head = head.child(self.review_mark(width > 990., c, cx));
+            }
             head = head.child(
                 tool_help(
                     "arrow-up-right",
@@ -262,7 +265,12 @@ impl Vetvi {
                     )))
                 })
                 .when(self.marked(section.file), |v| {
-                    v.child(line().text_color(rgb(c.green)).child(icon("check")))
+                    let color = if self.t.progress.limits(section.file).is_some() {
+                        c.gold
+                    } else {
+                        c.green
+                    };
+                    v.child(line().text_color(rgb(color)).child(icon("check")))
                 })
                 .child(txt(name.clone()).flex_1().font_weight(FontWeight::MEDIUM))
                 .when_some(

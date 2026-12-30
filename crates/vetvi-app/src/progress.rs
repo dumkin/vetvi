@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Limits(u8);
 impl Limits {
-    fn new(patch: Option<&read::Patch>, ignore: bool) -> Self {
+    pub(crate) fn new(patch: Option<&read::Patch>, ignore: bool) -> Self {
         let mut mask = u8::from(patch.is_none()) | (u8::from(ignore) << 1);
         if let Some(p) = patch {
             mask |= u8::from(p.binary) << 2;
@@ -16,6 +16,12 @@ impl Limits {
             mask |= u8::from(p.invalid_utf8) << 4;
         }
         Self(mask)
+    }
+    pub(crate) fn with_content(mut self, short: bool, pointer: bool, submodule: bool) -> Self {
+        self.0 |= u8::from(short) << 3;
+        self.0 |= u8::from(pointer) << 5;
+        self.0 |= u8::from(submodule) << 6;
+        self
     }
     pub fn describe(self) -> String {
         [
@@ -229,6 +235,20 @@ impl Progress {
     }
 }
 
+impl Tab {
+    pub(crate) fn accepts_marks(&self) -> bool {
+        self.comparison.is_some()
+            && !self.working
+            && self.linked.is_none()
+            && !self.stale
+            && !self.collision
+            && !self.progress.unavailable
+            && !self.review_loading
+            && !self.updates.refreshing
+            && !matches!(self.request, Some(Review::Worktree(_)))
+    }
+}
+
 impl Vetvi {
     pub fn mark_key(&self) -> String {
         // Keep the original namespace so previously reviewed files migrate on write.
@@ -286,7 +306,7 @@ impl Vetvi {
         self.t.build_files(self.tree);
         self.t.reader.return_list = None;
         if self.t.reader.continuous.is_some() && self.t.can_read_list() {
-            self.start_list(w, cx);
+            self.refilter_list(w, cx);
             return;
         }
         if !self.t.file_visible(self.t.file) {
@@ -312,13 +332,7 @@ impl Vetvi {
         else {
             return;
         };
-        if self.t.working
-            || self.t.linked.is_some()
-            || self.t.collision
-            || self.t.progress.unavailable
-            || self.t.review_loading
-            || self.t.updates.refreshing
-            || matches!(self.t.request, Some(Review::Worktree(_)))
+        if !self.t.accepts_marks()
             || !self.t.file_visible(self.t.file)
             || (self.t.focus == Focus::Files
                 && !matches!(
@@ -332,16 +346,24 @@ impl Vetvi {
             self.message = "Repository changed. Check the updated review before marking it.".into();
             return;
         }
-        let patch = self.t.patch.as_ref().filter(|_| self.t.viewing);
-        if self.t.viewing && patch.is_none() {
+        let list = self.t.reader.continuous.as_ref();
+        let limits = if let Some(list) = list {
+            list.mark_limits(self.t.file, self.ignore)
+        } else if self.t.viewing {
+            self.t.patch.as_ref().map(|patch| {
+                Limits::new(Some(patch), self.ignore).with_content(
+                    false,
+                    self.t.reader.summary.pointer,
+                    self.t.reader.summary.submodule,
+                )
+            })
+        } else {
+            Some(Limits::new(None, self.ignore))
+        };
+        let Some(limits) = limits else {
             self.message = "Wait for the file preview before marking it.".into();
             return;
-        }
-        let mut limits = Limits::new(patch, self.ignore);
-        if patch.is_some() {
-            limits.0 |= u8::from(self.t.reader.summary.pointer) << 5;
-            limits.0 |= u8::from(self.t.reader.summary.submodule) << 6;
-        }
+        };
         if expected.is_some() || (!self.marked(self.t.file) && limits.0 != 0) {
             let target = Confirmation {
                 sequence: self.review_seq,
@@ -359,20 +381,40 @@ impl Vetvi {
             }
         }
         let total = self.t.comparison.as_ref().map(|c| c.files.len());
+        let continuous = list.is_some();
         let added = self.t.progress.toggle(self.t.file, file, limits);
         self.store_marks();
         let filter = self.t.progress.filter;
         if added {
             let len = self.t.files.len();
-            if filter != Filter::All {
+            let removed = matches!(filter, Filter::Unread | Filter::Changed);
+            if removed {
                 self.t.build_files(self.tree);
             }
-            if let Some(i) = (1..len)
-                .map(|d| (self.t.file + d) % len)
-                .find(|&i| self.t.file_visible(i) && !self.marked(i))
-            {
-                self.open_file(i, w, cx);
+            let next = if let Some(list) = self.t.reader.continuous.as_ref() {
+                list.next_unread(&self.t.progress)
             } else {
+                (1..len)
+                    .map(|d| (self.t.file + d) % len)
+                    .find(|&i| self.t.file_visible(i) && !self.marked(i))
+            };
+            if let Some(i) = next {
+                if !continuous {
+                    self.open_file(i, w, cx);
+                } else if removed {
+                    self.t.file = i;
+                    self.refilter_list(w, cx);
+                } else {
+                    let focus = self.t.focus;
+                    self.list_jump(i);
+                    self.t.focus = focus;
+                }
+            } else {
+                if removed && continuous {
+                    // Keep the last file on screen. An empty filter must
+                    // not leave an invisible file as the command target.
+                    self.progress_filter(Filter::All, w, cx);
+                }
                 self.message = if len > 0 && self.t.progress.reviewed == len && total == Some(len) {
                     if self.t.progress.limited == 0 {
                         "Review complete".into()
@@ -444,6 +486,17 @@ mod tests {
             old_mode: "100644".into(),
             new_mode: "100644".into(),
         }
+    }
+
+    #[test]
+    fn next_unread_uses_display_order_wraps_and_never_returns_the_current_file() {
+        let list = crate::continuous::List::new(vec![7, 1, 5, 2], 1).unwrap();
+        let mut marks = Progress::default();
+        for i in [5, 2, 7] {
+            assert_eq!(list.next_unread(&marks), Some(i));
+            assert!(marks.toggle(i, &change(i), Limits::default()));
+        }
+        assert_eq!(list.next_unread(&marks), None);
     }
     #[test]
     fn independent_filters_and_versions_survive_reorder_and_rebase() {

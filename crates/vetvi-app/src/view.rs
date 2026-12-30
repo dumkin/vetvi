@@ -1066,6 +1066,29 @@ impl Vetvi {
         }
         panel
     }
+    fn review_mark(&self, label: bool, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
+        let reviewed = self.marked(self.t.file);
+        let limited = self.t.progress.limits(self.t.file);
+        let caption = if reviewed { "Reviewed" } else { "Mark read" };
+        let hint = match limited {
+            Some(limits) => format!("Reviewed with {} · Mark unread", limits.describe()),
+            None if reviewed => "Mark unread".to_owned(),
+            None => "Mark reviewed".to_owned(),
+        };
+        tool_help(
+            "circle-check",
+            if label { caption } else { "" },
+            "Mark reviewed",
+            hint.clone(),
+            c,
+            cx,
+        )
+        .aria_label(hint)
+        .when(reviewed, |el| {
+            el.text_color(rgb(if limited.is_some() { c.gold } else { c.green }))
+        })
+    }
+
     fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
         let ts = cx.text_system();
         let advance = ts
@@ -1472,34 +1495,9 @@ impl Vetvi {
                 );
         }
         controls = controls
-            .when(
-                !t.working && t.linked.is_none() && !t.progress.unavailable && width > 480.,
-                |v| {
-                    let reviewed = self.marked(t.file);
-                    let limited = t.progress.limits(t.file);
-                    let label = if reviewed { "Reviewed" } else { "Mark read" };
-                    let hint = match limited {
-                        Some(limits) => {
-                            format!("Reviewed with {} · Mark unread", limits.describe())
-                        }
-                        None if reviewed => "Mark unread".to_owned(),
-                        None => "Mark reviewed".to_owned(),
-                    };
-                    v.child(
-                        tool_help(
-                            "circle-check",
-                            if width > 960. { label } else { "" },
-                            "Mark reviewed",
-                            hint,
-                            c,
-                            cx,
-                        )
-                        .when(reviewed, |el| {
-                            el.text_color(rgb(if limited.is_some() { c.gold } else { c.green }))
-                        }),
-                    )
-                },
-            )
+            .when(t.accepts_marks() && width > 480., |v| {
+                v.child(self.review_mark(width > 960., c, cx))
+            })
             .when(!full && !overview, |v| {
                 v.child(tool("chevron-up", "", "Previous hunk", c, cx))
                     .child(tool("chevron-down", "", "Next hunk", c, cx))

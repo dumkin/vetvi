@@ -24,8 +24,11 @@ impl Summary {
         file.status == 'M'
             && matches!(file.old_mode.as_str(), "100644" | "100755")
             && file.old_mode == file.new_mode
-            && pointer(diff, true).is_none()
-            && pointer(diff, false).is_none()
+            && !Self::is_pointer(diff)
+    }
+
+    pub(crate) fn is_pointer(diff: &Diff) -> bool {
+        pointer(diff, true).is_some() || pointer(diff, false).is_some()
     }
 
     pub fn whole_file(&self) -> bool {

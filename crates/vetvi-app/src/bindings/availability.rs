@@ -148,6 +148,7 @@ impl Tab {
             }
             "Show all" => self.solo.is_some() || !self.hidden.is_empty(),
             "Update review" => self.has_comparison() && !self.updates.refreshing,
+            "Mark reviewed" => self.accepts_marks(),
             "Reset review marks" => {
                 self.comparison.is_some()
                     && !self.progress.unavailable

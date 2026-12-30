@@ -64,6 +64,8 @@ pub struct Page {
     pub counts: Option<(usize, usize)>,
     pub note: String,
     pub limited: bool,
+    // A failed or unavailable preview is never evidence of a review.
+    limits: Option<progress::Limits>,
     pub source: Option<String>,
     pub(crate) digest: [u8; 32],
     bytes: usize,
@@ -95,6 +97,7 @@ impl Page {
         if patch.binary {
             page.note = "Binary file · Open the file for a preview".into();
             page.limited = true;
+            page.limits = Some(progress::Limits::new(Some(&patch), ignore));
             return page;
         }
         if !patch.truncated {
@@ -141,6 +144,11 @@ impl Page {
             }
         }
         page.limited = shortened || end < patch.text.len() || patch.truncated || patch.invalid_utf8;
+        page.limits = Some(progress::Limits::new(Some(&patch), ignore).with_content(
+            shortened || end < patch.text.len(),
+            inspector::Summary::is_pointer(&page.diff),
+            file.gitlink(),
+        ));
         // Measure after truncation on the preview worker. Painting, resizing
         // and changing tab width should never rescan the patch on the UI thread.
         page.metrics = source::Metrics::measure(&page.diff);
@@ -458,6 +466,60 @@ impl List {
             self.lru.remove(pos);
         }
         self.lru.push_back(i);
+    }
+
+    pub(super) fn mark_limits(&self, file: usize, ignore: bool) -> Option<progress::Limits> {
+        let section = self.sections.get(self.current)?;
+        if section.file != file || self.restore.is_some() {
+            return None;
+        }
+        if section.collapsed {
+            return Some(progress::Limits::new(None, ignore));
+        }
+        section.page.as_ref()?.limits
+    }
+
+    /// Walk the actual display order (including tree sorting) once.
+    pub(super) fn next_unread(&self, marks: &progress::Progress) -> Option<usize> {
+        self.sections[self.current + 1..]
+            .iter()
+            .chain(&self.sections[..self.current])
+            .map(|s| s.file)
+            .find(|&file| !marks.read(file))
+    }
+
+    // A filter only changes membership. Move the still-valid pages into
+    // their new positions without treating them as fresh Git observations.
+    fn reuse_visible(&mut self, old: &List) {
+        let mut rank = std::collections::HashMap::with_capacity(self.sections.len());
+        for (i, section) in self.sections.iter().enumerate() {
+            rank.insert(section.file, i);
+        }
+        for section in &old.sections {
+            let Some(&i) = rank.get(&section.file) else {
+                continue;
+            };
+            let item = &mut self.sections[i];
+            item.height = section.height;
+            item.individual = section.individual;
+            item.collapsed = section.collapsed;
+            item.page.clone_from(&section.page);
+            self.bytes += item.page.as_ref().map_or(0, |p| p.bytes);
+            self.heights
+                .resize(i, if item.collapsed { 1 } else { item.height });
+        }
+        self.lru = old
+            .lru
+            .iter()
+            .filter_map(|&i| rank.get(&old.sections[i].file).copied())
+            .collect();
+        if self.sections[self.current].file == old.sections[old.current].file {
+            self.offset = old.offset;
+            self.restore = old.restore;
+            self.align(old.visible_slot().unwrap_or(0));
+        } else {
+            self.align(0);
+        }
     }
 
     fn request(&mut self, range: Range<usize>) -> Option<usize> {
@@ -802,6 +864,17 @@ impl Vetvi {
             return;
         }
         if let Some(list) = self.fresh_list() {
+            self.display_list(list, w, cx);
+        }
+    }
+
+    // Only for an in-place filter change on the same comparison. A new
+    // comparison or refresh must go back through the preview worker.
+    pub(super) fn refilter_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut list) = self.fresh_list()
+            && let Some(old) = self.t.reader.continuous.as_ref()
+        {
+            list.reuse_visible(old);
             self.display_list(list, w, cx);
         }
     }
@@ -1209,6 +1282,67 @@ mod tests {
         list.offset = 6;
         t.reader.continuous = Some(list);
         t
+    }
+
+    #[test]
+    fn review_marks_distinguish_loading_failures_summaries_and_limited_previews() {
+        let mut list = List::new(vec![5, 2], 5).unwrap();
+        assert!(list.mark_limits(5, false).is_none());
+        list.install(0, Page::message("read failed"));
+        assert!(list.mark_limits(5, false).is_none());
+        list.sections[0].collapsed = true;
+        assert_eq!(
+            list.mark_limits(5, false).unwrap().describe(),
+            "summary only"
+        );
+        assert!(list.mark_limits(2, false).is_none());
+
+        let limits = |patch, file, ignore| {
+            Page::prepare(patch, file, ignore)
+                .limits
+                .unwrap()
+                .describe()
+        };
+        assert!(limits(patch(EDIT), file(), false).is_empty());
+        let mut binary = patch("");
+        binary.binary = true;
+        assert_eq!(limits(binary, file(), false), "binary content");
+        let long = EDIT.replace("+b", &format!("+{}", "x".repeat(4100)));
+        assert_eq!(
+            limits(patch(&long), file(), true),
+            "whitespace ignored, preview truncated"
+        );
+        let mut link = file();
+        link.new_mode = "160000".into();
+        assert_eq!(limits(patch(""), link, false), "submodule commit only");
+        let pointer = format!(
+            "@@ -0,0 +1,3 @@\n+version https://git-lfs.github.com/spec/v1\n+oid sha256:{}\n+size 100\n",
+            "1".repeat(64)
+        );
+        assert_eq!(limits(patch(&pointer), file(), false), "LFS pointer only");
+    }
+
+    #[test]
+    fn refiltering_preserves_cached_pages_and_folds_for_the_same_review() {
+        let mut old = List::new(vec![3, 0, 2, 1], 2).unwrap();
+        old.install(0, Page::prepare(patch(EDIT), file(), false));
+        old.install(2, Page::prepare(patch(EDIT), file(), false));
+        old.sections[1].collapsed = true;
+        old.go(2, 3, ScrollStrategy::Top);
+        old.pending = Some(3);
+        let mut list = List::new(vec![0, 2, 1], 2).unwrap();
+        list.reuse_visible(&old);
+        assert!(list.sections[0].collapsed);
+        assert_eq!(list.locate(list.cursor()), (1, 3));
+        assert_eq!(list.cursor(), 4);
+        let page = list.sections[1].page.as_ref().unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            page,
+            old.sections[2].page.as_ref().unwrap()
+        ));
+        assert_eq!(list.bytes, page.bytes);
+        assert_eq!(list.pending, None);
+        assert_eq!(list.lru, [1]);
     }
 
     #[test]
