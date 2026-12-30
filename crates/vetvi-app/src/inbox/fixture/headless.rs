@@ -420,6 +420,74 @@ impl Screen {
 }
 
 #[gpui::test]
+fn compose_published_requests_and_issues_without_crossing_accounts(cx: &mut TestAppContext) {
+    use crate::inbox::Compose;
+    let mut ui = Screen::new(cx, 980.);
+    let gh = ui.read(|s| s.hub.sources[0].clone());
+    let gl = ui.read(|s| s.hub.sources[1].clone());
+    ui.click("quick-create-1");
+    assert_eq!(ui.read(|s| s.inbox_kind()), Some(Kind::Issue));
+    ui.click("discard-form");
+    ui.action(Action::Compose(Compose::FromBranch(
+        gh.clone(),
+        "feature/a".into(),
+    )));
+    let stale = ui.read(|s| s.active_form().unwrap().id);
+    ui.cx.simulate_input("GitHub draft");
+    ui.cx.simulate_keystrokes("tab");
+    ui.cx.simulate_input("A regression test");
+    ui.click("keep-form");
+    ui.read(|s| assert!(s.active_form().is_none()));
+    ui.action(Action::Compose(Compose::FromBranch(gl, "feature/b".into())));
+    ui.action(Action::Compose(Compose::Create(stale)));
+    ui.click("create-ticket");
+    ui.read(|s| assert!(s.active_form().unwrap().error.is_some()));
+    ui.click("discard-form");
+    for source in [gh, ui.read(|s| s.hub.sources[1].clone())] {
+        let host = source.space.project.provider();
+        ui.action(Action::Compose(Compose::FromBranch(
+            source,
+            "feature/a".into(),
+        )));
+        if host == Provider::GitLab {
+            ui.cx.simulate_input("GitLab draft");
+        }
+        ui.click("create-draft");
+        ui.click("create-ticket");
+        ui.read(|s| {
+            assert!(
+                s.active_form().is_none(),
+                "creation failed: {:?}",
+                s.active_form().unwrap().error
+            );
+            let detail = s.hosted_item().unwrap().detail.as_ref().unwrap();
+            assert_eq!(detail.summary.ticket.provider(), host);
+            assert_eq!(detail.summary.ticket.number(), 200);
+            assert_eq!(detail.summary.source, "feature/a");
+            assert_eq!(detail.summary.target, "main");
+            assert_eq!(detail.summary.state, vetvi_forge::State::Draft);
+            if host == Provider::GitHub {
+                assert_eq!(detail.summary.title, "GitHub draft");
+                assert_eq!(detail.body, "A regression test");
+            } else {
+                assert_eq!(detail.summary.title, "Draft: GitLab draft");
+                assert!(detail.body.is_empty());
+            }
+        });
+        ui.click("review-tab-1");
+        ui.click("new-ticket");
+        ui.cx.simulate_input("Issue in this project");
+        ui.click("create-ticket");
+        ui.read(|s| {
+            let detail = s.hosted_item().unwrap().detail.as_ref().unwrap();
+            assert_eq!(detail.summary.ticket.provider(), host);
+            assert_eq!(detail.summary.ticket.kind(), Kind::Issue);
+            assert_eq!(detail.summary.ticket.number(), 201);
+        });
+    }
+}
+
+#[gpui::test]
 fn worktree_tabs_fold_overflow_and_close_only_the_clicked_checkout(cx: &mut TestAppContext) {
     use crate::session::OpenMode;
     use std::path::Path;

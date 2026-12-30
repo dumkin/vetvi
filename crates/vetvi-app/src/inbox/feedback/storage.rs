@@ -143,6 +143,11 @@ impl Paper {
 
 impl Hub {
     pub fn sending(&self, server: &Server, id: u64) -> bool {
+        if self.forms.iter().any(|((space, _), form)| {
+            space.project.server() == server && space.account == Some(id) && form.pending.is_some()
+        }) {
+            return true;
+        }
         self.papers
             .iter()
             .any(|(k, p)| k.belongs_to(server, id) && p.pending.is_some())
@@ -150,6 +155,7 @@ impl Hub {
 
     pub fn pending_send(&self) -> bool {
         self.papers.values().any(|p| p.pending.is_some())
+            || self.forms.values().any(|f| f.pending.is_some())
     }
 
     fn restore_papers(&mut self, key: &Edition, id: u64, db: &Profile) -> Result<()> {
@@ -229,6 +235,7 @@ impl Vetvi {
             .papers
             .iter()
             .any(|(k, p)| p.write_failed || k.storage(&self.accounts).is_none() && p.has_drafts(cx))
+            || self.hub.forms.values().any(|f| f.has_text(cx))
     }
 
     pub(super) fn schedule_review_save(

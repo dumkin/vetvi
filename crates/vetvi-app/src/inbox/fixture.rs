@@ -46,6 +46,7 @@ fn patches() -> Value {
 }
 
 fn account(provider: Provider, host: &str) -> Result<Session> {
+    let stored = std::sync::Mutex::new(std::collections::BTreeMap::<(bool, u64), Value>::new());
     Session::simulated(Server::new(provider, host)?, move |method, url, payload| {
         let path = url.path();
         let segment = path.rsplit('/').next().unwrap();
@@ -88,6 +89,68 @@ fn account(provider: Provider, host: &str) -> Result<Session> {
             } else {
                 item["pull_request"] = json!({});
             }
+        }
+        let mut records = stored.lock().unwrap();
+        for (&(issue, n), item) in records.iter() {
+            if issue == issues {
+                cards.retain(|old| old["number"] != n);
+                cards.insert(0, item.clone());
+            }
+        }
+        if let Some(data) = &payload {
+            if method == "POST" && matches!(segment, "pulls" | "merge_requests" | "issues") {
+                let n = 200 + records.len() as u64;
+                let mut item = cards[0].clone();
+                item["number"] = json!(n);
+                item["iid"] = json!(n);
+                item["title"] = data["title"].clone();
+                item["body"] = data["body"].clone();
+                item["description"] = data["description"].clone();
+                item["user"] = json!({"login":"casey"});
+                item["author"] = json!({"username":"casey"});
+                item["draft"] = json!(
+                    data["draft"] == true
+                        || data["title"]
+                            .as_str()
+                            .is_some_and(|t| t.starts_with("Draft: "))
+                );
+                if !issues {
+                    item["head"]["ref"] = data["head"].clone();
+                    item["base"]["ref"] = data["base"].clone();
+                    item["source_branch"] = data["source_branch"].clone();
+                    item["target_branch"] = data["target_branch"].clone();
+                }
+                records.insert((issues, n), item.clone());
+                return Ok((item, false));
+            }
+            if matches!(method.as_str(), "PUT" | "PATCH")
+                && (segment == "merge" || segment.parse::<u64>().is_ok())
+            {
+                let number = if segment == "merge" {
+                    path.rsplit('/').nth(1).unwrap()
+                } else {
+                    segment
+                };
+                let n = number.parse::<u64>()?;
+                let mut item = cards.iter().find(|c| c["number"] == n).unwrap().clone();
+                item["state"] = if segment == "merge" {
+                    anyhow::ensure!(data["sha"] == "a".repeat(40));
+                    item["merged"] = json!(true);
+                    json!("merged")
+                } else if data["state"] == "closed" || data["state_event"] == "close" {
+                    json!("closed")
+                } else {
+                    json!("open")
+                };
+                records.insert((issues, n), item.clone());
+                return Ok((item, false));
+            }
+        }
+        if matches!(segment, "atlas" | "team%2Fatlas") {
+            return Ok((
+                json!({"default_branch":"main","allow_merge_commit":false}),
+                false,
+            ));
         }
         let note = json!({"id":17,"node_id":"N1","body":"Could we also cover a failed refresh?",
            "user":{"login":"river"},"author":{"username":"river"},"path":"src/cache.rs","side":"RIGHT","line":19,

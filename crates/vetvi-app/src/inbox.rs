@@ -3,6 +3,8 @@
 use super::*;
 use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
+mod creation;
+pub use creation::{Compose, Form};
 mod feedback;
 mod files;
 #[cfg(all(test, any(debug_assertions, windows)))]
@@ -101,6 +103,8 @@ pub struct Hub {
     pub desks: HashMap<Space, Desk>,
     pub shown: Option<Kind>,
     pub search: Option<Entity<InputState>>,
+    pub forms: HashMap<(Space, Kind), Form>,
+    active_form: Option<u64>,
     poll: Option<Task<()>>,
     marks: HashMap<Edition, HashSet<[u8; 32]>>,
     papers: HashMap<Edition, Paper>,
@@ -115,6 +119,12 @@ impl Hub {
     }
 
     fn remove_disconnected(&mut self, accounts: &integrations::Accounts) {
+        self.forms.retain(|(space, _), _| {
+            accounts
+                .items
+                .iter()
+                .any(|a| Some(a.id) == space.account && &a.server == space.project.server())
+        });
         self.marks.retain(|key, _| key.connected(accounts));
         self.papers.retain(|key, _| key.connected(accounts));
         self.restored.retain(|(ticket, id)| {
@@ -284,6 +294,7 @@ impl Desk {
 
 #[derive(Clone)]
 pub enum Action {
+    Compose(Compose),
     Open(Kind),
     Toggle(Kind),
     Select(Ticket),
@@ -330,6 +341,36 @@ impl Vetvi {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let ctrl = modifiers.control || cfg!(target_os = "macos") && modifiers.platform;
+        if let Some(form) = self.active_form() {
+            let composing = form.inputs().any(|e| e.read(cx).is_composing())
+                || form.body.read(cx).is_composing();
+            if !composing && key == "escape" {
+                self.compose(Compose::Hide(form.id), w, cx);
+                return true;
+            }
+            if !composing && key == "tab" && form.pending.is_none() && !ctrl && !modifiers.alt {
+                let mut fields = vec![
+                    form.title.read(cx).focus_handle(cx),
+                    form.body.read(cx).focus_handle(cx),
+                ];
+                if kind == Kind::Request {
+                    fields.push(form.source.read(cx).focus_handle(cx));
+                    fields.push(form.target.read(cx).focus_handle(cx));
+                }
+                let len = fields.len();
+                let Some(i) = fields.iter().position(|f| f.is_focused(w)) else {
+                    return false;
+                };
+                fields[if modifiers.shift {
+                    (i + len - 1) % len
+                } else {
+                    (i + 1) % len
+                }]
+                .focus(w, cx);
+                return true;
+            }
+            return false;
+        }
         if let Some(consumed) = self.feedback_key(event, w, cx) {
             return consumed;
         }
@@ -433,6 +474,7 @@ impl Vetvi {
             .as_ref()
             .is_some_and(|s| s.space.account.is_some() && !sources.contains(s));
         if !same_repo || lost_link {
+            self.hub.active_form = None;
             self.hub.link = None;
             self.hub.destination = None;
         }
@@ -689,6 +731,7 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hub.active_form = None;
         let Some(desk) = self.desk() else {
             self.manage_integrations(w, cx);
             return;
@@ -750,7 +793,14 @@ impl Vetvi {
     }
 
     pub fn inbox_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            action,
+            Action::Select(_) | Action::Close | Action::Source(_) | Action::Scope(_)
+        ) {
+            self.hub.active_form = None;
+        }
         match action {
+            Action::Compose(op) => self.compose(op, w, cx),
             Action::Open(kind) => self.open_inbox(kind, w, cx),
             Action::Feedback(action) => self.feedback_action(action, w, cx),
             Action::Files(action) => self.review_file_action(action, w, cx),

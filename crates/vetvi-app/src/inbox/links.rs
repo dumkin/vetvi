@@ -116,7 +116,32 @@ impl Vetvi {
             }
             None => None,
         };
-        links(&self.hub.sources, remote, oid)
+        let mut items = links(&self.hub.sources, remote, oid);
+        if !self.preview
+            && let Some((name, branch)) = remote
+            && branch != "HEAD"
+            && let Some(source) = self
+                .hub
+                .sources
+                .iter()
+                .find(|s| s.remote == name && s.login.is_some())
+        {
+            let noun = source
+                .space
+                .project
+                .provider()
+                .singular(Kind::Request)
+                .to_lowercase();
+            let op = Compose::FromBranch(source.clone(), branch.to_owned());
+            items.insert(
+                0,
+                (
+                    format!("Create {noun} from {name}/{branch}…"),
+                    crate::Action::Inbox(Box::new(Action::Compose(op))),
+                ),
+            );
+        }
+        items
     }
 
     pub fn review_destination(&self, text: &str) -> Option<(Source, Ticket)> {

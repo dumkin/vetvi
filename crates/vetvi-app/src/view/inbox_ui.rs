@@ -4,6 +4,7 @@ use crate::inbox::{Action as Do, Desk, Queue, Reading, Source};
 use vetvi_forge::{Kind, Provider, Scope, State, Summary};
 mod activity;
 mod changes;
+mod creation;
 mod feedback;
 
 fn control(
@@ -182,7 +183,27 @@ impl Vetvi {
                             .child(icon(glyph(kind)))
                             .child(txt(title).flex_1())
                             .child(mono(queue.count()).text_color(rgb(c.link))),
-                    ),
+                    )
+                    .when(source.login.is_some(), |v| {
+                        let saved = self.hub.forms.contains_key(&(source.space.clone(), kind));
+                        let verb = if saved { "Resume" } else { "New" };
+                        v.child(
+                            control(
+                                ("quick-create", kind as usize),
+                                Do::Compose(crate::inbox::Compose::New(kind)),
+                                format!("{} {}", verb, provider.singular(kind).to_lowercase()),
+                                c,
+                                cx,
+                            )
+                            .px_1()
+                            .text_color(rgb(if saved { c.link } else { c.muted }))
+                            .child(icon(if saved {
+                                "pencil"
+                            } else {
+                                "plus"
+                            })),
+                        )
+                    }),
             );
             if queue.expanded {
                 for (i, item) in queue.items.iter().take(3).enumerate() {
@@ -236,7 +257,10 @@ impl Vetvi {
         let (Some(source), Some(desk)) = (self.active_source(), self.desk()) else {
             return div();
         };
-        let files = self.hosted_item().filter(|r| r.section == Section::Files);
+        let form = self.active_form();
+        let files = self
+            .hosted_item()
+            .filter(|r| r.section == Section::Files && form.is_none());
         let sidebar = crate::inbox::Files::sidebar(width);
         div()
             .flex()
@@ -248,7 +272,9 @@ impl Vetvi {
             } else {
                 self.queue_view(source, desk, kind, sidebar, c, cx)
             })
-            .child(
+            .child(if let Some(form) = form {
+                creation::editor(source, kind, form, width - sidebar, c, cx)
+            } else {
                 col()
                     .flex_1()
                     .overflow_hidden()
@@ -258,8 +284,8 @@ impl Vetvi {
                         |main, detail| {
                             main.child(self.feedback_panel(source, detail, width - sidebar, c, cx))
                         },
-                    ),
-            )
+                    )
+            })
     }
 
     fn queue_view(
@@ -348,7 +374,26 @@ impl Vetvi {
                 line()
                     .px_2()
                     .py_1()
-                    .child(div().min_w_0().flex_1().child(Input::new(search))),
+                    .child(div().min_w_0().flex_1().child(Input::new(search)))
+                    .when(source.login.is_some(), |v| {
+                        let resume = self.hub.forms.contains_key(&(source.space.clone(), kind));
+                        let verb = if resume { "Resume" } else { "New" };
+                        let hint = format!("{} {}", verb, provider.singular(kind).to_lowercase());
+                        v.child(
+                            control(
+                                "new-ticket",
+                                Do::Compose(crate::inbox::Compose::New(kind)),
+                                hint,
+                                c,
+                                cx,
+                            )
+                            .text_color(rgb(c.link))
+                            .px_1()
+                            .gap_1()
+                            .child(icon(if resume { "pencil" } else { "plus" }))
+                            .child(txt(verb).text_size(px(12.))),
+                        )
+                    }),
             );
         }
         let label = queue.query.scope.label(kind);
