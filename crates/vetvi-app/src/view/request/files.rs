@@ -1,5 +1,5 @@
 use super::*;
-use crate::forge::{Browse, Browser, File};
+use crate::forge::{Browse, File};
 
 pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
     let browser = &card.files;
@@ -162,9 +162,10 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
                     .child(note),
             )
         })
-        .when(!file.lines.is_empty(), |pane| {
-            pane.child(patch(file, browser, c, cx))
-        });
+        .when_some(
+            browser.scroll().filter(|_| !file.lines.is_empty()),
+            |pane, scroll| pane.child(patch(file, scroll, c, cx)),
+        );
     out.child(line()
             .h(px((height - 340.).clamp(140., 780.)))
             .items_start().gap_3().child(paths).child(pane))
@@ -172,7 +173,7 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
             .text_size(px(12.)).text_color(rgb(c.muted)))
 }
 
-fn patch(file: &File, browser: &Browser, c: Paint, cx: &Context<Vetvi>) -> Div {
+fn patch(file: &File, scroll: &UniformListScrollHandle, c: Paint, cx: &Context<Vetvi>) -> Div {
     let rows = uniform_list(
         "request-code",
         file.lines.len(),
@@ -233,5 +234,5 @@ fn patch(file: &File, browser: &Browser, c: Paint, cx: &Context<Vetvi>) -> Div {
                 .collect::<Vec<_>>()
         }),
     );
-    controls::list_viewport("request-code-scroll", rows, &browser.scroll, c)
+    controls::list_viewport("request-code-scroll", rows, scroll, c)
 }

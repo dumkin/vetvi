@@ -18,7 +18,9 @@ pub struct Browser {
     pub loading: bool,
     pub error: Option<String>,
     pub selected: usize,
-    pub scroll: UniformListScrollHandle,
+    // Scope positions to a single, verified page. Display paths can be
+    // abbreviated or escaped, so two different files may share a label.
+    positions: Vec<UniformListScrollHandle>,
     pub paths: ScrollHandle,
 }
 
@@ -31,10 +33,13 @@ impl Browser {
         self.page.as_ref()?.files.get(self.selected)
     }
 
+    pub fn scroll(&self) -> Option<&UniformListScrollHandle> {
+        self.positions.get(self.selected)
+    }
+
     fn select(&mut self, index: usize) {
         if self.page.as_ref().is_some_and(|p| index < p.files.len()) {
             self.selected = index;
-            self.scroll = UniformListScrollHandle::default();
             self.paths.scroll_to_item(index);
         }
     }
@@ -74,6 +79,11 @@ impl Browser {
         match result {
             Ok(page) => {
                 self.error = None;
+                self.positions = page
+                    .files
+                    .iter()
+                    .map(|_| UniformListScrollHandle::default())
+                    .collect();
                 self.page = Some(page);
                 self.paths = ScrollHandle::new();
                 self.select(0);
@@ -146,6 +156,34 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn returning_to_a_patch_keeps_its_position_until_another_page_arrives() {
+        let mut view = Browser::default();
+        assert!(view.scroll().is_none());
+        view.change(Browse::Files);
+        view.finish(Ok(page(1, true)));
+        view.scroll()
+            .unwrap()
+            .scroll_to_item(19, gpui::ScrollStrategy::Top);
+        let pending = |view: &Browser| {
+            view.scroll()
+                .unwrap()
+                .0
+                .borrow()
+                .deferred_scroll_to_item
+                .is_some()
+        };
+        view.change(Browse::Step(1));
+        assert!(!pending(&view));
+        view.change(Browse::Select(0));
+        view.change(Browse::Select(0));
+        assert!(pending(&view));
+        view.finish(Err(anyhow::anyhow!("offline")));
+        assert!(pending(&view));
+        view.finish(Ok(page(2, false)));
+        assert!(!pending(&view));
     }
 
     #[test]

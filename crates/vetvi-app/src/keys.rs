@@ -443,7 +443,10 @@ impl Vetvi {
         let scroll = if let Some(Menu::Request(card)) = &self.menu
             && card.files.visible
         {
-            handle = card.files.scroll.0.borrow();
+            let Some(list) = card.files.scroll() else {
+                return;
+            };
+            handle = list.0.borrow();
             &handle.base_handle
         } else {
             &self.dialog_scroll
