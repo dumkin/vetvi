@@ -81,6 +81,19 @@ pub fn valid_link(text: &str) -> bool {
     Link::parse(text).is_ok()
 }
 
+// A canceled quit restores the same dialog and UI ticket. Deliver the
+// response to that suspended dialog without replacing the quit prompt.
+fn pending_card<'a>(menu: Option<&'a mut Menu>, key: &str) -> Option<&'a mut Card> {
+    let menu = match menu? {
+        Menu::Quit(_, previous, _) => previous.as_deref_mut()?,
+        active => active,
+    };
+    match menu {
+        Menu::Request(card) if card.key == key && card.result.is_none() => Some(card),
+        _ => None,
+    }
+}
+
 impl Vetvi {
     pub fn preview_request(&mut self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
         let Ok(link) = Link::parse(text) else { return };
@@ -113,8 +126,7 @@ impl Vetvi {
             },
             move |s, result, _, _| {
                 if s.ui_seq == ticket
-                    && let Some(Menu::Request(card)) = &mut s.menu
-                    && card.key == s.t.key
+                    && let Some(card) = pending_card(s.menu.as_mut(), &s.t.key)
                 {
                     card.result = Some(result);
                 }
@@ -125,10 +137,33 @@ impl Vetvi {
 
 #[cfg(test)]
 mod tests {
-    use super::{Range, local_review};
+    use super::{Card, Link, Menu, Range, local_review, pending_card};
     use crate::{profile, read};
     use anyhow::Result;
     use std::{fs, process::Command};
+
+    #[test]
+    fn a_response_survives_a_quit_prompt_only_for_its_own_pending_card() -> Result<()> {
+        let card = Menu::Request(Box::new(Card {
+            link: Link::parse("https://github.com/example/review/pull/12")?,
+            key: "test".into(),
+            cancel: read::Cancellation::default(),
+            result: None,
+        }));
+        let mut quit = Menu::Quit("commit drafts".into(), Some(Box::new(card)), None);
+        assert!(pending_card(Some(&mut quit), "elsewhere").is_none());
+        let card = pending_card(Some(&mut quit), "test").unwrap();
+        card.result = Some(Err(anyhow::anyhow!("Timeout")));
+        assert!(pending_card(Some(&mut quit), "test").is_none());
+        let Menu::Quit(_, Some(previous), _) = quit else {
+            unreachable!()
+        };
+        let Menu::Request(restored) = *previous else {
+            unreachable!()
+        };
+        assert!(matches!(restored.result, Some(Err(_))));
+        Ok(())
+    }
 
     #[test]
     fn both_hosts_review_only_the_source_changes_without_switching_branches() -> Result<()> {

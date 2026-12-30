@@ -68,12 +68,29 @@ pub(super) fn preview(
                 .id("request-loading")
                 .role(Role::Status),
         ),
-        Some(Err(e)) => body.child(div().text_color(rgb(c.gold)).child(e.to_string())),
+        Some(Err(e)) => body.child(
+            div()
+                .id("request-error")
+                .role(Role::Status)
+                .aria_label(e.to_string())
+                .text_color(rgb(c.gold))
+                .child(e.to_string()),
+        ),
         Some(Ok(preview)) => {
             let summary = &preview.summary;
             let ids = preview.commits();
             body.child(
                 line()
+                    .id("request-summary")
+                    .role(Role::Status)
+                    .aria_label(format!(
+                        "{}. {}. {}. {} into {}.",
+                        summary.state,
+                        summary.title,
+                        summary.author,
+                        summary.source,
+                        summary.target
+                    ))
                     .gap_2()
                     .child(
                         txt(summary.state)
@@ -109,7 +126,14 @@ pub(super) fn preview(
                 cx,
             ))
             .when_some(preview.local.as_ref().err(), |v, msg| {
-                v.child(div().text_color(rgb(c.gold)).child(msg.to_string()))
+                v.child(
+                    div()
+                        .id("request-unavailable")
+                        .role(Role::Status)
+                        .aria_label(msg.to_string())
+                        .text_color(rgb(c.gold))
+                        .child(msg.to_string()),
+                )
             })
             .when(!summary.body.is_empty(), |v| {
                 v.child(
