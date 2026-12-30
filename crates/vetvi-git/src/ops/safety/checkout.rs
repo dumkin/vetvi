@@ -14,6 +14,7 @@ const HOOKS: [&str; 3] = [
 pub(in crate::ops) struct Builtin {
     directories: BTreeSet<PathBuf>,
     config: [u8; 32],
+    gitlinks: bool,
 }
 
 impl Builtin {
@@ -62,7 +63,14 @@ impl Builtin {
         Some(Self {
             directories,
             config: Sha256::digest(config).into(),
+            gitlinks: has_gitlinks(index),
         })
+    }
+
+    // Unlike switch --no-recurse-submodules, a full status can start
+    // another Git with a child repository's own configuration.
+    pub(super) fn can_read_status(&self, root: &Path, common: &Path) -> bool {
+        !self.gitlinks && self.still_valid(root, common)
     }
 
     // A conditional include can change the active settings just by
@@ -102,12 +110,17 @@ mod tests {
         };
         let prepared = Builtin::prepare(&common, config, &[], &paths).unwrap();
         assert!(prepared.still_valid(root, &common));
+        assert!(prepared.can_read_status(root, &common));
+        let linked = Builtin::prepare(&common, config, b"H 160000 id 0\tchild\0", &paths).unwrap();
+        assert!(linked.still_valid(root, &common));
+        assert!(!linked.can_read_status(root, &common));
         assert!(prepared.can_verify(root, &common, config));
         assert!(!prepared.can_verify(root, &common, b"core.hookspath\nhooks\0"));
         assert!(Builtin::prepare(&common, b"core.hookspath\nhooks\0", &[], &paths).is_none());
         let attributes = root.join("nested/.gitattributes");
         fs::write(&attributes, "* filter=lfs")?;
         assert!(!prepared.still_valid(root, &common));
+        assert!(!prepared.can_read_status(root, &common));
         fs::remove_file(attributes)?;
         paths.tree.extend_from_slice(b"nested/.gitattributes\0");
         assert!(Builtin::prepare(&common, config, &[], &paths).is_none());

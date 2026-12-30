@@ -1249,17 +1249,24 @@ pub(super) fn switch_status(
     };
     let (raw, tree) = command::read_pair(
         || {
-            git.read(&[
-                "status",
-                "--porcelain=v2",
-                "--no-renames",
-                "-z",
-                "--branch",
-                "--no-ahead-behind",
-                "--untracked-files=all",
-                "--ignore-submodules=none",
-                "--ignored=matching",
-            ])
+            let builtin = before
+                .checkout_builtin
+                .as_ref()
+                .is_some_and(|guard| guard.can_read_status(&git.root, &before.common));
+            git.read_cmd(
+                &Cmd::new(&[
+                    "status",
+                    "--porcelain=v2",
+                    "--no-renames",
+                    "-z",
+                    "--branch",
+                    "--no-ahead-behind",
+                    "--untracked-files=all",
+                    "--ignore-submodules=none",
+                    "--ignored=matching",
+                ])
+                .builtin_if(builtin),
+            )
         },
         || {
             if let Some(paths) = &before.switch_paths {
