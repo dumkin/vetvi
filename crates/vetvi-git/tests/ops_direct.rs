@@ -15,6 +15,7 @@ fn request(r: &Fixture, op: Operation) -> Result<Direct> {
 
 fn apply(r: &Fixture, op: Operation) -> Result<Status> {
     let root = r.root();
+    let partial = matches!(op, Partial { .. });
     let directories = match &op {
         Stage(paths) | Unstage(paths) => paths.iter().filter(|p| root.join(p).is_dir()).count(),
         _ => 0,
@@ -27,6 +28,9 @@ fn apply(r: &Fixture, op: Operation) -> Result<Status> {
     };
     ensure!(!report.contains("unavailable"), "{report}");
     let events = activity::events(None);
+    if partial {
+        assert_eq!(events.iter().filter(|e| e.command == "apply").count(), 1);
+    }
     // One planning snapshot, one verification. Count actual commands rather
     // than relying on wall-clock thresholds on shared CI machines.
     // The native reader needs neither ls-files nor status. Either side
@@ -223,8 +227,24 @@ fn partial_reads_verify_the_selected_bytes_and_recheck_after_review() -> Result<
     altered.text = altered.text.replace("+three", "+four");
     let loc = read::locate(root)?;
     assert!(request(&r, op(altered))?.run(&loc, || Ok(())).is_err());
+    activity::clear(None);
     let reviewed = plan(root, op(chunk.clone()))?;
-    fs::write(root.join("rules"), "one\nother\n")?;
+    assert_eq!(
+        activity::events(None)
+            .iter()
+            .filter(|e| e.command == "apply")
+            .count(),
+        1
+    );
+    assert_eq!(r.git(&["show", ":rules"]), "one\ntwo");
+    let stale = request(&r, op(chunk.clone()))?;
+    activity::clear(None);
+    let changed = stale.run(&loc, || {
+        fs::write(root.join("rules"), "one\nother\n")?;
+        Ok(())
+    });
+    assert!(changed.is_err());
+    assert!(!activity::events(None).iter().any(|e| e.command == "apply"));
     assert!(execute(reviewed).is_err());
     assert!(request(&r, op(chunk))?.run(&loc, || Ok(())).is_err());
     assert_eq!(r.git(&["show", ":rules"]), "one\ntwo");

@@ -376,6 +376,18 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// A preview must be applicable before we offer it for review. Repeat the
+    /// dry run when it returns, even if the selected lines still match.
+    fn check_patch(&self) -> Result<()> {
+        if matches!(self.op, Operation::Partial { .. }) {
+            let [cmd] = self.prepared.commands.as_slice() else {
+                bail!("Expected a single patch.");
+            };
+            self.git.read_cmd(&cmd.clone().arg("--check"))?;
+        }
+        Ok(())
+    }
+
     pub fn confirmation(&self) -> Option<&Confirmation> {
         self.prepared.confirmation.as_ref()
     }
@@ -610,6 +622,12 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
 }
 
 pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
+    let plan = build_plan(root, op)?;
+    plan.check_patch()?;
+    Ok(plan)
+}
+
+fn build_plan(root: &Path, op: Operation) -> Result<Plan> {
     let creating = matches!(op, Operation::Init { .. } | Operation::Clone { .. });
     let (git, before, prepared, key) = if creating {
         let (git, key) = Git::destination(root)?;
@@ -754,6 +772,7 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
         current == plan.prepared,
         "The operation changed since preview. Refresh and review again."
     );
+    plan.check_patch()?;
     // A status filter could have moved the branch after the overlapping
     // lookup. A direct switch already verifies this in verify_switch().
     if let Some((name, tip)) = plan

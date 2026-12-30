@@ -247,7 +247,6 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Res
         cmd = cmd.arg("--cached").builtin_if(s.builtin_index)
     }
     cmd = cmd.input(patch.as_bytes());
-    git.read_cmd(&cmd.clone().arg("--check"))?;
     let p = Prepared::new(
         format!(
             "{:?} {changes} changed {} in {}",

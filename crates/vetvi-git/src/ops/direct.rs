@@ -90,14 +90,22 @@ impl Direct {
         let _writer = undo::writer(&location.common_dir)?;
         let branch = self.observed.branch.as_deref();
         let initial = fingerprint(location, branch, &self.op)?;
-        let plan = plan(&location.root, self.op)?;
+        let plan = build_plan(&location.root, self.op)?;
         let before = plan.before.as_ref().context("Missing working tree.")?;
         ensure!(
             before.git_dir == location.git_dir && before.common == location.common_dir,
             "Repository changed. Reopen the working tree."
         );
         if !plan.direct_for(&self.observed)? {
+            plan.check_patch()?;
             return Ok(Attempt::Review(Box::new(plan)));
+        }
+        // For a direct, hook-free index edit the only command is git apply
+        // --cached. It checks the whole patch under the index lock before
+        // replacing the index. There is no --reject or --3way fallback.
+        // Keep the dry run for every other path, including worktree edits.
+        if !before.builtin_index || !plan.op.index_only() {
+            plan.check_patch()?;
         }
         recheck()?;
         if let Operation::Checkout {
