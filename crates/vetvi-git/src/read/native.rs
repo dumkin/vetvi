@@ -265,8 +265,11 @@ fn executable_mode(_: &Path, _: &[u8]) -> Option<&'static str> {
     None
 }
 
-pub(crate) fn observe(root: &Path, config: &[u8], display: bool) -> Option<Observation> {
-    collect(root, config, display, |_| false)
+/// Mirror the parent file list's --ignore-submodules=dirty scope. The
+/// separate module inspector owns nested edits. An attached or different
+/// child HEAD, changed gitlink or unusual checkout still needs Git.
+pub(crate) fn observe_parent(root: &Path, config: &[u8], display: bool) -> Option<Observation> {
+    collect(root, config, display, |_| true)
 }
 
 /// The journal compares raw additions and deletions even after a write.
@@ -306,8 +309,8 @@ fn collect(
         return None;
     }
     let bytes = logical_index(&index, &cancel)?;
-    // An independent index operation only checks child commits. The full
-    // status, nonstandard layouts and changed gitlinks stay with Git.
+    // Only a parent-scoped read can skip nested edits. The full status,
+    // nonstandard layouts and changed gitlinks stay with Git.
     let scan = (|| {
         let linked = index.entries().iter().any(|e| !plain(e));
         if linked && !parent_only(&bytes) {

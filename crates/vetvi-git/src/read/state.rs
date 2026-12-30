@@ -808,7 +808,7 @@ pub(crate) fn native_status(raw: &[u8]) -> Option<Status> {
 pub fn status(root: &Path) -> Result<Status> {
     let config = git(root, ["config", "--null", "--list"])?;
     let command = super::process::from_config(root, &config)?;
-    if let Some(native) = super::native::observe(root, &config, true) {
+    if let Some(native) = super::native::observe_parent(root, &config, true) {
         let mut result = if let Some(mut status) = native.raw.as_deref().and_then(native_status) {
             status.filters_disabled = command.1;
             status

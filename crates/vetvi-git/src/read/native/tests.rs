@@ -7,7 +7,7 @@ use support::{Fixture, isolated};
 
 fn observe_fixture(fx: &Fixture, counts: bool) -> Option<Observation> {
     let config = git(fx.root(), ["config", "--null", "--list"]).unwrap();
-    observe(&fx.root().canonicalize().unwrap(), &config, counts)
+    observe_parent(&fx.root().canonicalize().unwrap(), &config, counts)
 }
 
 fn parity(fx: &Fixture) {
@@ -65,7 +65,9 @@ fn parent_status_matches_git_for_detached_and_empty_submodules() {
     fx.git(&["submodule", "deinit", "-f", "--", "vendor/idle"]);
     let config = git(&root, ["config", "--null", "--list"]).unwrap();
     let raw = |counts| observe_index(&root, &config, counts, |_| true).unwrap().raw;
+    let parent = |counts| observe_parent(&root, &config, counts).unwrap().raw;
     assert!(raw(false).is_none(), "attached submodule needs Git");
+    assert!(parent(true).is_none());
     fx.git(&["-C", "vendor/live", "switch", "--detach"]);
     let check = |counts| {
         let expected = git(
@@ -87,7 +89,14 @@ fn parent_status_matches_git_for_detached_and_empty_submodules() {
         )
         .unwrap();
         assert_eq!(raw(counts).unwrap().as_bstr(), expected.as_bstr());
-        assert!(observe(&root, &config, counts).unwrap().raw.is_none());
+        assert_eq!(parent(counts).unwrap().as_bstr(), expected.as_bstr());
+        assert!(
+            observe_index(&root, &config, counts, |_| false)
+                .unwrap()
+                .raw
+                .is_none(),
+            "a full preflight must still check nested edits with Git"
+        );
     };
     check(false);
     fs::write(root.join("vendor/live/inside"), "nested").unwrap();
@@ -101,8 +110,10 @@ fn parent_status_matches_git_for_detached_and_empty_submodules() {
     fx.git(&["-C", "vendor/live", "restore", "inside"]);
     fx.git(&["-C", "vendor/live", "switch", "--detach", "HEAD^"]);
     assert!(raw(false).is_none(), "the checkout moved");
+    assert!(parent(true).is_none());
     fx.git(&["add", "vendor/live"]);
     assert!(raw(false).is_none(), "the gitlink moved");
+    assert!(parent(true).is_none());
 }
 
 #[test]
