@@ -23,6 +23,37 @@ pub fn hunk_start(line: &str) -> Option<(usize, usize)> {
     let start = |s: &str| s.split(',').next()?.parse::<usize>().ok();
     Some((start(old)?, start(new)?))
 }
+/// Align adjacent deletion and addition runs without re-parsing or renumbering a patch.
+pub fn align<T>(lines: &[T], kind: impl Fn(&T) -> char) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut pairs = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        match kind(&lines[i]) {
+            '-' | '+' => {
+                let begin = i;
+                while i < lines.len() && kind(&lines[i]) == '-' {
+                    i += 1
+                }
+                let mid = i;
+                while i < lines.len() && kind(&lines[i]) == '+' {
+                    i += 1
+                }
+                for off in 0..(mid - begin).max(i - mid) {
+                    pairs.push((
+                        (begin + off < mid).then_some(begin + off),
+                        (mid + off < i).then_some(mid + off),
+                    ));
+                }
+            }
+            _ => {
+                pairs.push((Some(i), Some(i)));
+                i += 1;
+            }
+        }
+    }
+    pairs
+}
+
 impl Diff {
     pub fn parse(text: &str) -> Self {
         let mut d = Self::default();
@@ -62,34 +93,13 @@ impl Diff {
             }
             d.lines.push(row);
         }
-        let mut i = 0;
-        while i < d.lines.len() {
-            match d.lines[i].kind {
-                '-' | '+' => {
-                    let begin = i;
-                    while i < d.lines.len() && d.lines[i].kind == '-' {
-                        i += 1
-                    }
-                    let mid = i;
-                    while i < d.lines.len() && d.lines[i].kind == '+' {
-                        i += 1
-                    }
-                    for off in 0..(mid - begin).max(i - mid) {
-                        d.pairs.push((
-                            (begin + off < mid).then_some(begin + off),
-                            (mid + off < i).then_some(mid + off),
-                        ));
-                    }
-                }
-                k => {
-                    if k == '@' {
-                        d.split_hunks.push(d.pairs.len());
-                    }
-                    d.pairs.push((Some(i), Some(i)));
-                    i += 1;
-                }
-            }
-        }
+        d.pairs = align(&d.lines, |line| line.kind);
+        d.split_hunks = d
+            .pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (old, _))| old.is_some_and(|n| d.lines[n].kind == '@').then_some(i))
+            .collect();
         d
     }
     pub fn row(&self, split: bool, i: usize, right: bool) -> Option<&Line> {
