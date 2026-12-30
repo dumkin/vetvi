@@ -765,6 +765,18 @@ fn current_work_row(
         .when(selected, |v| v.bg(rgb(c.select)))
         .when(!selected, |v| v.hover(move |el| el.bg(rgb(c.hover))))
         .on_click(cx.listener(|s, _, w, cx| s.run("Working tree", w, cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|s, _, w, cx| {
+                if !s.t.working {
+                    s.run("Working tree", w, cx);
+                }
+                if s.t.working {
+                    s.t.focus = Focus::Graph;
+                    s.graph_actions(w, cx);
+                }
+            }),
+        )
         .tooltip(move |w, cx| Tooltip::new(caption.clone()).build(w, cx));
     if rest >= 85. {
         row = row

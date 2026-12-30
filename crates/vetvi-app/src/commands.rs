@@ -2,7 +2,9 @@ use super::*;
 use diagnostics::Queue;
 use ops::{ChangeKind, ResetMode as Reset, Resolution as Side};
 mod files;
+mod graph;
 pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
+pub(crate) use graph::GraphTarget;
 #[derive(Clone)]
 pub enum Action {
     Resume(String),
@@ -302,6 +304,7 @@ impl Vetvi {
         self.context = None;
         self.file_target = None;
         self.ref_target = None;
+        self.graph_target = None;
         self.menu_focus = None;
         self.menu = None;
         self.plan = None;
@@ -322,6 +325,7 @@ impl Vetvi {
         self.context = None;
         self.file_target = None;
         self.ref_target = None;
+        self.graph_target = None;
         self.menu = Some(m);
         self.dialog_scroll = ScrollHandle::new();
         self.pick = 0;
@@ -425,7 +429,7 @@ impl Vetvi {
             .filter(|&&label| label != "Swap sides" || self.t.swappable())
             .map(|&label| (self.binding_label(label), Action::Run(label)))
             .collect();
-        if matches!(title, "Commit & branch actions" | "File actions") {
+        if title == "File actions" {
             self.context_menu(title, entries, w, cx)
         } else {
             self.list(title, entries, w, cx)
@@ -1467,7 +1471,15 @@ impl Vetvi {
                     }
                     let target = self.file_target.take();
                     let reference = self.ref_target.take();
+                    let graph = self.graph_target.take();
                     self.dismiss(w, cx);
+                    if let Some(graph) = graph
+                        && *graph != GraphTarget::capture(&self.t)
+                    {
+                        self.message =
+                            "The graph selection or HEAD changed. Reopen the menu.".into();
+                        return;
+                    }
                     if reference.is_some() && reference != self.t.ref_target(!self.preview) {
                         self.message =
                             "The selected reference or worktree changed. Reopen the menu.".into();
@@ -2106,68 +2118,10 @@ impl Vetvi {
                 cx,
             ),
             "Actions" if self.t.focus == Focus::Refs => self.nav_menu(self.t.explorer.row, w, cx),
-            "Actions" if let Some(i) = self.t.current_stash() => {
-                let mut entries = self.t.stash_options(i, false);
-                let key = format!("Stashes/{}", self.t.stashes[i].oid);
-                self.t.add_visibility_options(key, &mut entries);
-                self.context_menu("Stash actions", entries, w, cx)
-            }
+            "Actions" => self.graph_actions(w, cx),
             "Rebase selection" | "Squash selection" | "Fixup selection" => {
                 self.rebase_selection(k, w, cx)
             }
-            "Actions"
-                if matches!(self.t.request, Some(Review::Selection { .. }))
-                    && self.t.selected_rows().len() > 1 =>
-            {
-                self.menu_commands(
-                    "Commit & branch actions",
-                    &[
-                        "Rebase selection",
-                        "Squash selection",
-                        "Fixup selection",
-                        "Compare",
-                        "Comparison mode",
-                        "Create branch here",
-                        "Copy SHA",
-                        "Commands",
-                    ],
-                    w,
-                    cx,
-                )
-            }
-            "Actions" => self.menu_commands(
-                "Commit & branch actions",
-                &[
-                    "Compare",
-                    "Highlight path",
-                    "Pin base",
-                    "Create branch here",
-                    "Switch",
-                    "Merge",
-                    "Rebase",
-                    "Rebase selection",
-                    "Interactive rebase",
-                    "Cherry-pick",
-                    "Revert",
-                    "Reset soft",
-                    "Reset mixed",
-                    "Reset hard",
-                    "Create tag",
-                    "Add worktree",
-                    "Rename branch",
-                    "Delete branch",
-                    "Solo",
-                    "Hide branch",
-                    "Show all",
-                    "Copy SHA",
-                    "Branch labels",
-                    "Terminal here",
-                    "Reveal in folder",
-                    "Commands",
-                ],
-                w,
-                cx,
-            ),
             "File actions" => self.file_menu(None, w, cx),
             "Settings" => self.open_preferences(w, cx),
             "Activity logs" => self.open_activity(w, cx),

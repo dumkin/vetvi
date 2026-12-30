@@ -202,7 +202,9 @@ impl Vetvi {
         let file = (title == "File actions")
             .then(|| self.file_menu_context())
             .flatten();
-        let header = if file.is_some() {
+        let is_file = file.is_some();
+        let heading = file.or_else(|| self.graph_target.as_ref()?.heading.clone());
+        let header = if heading.is_some() {
             (self.font + 16.).max(32.)
         } else {
             0.
@@ -216,7 +218,7 @@ impl Vetvi {
             .unwrap_or(0) as f32;
         let width = (max_label * self.font * 0.49 + 60.)
             .clamp(
-                if file.is_some() {
+                if heading.is_some() {
                     316.
                 } else if tiles > 0 {
                     290.
@@ -260,7 +262,7 @@ impl Vetvi {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        if let Some((section, path)) = file {
+        if let Some((section, path)) = heading {
             let color = match section.as_str() {
                 "Staged" => c.green,
                 "Unstaged" | "Untracked" => c.gold,
@@ -268,13 +270,21 @@ impl Vetvi {
                 _ => c.link,
             };
             let hint = format!("{section} · {path}");
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+            let (dir, name) = if is_file {
+                path.rsplit_once('/').unwrap_or(("", &path))
+            } else {
+                ("", path.as_str())
+            };
             card = card.child(
                 line()
-                    .id("file-menu-heading")
+                    .id("menu-heading")
                     .role(Role::Heading)
                     .aria_label(hint.clone())
-                    .accessibility_id("inspector.file.menu")
+                    .accessibility_id(if is_file {
+                        "inspector.file.menu"
+                    } else {
+                        "graph.menu.target"
+                    })
                     .px_2()
                     .gap_1()
                     .h(px(header))
@@ -508,7 +518,7 @@ mod tests {
             "Rename branch",
         ]
         .map(|name| (name.to_owned(), Action::Run(name)));
-        assert_eq!(arrange("Commit & branch actions", &mut opts), 3);
+        assert_eq!(arrange("Commit actions", &mut opts), 3);
         assert_eq!(
             opts.map(|item| item.0),
             [
