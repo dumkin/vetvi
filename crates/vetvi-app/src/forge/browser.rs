@@ -8,6 +8,8 @@ pub enum Browse {
     Files,
     Select(usize),
     Step(isize),
+    ToggleReviewed([u8; 32]),
+    Unreviewed(isize),
     Page(isize),
 }
 
@@ -21,6 +23,8 @@ pub struct Browser {
     // Scope positions to a single, verified page. Display paths can be
     // abbreviated or escaped, so two different files may share a label.
     positions: Vec<UniformListScrollHandle>,
+    // Review marks live only as long as this request and revision.
+    reviewed: std::collections::HashSet<[u8; 32]>,
     pub paths: ScrollHandle,
 }
 
@@ -35,6 +39,24 @@ impl Browser {
 
     pub fn scroll(&self) -> Option<&UniformListScrollHandle> {
         self.positions.get(self.selected)
+    }
+
+    pub fn reviewed(&self, file: &File) -> bool {
+        self.reviewed.contains(&file.id)
+    }
+
+    fn unreviewed(&self, direction: isize) -> Option<usize> {
+        let files = &self.page.as_ref()?.files;
+        (1..files.len())
+            .map(|step| {
+                let delta = if direction < 0 {
+                    files.len() - step
+                } else {
+                    step
+                };
+                (self.selected + delta) % files.len()
+            })
+            .find(|&i| !self.reviewed(&files[i]))
     }
 
     fn select(&mut self, index: usize) {
@@ -64,6 +86,18 @@ impl Browser {
                 };
             }
             Browse::Select(i) if self.visible => self.select(i),
+            Browse::ToggleReviewed(id)
+                if self.visible && self.active().is_some_and(|f| f.id == id) =>
+            {
+                if !self.reviewed.remove(&id) {
+                    self.reviewed.insert(id);
+                }
+            }
+            Browse::Unreviewed(dir) if self.visible => {
+                if let Some(i) = self.unreviewed(dir) {
+                    self.select(i);
+                }
+            }
             Browse::Step(dir) if self.visible => {
                 if let Some(i) = self.selected.checked_add_signed(dir) {
                     self.select(i);
@@ -148,6 +182,7 @@ mod tests {
             files: ["first.txt", "second.txt"]
                 .into_iter()
                 .map(|p| File {
+                    id: [p.as_bytes()[0]; 32],
                     path: p.into(),
                     previous: None,
                     status: "Modified",
@@ -156,6 +191,36 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn progress_follows_files_across_pages_without_touching_the_network() {
+        let mut view = Browser::default();
+        view.change(Browse::Files);
+        view.finish(Ok(page(1, true)));
+        let first = Browse::ToggleReviewed(view.active().unwrap().id);
+        view.change(first);
+        assert!(view.reviewed(view.active().unwrap()));
+        assert_eq!(view.change(Browse::Unreviewed(-1)), None);
+        assert_eq!(view.selected, 1);
+        view.change(first); // A button from an earlier frame cannot mark this file.
+        assert!(!view.reviewed(view.active().unwrap()));
+        assert_eq!(view.change(Browse::Unreviewed(1)), None);
+        assert_eq!(view.selected, 1);
+        let mut next = page(2, false);
+        next.files.swap(0, 1);
+        view.finish(Ok(next));
+        assert!(!view.reviewed(view.active().unwrap()));
+        view.change(Browse::Step(1));
+        assert!(view.reviewed(view.active().unwrap()));
+        view.change(Browse::Overview);
+        view.change(first);
+        view.change(Browse::Files);
+        assert!(view.reviewed(view.active().unwrap()));
+        view.change(first);
+        assert!(!view.reviewed(view.active().unwrap()));
+        view.change(Browse::Unreviewed(1));
+        assert_eq!(view.selected, 0);
     }
 
     #[test]

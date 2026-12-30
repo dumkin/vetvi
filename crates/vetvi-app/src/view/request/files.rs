@@ -20,7 +20,28 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
                     .text_color(rgb(c.muted)),
             );
         }
+        let count = page
+            .files
+            .iter()
+            .filter(|file| browser.reviewed(file))
+            .count();
+        let progress = format!("{count} of {} reviewed", page.files.len());
         header = header
+            .child(
+                txt(progress.clone())
+                    .id("request-progress")
+                    .role(Role::Status)
+                    .aria_label(format!("{progress} on this page"))
+                    .tooltip(|w, cx| {
+                        Tooltip::new("This page only · Review marks stay in this preview")
+                            .build(w, cx)
+                    })
+                    .text_color(rgb(if count == page.files.len() {
+                        c.green
+                    } else {
+                        c.muted
+                    })),
+            )
             .when(!browser.loading && page.page > 1, |h| {
                 h.child(
                     button("request-earlier", Action::Browse(Browse::Page(-1)), c, cx)
@@ -91,7 +112,13 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
                 "Renamed" | "Copied" => ("→", c.link),
                 _ => ("~", c.gold),
             };
-            let label = format!("{} · {}", entry.status, entry.path);
+            let reviewed = browser.reviewed(entry);
+            let label = format!(
+                "{} · {}{}",
+                entry.status,
+                entry.path,
+                if reviewed { " · Reviewed" } else { "" }
+            );
             let (folder, name) = entry
                 .path
                 .rsplit_once('/')
@@ -120,6 +147,14 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
                         )
                     }),
             )
+            .when(reviewed, |v| {
+                v.child(
+                    line()
+                        .flex_none()
+                        .text_color(rgb(c.green))
+                        .child(icon("check")),
+                )
+            })
             .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
         }));
     let pane = col()
@@ -141,7 +176,35 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
                     button("request-copy-path", Action::Copy(file.path.clone()), c, cx)
                         .aria_label(format!("Copy path {}", file.path))
                         .child(icon("copy")),
-                ),
+                )
+                .child({
+                    let reviewed = browser.reviewed(file);
+                    let label = if reviewed {
+                        "Mark as unreviewed"
+                    } else {
+                        "Mark as reviewed"
+                    };
+                    button(
+                        "request-mark",
+                        Action::Browse(Browse::ToggleReviewed(file.id)),
+                        c,
+                        cx,
+                    )
+                    .flex_none()
+                    .aria_label(label)
+                    .when(reviewed, |v| {
+                        v.text_color(rgb(c.green)).child(icon("check"))
+                    })
+                    .child(if reviewed {
+                        "Reviewed"
+                    } else {
+                        "Mark reviewed"
+                    })
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("{label} · Space · Local to this preview"))
+                            .build(w, cx)
+                    })
+                }),
         )
         .when_some(file.previous.as_ref(), |pane, old| {
             let old = format!("From {old}");
@@ -169,7 +232,7 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
     out.child(line()
             .h(px((height - 340.).clamp(140., 780.)))
             .items_start().gap_3().child(paths).child(pane))
-        .child(txt("Host preview · Patches can be incomplete.  ← → files   ·   PgUp PgDn scroll   ·   Esc overview")
+        .child(txt("Host preview · Patches can be incomplete.  ← → files   ·   Space reviewed   ·   Shift+← → unreviewed   ·   Esc overview")
             .text_size(px(12.)).text_color(rgb(c.muted)))
 }
 

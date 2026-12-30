@@ -307,6 +307,17 @@ impl Vetvi {
                 {
                     self.browse_request(forge::Browse::Files, w, cx);
                 }
+                "space" if reading_files && !ctrl && !m.alt && !shift => {
+                    if let Some(Menu::Request(card)) = &self.menu
+                        && let Some(file) = card.files.active()
+                    {
+                        self.browse_request(forge::Browse::ToggleReviewed(file.id), w, cx);
+                    }
+                }
+                "left" | "right" if reading_files && !ctrl && shift && !m.alt => {
+                    let dir = if k == "right" { 1 } else { -1 };
+                    self.browse_request(forge::Browse::Unreviewed(dir), w, cx);
+                }
                 "left" | "right" if reading_files && !ctrl && !shift => {
                     let dir = if k == "right" { 1 } else { -1 };
                     if !m.alt {

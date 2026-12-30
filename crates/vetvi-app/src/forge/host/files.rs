@@ -4,6 +4,7 @@ use super::{Host, INCOMPLETE, Link, Range};
 use anyhow::{Context, Result, ensure};
 use reqwest::header::{HeaderMap, LINK};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use unicode_width::UnicodeWidthChar;
 
 const PAGE_SIZE: usize = 20;
@@ -16,6 +17,7 @@ pub(crate) struct Changes {
 }
 
 pub(crate) struct File {
+    pub id: [u8; 32],
     pub path: String,
     pub previous: Option<String>,
     pub status: &'static str,
@@ -138,6 +140,18 @@ fn file(host: Host, data: &Value, columns: usize) -> Result<File> {
         .as_str()
         .filter(|path| !path.is_empty())
         .context(INCOMPLETE)?;
+    // Labels can be truncated or escaped. Bind local marks to the original
+    // paths and patch instead of a page number or wrapped lines.
+    let mut identity = Sha256::new();
+    for value in [
+        path,
+        data[previous].as_str().unwrap_or_default(),
+        status,
+        data[patch].as_str().unwrap_or_default(),
+    ] {
+        identity.update(value.len().to_le_bytes());
+        identity.update(value.as_bytes());
+    }
     let previous = data[previous]
         .as_str()
         .filter(|p| !p.is_empty() && *p != path)
@@ -154,7 +168,9 @@ fn file(host: Host, data: &Value, columns: usize) -> Result<File> {
     } else {
         Some("No text patch supplied. This may be a binary file or a move without edits.")
     };
+    identity.update(notice.unwrap_or_default());
     Ok(File {
+        id: identity.finalize().into(),
         path,
         previous,
         status,
@@ -259,6 +275,26 @@ fn wrap(rows: &mut Vec<Line>, patch: &str, columns: usize) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn progress_uses_exact_paths_and_content_instead_of_a_wrapped_label() -> Result<()> {
+        let load = |name: &str, patch: &str, width| {
+            file(
+                Host::GitHub,
+                &json!({"filename":name,"status":"modified","patch":patch}),
+                width,
+            )
+        };
+        let path = "x".repeat(1024);
+        let patch = "+this is longer than one row on a narrow screen";
+        let a = load(&format!("{path}a"), patch, 24)?;
+        let b = load(&format!("{path}b"), patch, 24)?;
+        assert_eq!(a.path, b.path);
+        assert_ne!(a.id, b.id);
+        assert_ne!(a.id, load(&format!("{path}a"), "+different", 24)?.id);
+        assert_eq!(a.id, load(&format!("{path}a"), patch, 100)?.id);
+        Ok(())
+    }
 
     #[test]
     fn only_page_numbers_come_from_the_browser() -> Result<()> {
