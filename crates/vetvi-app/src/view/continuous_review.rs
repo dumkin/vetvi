@@ -46,6 +46,33 @@ impl Vetvi {
                 .child(txt("Files changed").text_color(rgb(c.gold)))
                 .child(tool("refresh-cw", "Reload", "Refresh", c, cx));
         } else {
+            if let Some(range) = list.selection() {
+                let rows = range.anchor.row.abs_diff(range.head.row) + 1;
+                head = head.child(
+                    tool_help(
+                        "copy",
+                        if width > 850. { "Copy" } else { "" },
+                        "Copy selected text",
+                        "Copy selected code",
+                        c,
+                        cx,
+                    )
+                    .aria_label(format!("Copy selected code · {rows} rows")),
+                );
+                if width > 640.
+                    && let Some(target) =
+                        t.review_edit(list.current, list.offset, Scope::Selection, self.ignore)
+                {
+                    let label = target.title();
+                    head = head.child(
+                        button_base("review-edit-selection", Action::EditReview(target), c, cx)
+                            .aria_label(label)
+                            .child(label)
+                            .px_2()
+                            .text_color(rgb(c.link)),
+                    );
+                }
+            }
             head = head.child(
                 tool("search", "", "Find in patch", c, cx).when(t.reader.find.is_some(), |v| {
                     v.bg(rgb(c.select)).text_color(rgb(c.link))
@@ -153,7 +180,9 @@ impl Vetvi {
         let section = &list.sections[i];
         let seq = self.patch_seq;
         let file = &self.t.files[section.file];
-        let selected = row == list.cursor();
+        let selection = (list.current == i).then(|| list.selection()).flatten();
+        let selected = row == list.cursor()
+            || offset > 0 && selection.is_some_and(|s| s.fragment(offset - 1, "").is_some());
         let page = section.page.as_deref();
         let staged = file.mode == Some(Mode::Staged);
         let action_color = if staged { c.gold } else { c.green };
@@ -208,7 +237,7 @@ impl Vetvi {
             })
             .aria_selected(selected)
             .on_scroll(cx.listener(Self::pan_code))
-            .when(selected && c.focus == Some(Focus::Diff), |v| {
+            .when(row == list.cursor() && c.focus == Some(Focus::Diff), |v| {
                 v.aria_active_descendant()
             })
             .cursor_pointer()
@@ -366,7 +395,14 @@ impl Vetvi {
             .zip(page)
             .map(|(f, p)| f.review_marks(i, offset - 1, p))
             .unwrap_or_default();
-        let text = if !hits.is_empty() {
+        let text = if let Some(range) = selection.and_then(|s| s.fragment(offset - 1, raw)) {
+            let shown = rendered.display(range.start)..rendered.display(range.end);
+            let style = HighlightStyle {
+                background_color: Some(rgb(c.patch_marks(background, color).selected).into()),
+                ..Default::default()
+            };
+            text.with_highlights((!shown.is_empty()).then_some((shown, style)))
+        } else if !hits.is_empty() {
             let marks = c.patch_marks(background, color);
             text.with_highlights(hits.into_iter().filter_map(|(range, current)| {
                 let shown = rendered.display(range.start)..rendered.display(range.end);

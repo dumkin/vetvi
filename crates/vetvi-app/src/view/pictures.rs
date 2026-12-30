@@ -46,6 +46,11 @@ pub(crate) fn available(t: &Tab, title: &str) -> Option<bool> {
         return Some(image.is_some_and(|i| i.difference.is_some()));
     }
     match title {
+        "Copy selected text" | "Copy patch lines" | "Select all code"
+            if let Some(list) = &t.reader.continuous =>
+        {
+            (t.stale || !list.can_select()).then_some(false)
+        }
         "Next hunk" | "Previous hunk" | "Find in patch" | "Next match" | "Previous match"
             if t.reader.continuous.is_some() =>
         {

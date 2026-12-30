@@ -433,6 +433,15 @@ impl Vetvi {
         if self.t.reader.continuous.is_some() && self.menu.is_none() && self.t.focus == Focus::Diff
         {
             match action {
+                Rows {
+                    delta,
+                    extend: true,
+                } => {
+                    if let Some(list) = self.t.reader.continuous.as_mut() {
+                        list.extend_selection(delta);
+                    }
+                    return;
+                }
                 Rows { delta, .. } => return self.list_step(delta, false),
                 Activate => return self.inspect_row(None, w, cx),
                 Horizontal { right, pan: false } => {

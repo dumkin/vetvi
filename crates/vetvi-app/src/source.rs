@@ -60,7 +60,7 @@ pub struct Site {
     pub row: usize,
     pub byte: usize,
 }
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Selection {
     pub anchor: Site,
     pub head: Site,

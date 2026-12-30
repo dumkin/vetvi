@@ -77,6 +77,19 @@ impl Reader {
 impl Vetvi {
     pub(crate) fn copy_diff(&mut self, raw: bool, w: &mut Window, cx: &mut Context<Self>) {
         let t = &self.t;
+        if let Some(list) = &t.reader.continuous {
+            match list.copy_selection(raw) {
+                Some((text, true)) => self.list(
+                    "Selection has hidden lines",
+                    vec![("Copy visible lines only".into(), Action::Copy(text))],
+                    w,
+                    cx,
+                ),
+                Some((text, false)) => self.action(Action::Copy(text), w, cx),
+                None => self.message = "Select code in an expanded file first.".into(),
+            }
+            return;
+        }
         let selection = t
             .reader
             .selection
@@ -117,6 +130,10 @@ impl Vetvi {
     }
 
     pub(crate) fn select_code(&mut self) {
+        if let Some(list) = &mut self.t.reader.continuous {
+            list.select_all();
+            return;
+        }
         let selection = Selection::all(&self.t.diff, self.split, self.t.right);
         self.t.right = selection.right;
         self.t.reader.selection = Some(selection);

@@ -5,6 +5,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, ops::Range};
 mod edit;
+mod selection;
 pub(crate) use edit::{Edit, Scope};
 
 const MAX_PREVIEW_BYTES: usize = 512 * 1024;
@@ -243,6 +244,7 @@ pub struct List {
     // Keep F3 on the next occurrence, even on the same line. Never use
     // a search range as a text selection or an edit target.
     pub last_match: Option<(usize, [u8; 32], source::Site)>,
+    selection: Option<selection::RangeSelection>,
     heights: Heights,
     pending: Option<usize>,
     // Direction and exclusive starting offset for a jump into a cold section.
@@ -284,6 +286,7 @@ impl List {
             current,
             offset: 0,
             last_match: None,
+            selection: None,
             scroll: Default::default(),
             viewport: 0..0,
             row_height: 0.,
@@ -436,6 +439,7 @@ impl List {
     }
 
     fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
+        self.selection = None;
         self.last_match = None;
         self.pending_hunk = None;
         self.restore = None;
@@ -1049,6 +1053,9 @@ impl Vetvi {
             list.jump_slot = None;
             list.pending_hunk = None;
             list.restore = None;
+            if list.current != i {
+                list.selection = None;
+            }
             list.current = i;
             list.offset = offset;
             let file = list.sections[i].file;
@@ -1224,6 +1231,7 @@ impl Vetvi {
                 digest: p.digest,
             })
         });
+        list.selection = None;
         list.current = i;
         list.offset = offset;
         list.jump_slot = None;
@@ -1703,6 +1711,75 @@ mod tests {
         let mut t = editing(false, Page::build(patch(EDIT), file(), false, true));
         t.finish_working_preview(false, false, false);
         assert!(!t.viewing && t.after_index.is_none());
+    }
+
+    #[test]
+    fn selection_reverses_at_the_anchor_stays_in_one_file_and_copies_code_or_patch() {
+        let mut list = List::new(vec![0, 1], 0).unwrap();
+        assert!(!list.can_select());
+        list.install(0, Page::build(patch(EDIT), file(), false, false));
+        list.go(0, 3, ScrollStrategy::Nearest);
+        assert_eq!(list.copy_selection(false), Some(("b".into(), false)));
+        list.extend_selection(-1);
+        assert_eq!(list.copy_selection(false), Some(("a\nb".into(), false)));
+        assert_eq!(list.copy_selection(true), Some(("-a\n+b".into(), false)));
+        list.extend_selection(1);
+        assert_eq!(list.copy_selection(false), Some(("b".into(), false)));
+        list.extend_selection(isize::MAX);
+        assert_eq!((list.current, list.offset), (0, 6));
+        assert_eq!(list.copy_selection(false), Some(("b\nc\nd".into(), true)));
+        list.select_all();
+        assert_eq!(
+            list.copy_selection(false),
+            Some(("a\nb\nc\nd".into(), true))
+        );
+        list.go(1, 0, ScrollStrategy::Nearest);
+        assert!(list.selection().is_none() && list.copy_selection(true).is_none());
+        list.go(0, 0, ScrollStrategy::Top);
+        list.select_all();
+        list.fold_all(true);
+        assert!(!list.can_select() && list.selection().is_none());
+    }
+
+    #[test]
+    fn selected_lines_bind_the_exact_range_and_cannot_widen_to_a_hunk_or_a_file() {
+        for staged in [false, true] {
+            let page = || Page::build(patch(EDIT), file(), false, true);
+            let mut t = editing(staged, page());
+            let title = if staged { "Unstage" } else { "Stage" };
+            t.reader.continuous.as_mut().unwrap().extend_selection(-1);
+            let target = t.review_command(title, false).unwrap();
+            assert_eq!(target.title(), format!("{title} lines"));
+            assert!(t.review_command(title, true).is_none());
+            let Op::Partial { chunk, lines } = target.operation(&t, false).unwrap() else {
+                panic!("selected lines lost their scope")
+            };
+            assert_eq!(chunk.text, "@@ -10 +10 @@\n-c\n+d\n");
+            assert_eq!(lines, [1, 2]);
+            t.reader.continuous.as_mut().unwrap().extend_selection(1);
+            assert!(target.operation(&t, false).is_err());
+            let single = t.review_command(title, false).unwrap();
+            let Op::Partial { lines, .. } = single.operation(&t, false).unwrap() else {
+                panic!("single changed row selected")
+            };
+            assert_eq!(lines, [2]);
+            t.reader.continuous.as_mut().unwrap().select_all();
+            let all = t.review_command(title, false).unwrap();
+            assert!(all.operation(&t, false).is_err());
+            // Identical bytes after a reload still require a fresh selection.
+            t.reader.continuous.as_mut().unwrap().sections[0].page =
+                Some(std::sync::Arc::new(page()));
+            assert!(all.operation(&t, false).is_err());
+            assert!(t.review_command(title, false).is_none());
+            assert!(
+                t.reader
+                    .continuous
+                    .as_ref()
+                    .unwrap()
+                    .copy_selection(true)
+                    .is_none()
+            );
+        }
     }
 
     #[test]

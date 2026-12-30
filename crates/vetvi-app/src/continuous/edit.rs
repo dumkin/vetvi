@@ -17,6 +17,7 @@ pub(crate) enum Scope {
     File,
     Hunk,
     Line,
+    Selection,
     Replacement,
 }
 
@@ -27,6 +28,7 @@ pub(crate) struct Edit {
     scope: Scope,
     staged: bool,
     page: Weak<Page>,
+    selection: Option<source::Selection>,
 }
 
 impl Edit {
@@ -36,8 +38,8 @@ impl Edit {
             (Scope::File, true) => "Unstage file",
             (Scope::Hunk, false) => "Stage hunk",
             (Scope::Hunk, true) => "Unstage hunk",
-            (Scope::Line, false) => "Stage lines",
-            (Scope::Line, true) => "Unstage lines",
+            (Scope::Line | Scope::Selection, false) => "Stage lines",
+            (Scope::Line | Scope::Selection, true) => "Unstage lines",
             (Scope::Replacement, false) => "Stage replacement",
             (Scope::Replacement, true) => "Unstage replacement",
         }
@@ -46,7 +48,11 @@ impl Edit {
     pub(super) fn operation(&self, t: &Tab, ignore: bool) -> Result<Op> {
         let current = t
             .review_edit(self.section, self.offset, self.scope, ignore)
-            .filter(|other| self.staged == other.staged && self.page.ptr_eq(&other.page))
+            .filter(|other| {
+                self.staged == other.staged
+                    && self.page.ptr_eq(&other.page)
+                    && self.selection == other.selection
+            })
             .context("This change is out of date. Check the preview and retry.")?;
         let list = t
             .reader
@@ -76,23 +82,30 @@ impl Edit {
         let Editing::Text(preview) = &page.editing else {
             anyhow::bail!("A complete text diff is required.");
         };
-        let row = self.offset - 1;
-        let line = &page.diff.lines[row];
-        let lines = match self.scope {
-            Scope::Replacement => source::replacement(&page.diff, false, row, true)
-                .context("Choose an isolated one-line replacement.")?
-                .1
-                .to_vec(),
-            Scope::Line => vec![line.offset],
-            Scope::Hunk => vec![],
-            Scope::File => unreachable!(),
+        let (hunk, lines) = if let Some(selection) = self.selection {
+            selection
+                .changed_lines(&page.diff, false)
+                .map_err(anyhow::Error::msg)?
+        } else {
+            let row = self.offset - 1;
+            let line = &page.diff.lines[row];
+            let lines = match self.scope {
+                Scope::Replacement => source::replacement(&page.diff, false, row, true)
+                    .context("Choose an isolated one-line replacement.")?
+                    .1
+                    .to_vec(),
+                Scope::Line => vec![line.offset],
+                Scope::Hunk => vec![],
+                Scope::File | Scope::Selection => unreachable!(),
+            };
+            (line.hunk, lines)
         };
         let kind = if self.staged {
             ChangeKind::Unstage
         } else {
             ChangeKind::Stage
         };
-        let chunk = ops::ChangeChunk::from_preview(preview, paths.remove(0), kind, line.hunk)?;
+        let chunk = ops::ChangeChunk::from_preview(preview, paths.remove(0), kind, hunk)?;
         Ok(Op::Partial { chunk, lines })
     }
 }
@@ -115,13 +128,15 @@ impl Tab {
         {
             return None;
         }
-        let section = self.reader.continuous.as_ref()?.sections.get(i)?;
+        let list = self.reader.continuous.as_ref()?;
+        let section = list.sections.get(i)?;
         let item = self.files.get(section.file)?;
         let staged = item.index_action()? == "Unstage";
         let page = section.page.as_ref()?;
         if item.collision || matches!(page.editing, Editing::ReadOnly) {
             return None;
         }
+        let mut selection = None;
         if scope != Scope::File {
             if ignore
                 || section.collapsed
@@ -130,14 +145,21 @@ impl Tab {
             {
                 return None;
             }
-            let row = offset.checked_sub(1)?;
-            let line = page.diff.lines.get(row)?;
-            match scope {
-                Scope::Line if !matches!(line.kind, '+' | '-') => return None,
-                Scope::Replacement => {
-                    source::replacement(&page.diff, false, row, true)?;
+            if scope == Scope::Selection {
+                if list.current != i {
+                    return None;
                 }
-                _ => {}
+                selection = Some(list.selection()?);
+            } else {
+                let row = offset.checked_sub(1)?;
+                let line = page.diff.lines.get(row)?;
+                match scope {
+                    Scope::Line if !matches!(line.kind, '+' | '-') => return None,
+                    Scope::Replacement => {
+                        source::replacement(&page.diff, false, row, true)?;
+                    }
+                    _ => {}
+                }
             }
         }
         Some(Edit {
@@ -146,16 +168,25 @@ impl Tab {
             scope,
             staged,
             page: Arc::downgrade(page),
+            selection,
         })
     }
 
     pub(crate) fn review_edits(&self, ignore: bool) -> impl Iterator<Item = Edit> {
-        [Scope::Replacement, Scope::Line, Scope::Hunk, Scope::File]
-            .into_iter()
-            .filter_map(move |scope| {
-                let list = self.reader.continuous.as_ref()?;
-                self.review_edit(list.current, list.offset, scope, ignore)
-            })
+        let scopes = if self
+            .reader
+            .continuous
+            .as_ref()
+            .is_some_and(|list| list.selection.is_some())
+        {
+            &[Scope::Selection, Scope::File][..]
+        } else {
+            &[Scope::Replacement, Scope::Line, Scope::Hunk, Scope::File][..]
+        };
+        scopes.iter().copied().filter_map(move |scope| {
+            let list = self.reader.continuous.as_ref()?;
+            self.review_edit(list.current, list.offset, scope, ignore)
+        })
     }
 
     pub(super) fn review_command(&self, title: &str, ignore: bool) -> Option<Edit> {
@@ -163,7 +194,9 @@ impl Tab {
         if matches!(title, "Stage" | "Unstage") {
             // An implicit hunk action must never widen to a whole file
             // when a patch is truncated, binary, or still loading.
-            let scope = if list.offset == 0 {
+            let scope = if list.selection.is_some() {
+                Scope::Selection
+            } else if list.offset == 0 {
                 Scope::File
             } else {
                 Scope::Hunk
