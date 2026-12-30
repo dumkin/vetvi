@@ -497,6 +497,42 @@ impl Vetvi {
                 });
         };
         let mut main = base.child(ticket_header(reading, c, cx));
+        if let Some(update) = &reading.incoming {
+            let changed = reading.changed_revision();
+            let caption = match (
+                reading.detail.as_ref().and_then(|d| d.revision.as_ref()),
+                &update.revision,
+            ) {
+                (Some(a), Some(b)) if a.head != b.head => {
+                    format!("New revision  {} → {}", &a.head[..8], &b.head[..8])
+                }
+                (Some(_), Some(_)) if changed => "The base branch changed".to_string(),
+                _ => "New activity".to_string(),
+            };
+            main = main.child(
+                line()
+                    .gap_2()
+                    .px_4()
+                    .h(px(38.))
+                    .flex_shrink_0()
+                    .bg(rgb(tint(c.bg, c.link, 12)))
+                    .text_color(rgb(c.link))
+                    .child(icon("refresh-cw"))
+                    .child(txt(caption).flex_1())
+                    .child(
+                        control(
+                            "load-latest",
+                            Do::LoadLatest,
+                            "Keep earlier drafts and load the latest version",
+                            c,
+                            cx,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if changed { "Review latest" } else { "Refresh" })
+                        .child(icon("arrow-right")),
+                    ),
+            );
+        }
         if let Some(error) = &reading.error {
             main = main
                 .child(div().p_3().text_color(rgb(c.gold)).child(error.clone()))

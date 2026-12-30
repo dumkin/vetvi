@@ -273,6 +273,7 @@ impl Vetvi {
             );
             return;
         }
+        let stale = self.hosted_item().is_some_and(Reading::changed_revision);
         let paper = self.hub.papers.entry(key.clone()).or_default();
         if paper.pending.is_some() {
             return;
@@ -375,6 +376,10 @@ impl Vetvi {
                 }
                 let body = editor.field.read(cx).value().to_string();
                 let target = editor.target.clone();
+                if stale && matches!(target, Target::Inline(_) | Target::Review) {
+                    paper.error=Some("This version changed. Your draft is safe. Review the latest revision before submitting.".into());
+                    return;
+                }
                 let write = match &target {
                     Target::Comment => Write::Comment(body),
                     Target::Reply(t) => Write::Reply(t.clone(), body),

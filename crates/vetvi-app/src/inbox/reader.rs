@@ -12,6 +12,14 @@ pub enum Section {
     Checks,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reload {
+    Select,
+    Refresh,
+    Latest,
+    Poll,
+}
+
 pub(super) enum Client {
     Account(Session),
     Public(Server, Arc<std::sync::OnceLock<Session>>),
@@ -86,6 +94,8 @@ pub struct Feed<T> {
 pub struct Reading {
     pub ticket: Ticket,
     pub pending: Option<u64>,
+    pub(super) probing: bool,
+    pub incoming: Option<Detail>,
     pub detail: Option<Detail>,
     pub error: Option<String>,
     pub section: Section,
@@ -104,6 +114,8 @@ impl Reading {
         Self {
             ticket,
             pending: None,
+            probing: false,
+            incoming: None,
             detail: None,
             error: None,
             section: Section::Overview,
@@ -118,7 +130,33 @@ impl Reading {
         }
     }
 
+    pub fn changed_revision(&self) -> bool {
+        self.incoming.as_ref().is_some_and(|d| {
+            self.detail
+                .as_ref()
+                .is_some_and(|current| current.revision != d.revision)
+        })
+    }
+
+    /// Announce new activity without reflowing an active diff. Even an
+    /// explicit refresh leaves switching revisions up to the reader.
+    pub(super) fn hold_update(&mut self, next: &Detail, reload: Reload) -> bool {
+        let Some(current) = &self.detail else {
+            return false;
+        };
+        if reload == Reload::Poll
+            || reload == Reload::Refresh
+                && current.revision.is_some()
+                && current.revision != next.revision
+        {
+            self.incoming = (current != next).then(|| next.clone());
+            return true;
+        }
+        false
+    }
+
     pub(super) fn received(&mut self, detail: Detail) {
+        self.incoming = None;
         if self.detail.as_ref().and_then(|d| d.revision.as_ref()) != detail.revision.as_ref() {
             self.commits = Default::default();
             self.files = Default::default();
@@ -150,6 +188,46 @@ enum Data {
 }
 
 impl Vetvi {
+    pub(super) fn watch_review(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.hub.poll = None;
+        if self
+            .active_source()
+            .is_none_or(|s| s.space.account.is_none())
+        {
+            return;
+        }
+        self.hub.poll = Some(cx.spawn_in(w, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(75))
+                    .await;
+                let active = this.update_in(cx, |s, w, cx| {
+                    if s.inbox_kind().is_none()
+                        || s.active_source().is_none_or(|v| v.space.account.is_none())
+                    {
+                        return false;
+                    }
+                    if w.is_window_active()
+                        && s.menu.is_none()
+                        && s.settings.is_none()
+                        && let Some(r) = s.hosted_item()
+                        && r.detail.is_some()
+                        && r.incoming.is_none()
+                        && r.pending.is_none()
+                        && r.error.is_none()
+                        && !s.hub.pending_send()
+                    {
+                        s.read_ticket(r.ticket.clone(), Reload::Poll, w, cx);
+                    }
+                    true
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub fn hosted_item(&self) -> Option<&Reading> {
         let kind = self.inbox_kind()?;
         self.desk()?

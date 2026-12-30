@@ -6,6 +6,53 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn refresh_holds_the_diff_and_focused_text_until_the_reviewer_switches(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 980.);
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, _| {
+            let r = s.hosted_item_mut().unwrap();
+            // The fixture returns commit a. Pretend we were reading d when
+            // the PR author pushed a new head.
+            r.detail.as_mut().unwrap().revision.as_mut().unwrap().head = "d".repeat(40);
+        })
+    });
+    ui.click("line-note-5");
+    ui.cx.simulate_input("Do we hold the lock?");
+    ui.action(Action::Refresh);
+    ui.read(|s| {
+        let r = s.hosted_item().unwrap();
+        assert!(r.changed_revision());
+        assert_eq!(r.files.items.len(), 3);
+        assert_eq!(s.edition().unwrap().revision.unwrap().head, "d".repeat(40));
+    });
+    ui.click("publish-line");
+    ui.read(|s| {
+        assert!(
+            s.paper()
+                .unwrap()
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("latest")
+        )
+    });
+    ui.click("load-latest");
+    ui.read(|s| {
+        assert_eq!(s.edition().unwrap().revision.unwrap().head, "a".repeat(40));
+        assert!(s.hosted_item().unwrap().incoming.is_none());
+        assert!(s.paper().is_none_or(|p| p.editor.is_none()));
+    });
+    ui.click("earlier-drafts");
+    ui.read(|s| {
+        assert!(
+            matches!(&s.menu,Some(crate::Menu::Notice(_,v)) if v.contains("Do we hold the lock?"))
+        )
+    });
+}
+
+#[gpui::test]
 fn local_drafts_survive_reopen_and_new_revisions_never_inherit_approval(cx: &mut TestAppContext) {
     use crate::inbox::{Feedback, Target};
     use vetvi_forge::Verdict;

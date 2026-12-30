@@ -11,6 +11,7 @@ mod links;
 pub use feedback::{Feedback, Paper, Target};
 mod reader;
 pub use files::{FileAction, FileRow, Files, Styles};
+use reader::Reload;
 pub use reader::{Load, Reading, Section};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,6 +101,7 @@ pub struct Hub {
     pub desks: HashMap<Space, Desk>,
     pub shown: Option<Kind>,
     pub search: Option<Entity<InputState>>,
+    poll: Option<Task<()>>,
     marks: HashMap<Edition, HashSet<[u8; 32]>>,
     papers: HashMap<Edition, Paper>,
     restored: HashSet<(Ticket, u64)>,
@@ -200,10 +202,10 @@ impl Queue {
             self.chosen = None;
             self.more = false;
             self.total = None;
+            self.scroll = Default::default();
         }
         if query.page == 1 {
             self.query = query.clone();
-            self.scroll = Default::default();
         }
         self.error = None;
         self.pending = Some(nonce);
@@ -291,6 +293,7 @@ pub enum Action {
     Scope(Scope),
     More,
     Refresh,
+    LoadLatest,
     Close,
     Browser(Ticket),
     Local,
@@ -374,7 +377,7 @@ impl Vetvi {
                 };
                 if let Some(item) = list.items.get(i) {
                     list.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
-                    self.read_ticket(item.ticket.clone(), false, w, cx);
+                    self.read_ticket(item.ticket.clone(), Reload::Select, w, cx);
                 }
             }
             _ => return false,
@@ -541,7 +544,7 @@ impl Vetvi {
                     && let Some(first) = list.items.first()
                 {
                     let ticket = first.ticket.clone();
-                    s.read_ticket(ticket, false, w, cx);
+                    s.read_ticket(ticket, Reload::Select, w, cx);
                 }
             },
         );
@@ -566,10 +569,10 @@ impl Vetvi {
         .detach();
     }
 
-    pub fn read_ticket(
+    fn read_ticket(
         &mut self,
         ticket: Ticket,
-        refresh: bool,
+        reload: Reload,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -601,9 +604,9 @@ impl Vetvi {
             .get_or_insert_with(|| Reading::new(ticket.clone()));
         if reading.ticket != ticket {
             *reading = Reading::new(ticket.clone());
-        } else if reading.pending.is_some() {
+        } else if reading.pending.is_some() && !reading.probing {
             return;
-        } else if !refresh && reading.detail.is_some() {
+        } else if reload == Reload::Select && reading.detail.is_some() {
             let tab = reading.section;
             self.fetch_section(Section::Overview, false, w, cx);
             if tab != Section::Overview {
@@ -612,7 +615,10 @@ impl Vetvi {
             return;
         }
         reading.pending = Some(nonce);
-        reading.error = None;
+        reading.probing = reload == Reload::Poll;
+        if !reading.probing {
+            reading.error = None;
+        }
         self.host_worker(
             w,
             cx,
@@ -626,8 +632,12 @@ impl Vetvi {
                     return;
                 };
                 reading.pending = None;
+                reading.probing = false;
                 match result {
                     Ok(detail) => {
+                        if reading.hold_update(&detail, reload) {
+                            return;
+                        }
                         let summary = detail.summary.clone();
                         let edition = Edition {
                             ticket: summary.ticket.clone(),
@@ -694,10 +704,11 @@ impl Vetvi {
         };
         self.hub.search = Some(field(hint, list.query.text.clone(), w, cx));
         self.hub.shown = Some(kind);
+        self.watch_review(w, cx);
         self.focus.focus(w, cx);
         self.request_queue(kind, false, false, w, cx);
         if let Some(ticket) = ticket {
-            self.read_ticket(ticket, false, w, cx);
+            self.read_ticket(ticket, Reload::Select, w, cx);
         }
         cx.notify();
     }
@@ -721,7 +732,7 @@ impl Vetvi {
         {
             if let Some(ticket) = source.space.project.ticket(kind, number) {
                 self.focus.focus(w, cx);
-                self.read_ticket(ticket, true, w, cx);
+                self.read_ticket(ticket, Reload::Refresh, w, cx);
             }
             return;
         }
@@ -784,6 +795,7 @@ impl Vetvi {
             }
             Action::Local => self.compare_hosted_locally(w, cx),
             Action::Close => {
+                self.hub.poll = None;
                 self.hub.link = None;
                 self.hub.destination = None;
                 self.hub.shown = None;
@@ -796,7 +808,7 @@ impl Vetvi {
                     return;
                 }
                 self.focus.focus(w, cx);
-                self.read_ticket(ticket, false, w, cx);
+                self.read_ticket(ticket, Reload::Select, w, cx);
             }
             Action::Toggle(kind) => {
                 let Some(source) = self.active_source().cloned() else {
@@ -905,8 +917,15 @@ impl Vetvi {
                 if let Some(kind) = self.inbox_kind() {
                     self.request_queue(kind, false, true, w, cx);
                     if let Some(ticket) = self.desk().and_then(|d| d.list(kind).chosen.clone()) {
-                        self.read_ticket(ticket, true, w, cx);
+                        self.read_ticket(ticket, Reload::Refresh, w, cx);
                     }
+                }
+            }
+            Action::LoadLatest => {
+                if let Some(r) = self.hosted_item().filter(|r| r.incoming.is_some()) {
+                    let ticket = r.ticket.clone();
+                    self.focus.focus(w, cx);
+                    self.read_ticket(ticket, Reload::Latest, w, cx);
                 }
             }
             Action::Browser(ticket) => cx.open_url(&ticket.web()),

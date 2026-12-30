@@ -86,7 +86,7 @@ impl Vetvi {
             return;
         }
         let Some(r) = self.hosted_item().filter(|r| r.ticket == ticket) else {
-            self.read_ticket(ticket, false, w, cx);
+            self.read_ticket(ticket, Reload::Select, w, cx);
             return;
         };
         if r.detail.is_some() {
