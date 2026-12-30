@@ -2029,6 +2029,7 @@ fn trace_render(app: &Vetvi, cx: &mut App) {
     };
     let row = if app.t.viewing { app.t.file } else { app.t.row };
     let loaded = app.t.commits.len();
+    let pending = app.t.pending_index.is_some();
     cx.defer(move |_| {
         let elapsed = start.elapsed().as_micros();
         let timestamp = SystemTime::now()
@@ -2039,6 +2040,9 @@ fn trace_render(app: &Vetvi, cx: &mut App) {
             std::io::stderr().lock(),
             "frame,{timestamp},{elapsed},{state},{row},{loaded}"
         );
+        if pending {
+            trace_load("index_pending_frame");
+        }
     });
 }
 

@@ -163,6 +163,9 @@ impl Vetvi {
     ) {
         let generation = self.seq;
         let ui = self.ui_seq;
+        if operation.index_only() {
+            trace_load("index_started");
+        }
         let mut trace = diagnostics::Trace::begin(
             &operation,
             self.t.status.as_ref(),
@@ -228,6 +231,13 @@ impl Vetvi {
         });
         cx.spawn_in(w, async move |this, cx| {
             let result = work.await;
+            if operation.index_only() {
+                trace_load(match &result {
+                    Ok(ops::Attempt::Applied(..)) => "index_applied",
+                    Ok(ops::Attempt::Review(_)) => "index_review",
+                    Err(_) => "index_failed",
+                });
+            }
             let _ = this.update_in(cx, |s, w, cx| {
                 let Some(i) = s
                     .writes
