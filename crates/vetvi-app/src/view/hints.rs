@@ -264,6 +264,8 @@ impl Vetvi {
             &[
                 ("Next file", "Next file"),
                 ("Previous file", "Previous file"),
+                ("Next hunk", "Next hunk"),
+                ("Previous hunk", "Previous hunk"),
                 ("Continuous review", "Open file"),
                 ("Back to graph", "Close"),
             ]

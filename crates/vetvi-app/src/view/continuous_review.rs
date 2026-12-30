@@ -50,6 +50,17 @@ impl Vetvi {
                 head = head
                     .child(tool("chevron-up", "", "Previous file", c, cx))
                     .child(tool("chevron-down", "", "Next file", c, cx))
+                    .when(width > 760., |v| {
+                        v.child(
+                            line()
+                                .gap_1()
+                                .pl_2()
+                                .border_l_1()
+                                .border_color(rgb(c.edge))
+                                .child(tool("arrow-up", "", "Previous hunk", c, cx))
+                                .child(tool("arrow-down", "", "Next hunk", c, cx)),
+                        )
+                    })
                     .child(
                         tool_help(
                             "pilcrow",

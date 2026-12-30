@@ -169,6 +169,19 @@ impl Page {
     fn rows(&self) -> usize {
         1 + self.diff.lines.len() + usize::from(!self.note.is_empty())
     }
+
+    fn hunk_offset(&self, forward: bool, from: usize) -> Option<usize> {
+        // Offset zero is the file heading. Hunk indices start one row later.
+        let hunks = self.diff.boundaries(false);
+        let next = if forward {
+            hunks.partition_point(|&index| index < from)
+        } else {
+            hunks
+                .partition_point(|&index| index + 1 < from)
+                .checked_sub(1)?
+        };
+        hunks.get(next).map(|index| index + 1)
+    }
 }
 
 pub struct Section {
@@ -186,6 +199,9 @@ pub struct List {
     pub offset: usize,
     heights: Heights,
     pending: Option<usize>,
+    // Direction and exclusive starting offset for a jump into a cold section.
+    // Only the current section can complete the jump.
+    pending_hunk: Option<(bool, usize)>,
     // A jump near the end can be clamped while pages are placeholders.
     // Keep its requested screen row until the list fills or the user scrolls.
     jump_slot: Option<usize>,
@@ -221,6 +237,7 @@ impl List {
             viewport: 0..0,
             row_height: 0.,
             pending: None,
+            pending_hunk: None,
             jump_slot: None,
             lru: VecDeque::new(),
             bytes: 0,
@@ -295,6 +312,7 @@ impl List {
     }
 
     fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
+        self.pending_hunk = None;
         self.current = i;
         self.offset = if self.sections[i].collapsed {
             0
@@ -308,6 +326,41 @@ impl List {
             self.scroll.scroll_to_item(self.cursor(), strategy);
         }
         self.sections[i].file
+    }
+
+    pub(super) fn step_hunk(&mut self, forward: bool) -> usize {
+        let section = &self.sections[self.current];
+        if !section.collapsed && (forward || self.offset > 1) {
+            let Some(page) = &section.page else {
+                self.pending_hunk = Some((forward, self.offset));
+                return section.file;
+            };
+            if let Some(offset) = page.hunk_offset(forward, self.offset) {
+                return self.go(self.current, offset, ScrollStrategy::Top);
+            }
+        }
+        // Don't read through an arbitrary number of binary files to find
+        // code. A section without hunks is a useful stop in its own right.
+        let next = if forward {
+            (self.current + 1..self.sections.len()).find(|&i| !self.sections[i].collapsed)
+        } else {
+            (0..self.current)
+                .rev()
+                .find(|&i| !self.sections[i].collapsed)
+        };
+        self.pending_hunk = None;
+        let Some(i) = next else {
+            return section.file;
+        };
+        let from = if forward { 0 } else { usize::MAX };
+        if let Some(page) = &self.sections[i].page {
+            let offset = page.hunk_offset(forward, from).unwrap_or(0);
+            self.go(i, offset, ScrollStrategy::Top)
+        } else {
+            let file = self.go(i, 0, ScrollStrategy::Top);
+            self.pending_hunk = Some((forward, from));
+            file
+        }
     }
 
     fn touch(&mut self, i: usize) {
@@ -417,6 +470,13 @@ impl List {
         item.height = height;
         if !item.collapsed {
             self.resize(i, height);
+        }
+        if i == self.current
+            && let Some((forward, from)) = self.pending_hunk.take()
+            && let Some(page) = &self.sections[i].page
+            && let Some(offset) = page.hunk_offset(forward, from)
+        {
+            self.go(i, offset, ScrollStrategy::Top);
         }
         if let Some(slot) = self.jump_slot {
             if resized {
@@ -624,6 +684,7 @@ impl Vetvi {
         if !range.contains(&list.cursor()) {
             let (i, offset) = list.locate(range.start);
             list.jump_slot = None;
+            list.pending_hunk = None;
             list.current = i;
             list.offset = offset;
             let file = list.sections[i].file;
@@ -866,6 +927,7 @@ impl Vetvi {
         list.current = i;
         list.offset = offset;
         list.jump_slot = None;
+        list.pending_hunk = None;
         let list = self.t.reader.continuous.take();
         self.open_file(file, w, cx);
         if self.t.viewing {
@@ -958,6 +1020,42 @@ mod tests {
         list.offset = 6;
         t.reader.continuous = Some(list);
         t
+    }
+
+    #[test]
+    fn hunk_steps_cross_sections_and_defer_only_the_current_jump() {
+        let mut list = List::new(vec![5, 3, 1, 9], 5).unwrap();
+        list.sections[1].collapsed = true;
+        list.resize(1, 1);
+        list.install(2, Page::prepare(patch(EDIT), file(), false));
+        assert_eq!(list.step_hunk(true), 5);
+        list.install(0, Page::prepare(patch(EDIT), file(), false));
+        assert_eq!(list.offset, 1);
+        assert_eq!(list.step_hunk(true), 5);
+        assert_eq!(list.offset, 4);
+        assert_eq!(list.step_hunk(true), 1);
+        assert_eq!(list.offset, 1);
+        assert_eq!(list.step_hunk(false), 5);
+        assert_eq!(list.offset, 4);
+        list.go(3, 0, ScrollStrategy::Top);
+        list.step_hunk(true);
+        list.go(0, 2, ScrollStrategy::Top);
+        list.install(3, Page::prepare(patch(EDIT), file(), false));
+        assert_eq!((list.current, list.offset), (0, 2));
+    }
+
+    #[test]
+    fn backward_jump_loads_last_hunk_and_stops_at_a_binary_file() {
+        let mut list = List::new(vec![1, 2, 3], 3).unwrap();
+        list.install(0, Page::message("Binary file"));
+        assert_eq!(list.step_hunk(false), 2);
+        list.install(1, Page::prepare(patch(EDIT), file(), false));
+        assert_eq!(list.offset, 4);
+        list.step_hunk(false);
+        assert_eq!(list.offset, 1);
+        assert_eq!(list.step_hunk(false), 1);
+        assert_eq!(list.offset, 0);
+        assert_eq!(list.step_hunk(false), 1);
     }
 
     #[test]

@@ -154,6 +154,13 @@ impl Vetvi {
         }
     }
     pub fn hunk(&mut self, forward: bool) {
+        if let Some(list) = self.t.reader.continuous.as_mut() {
+            self.t.file = list.step_hunk(forward);
+            self.t.pan = 0;
+            self.t.focus = Focus::Diff;
+            self.t.show_file(self.tree);
+            return;
+        }
         let indices = self.t.diff.boundaries(self.split);
         let n = indices.partition_point(|i| {
             if forward {
