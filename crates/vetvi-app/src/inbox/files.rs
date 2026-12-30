@@ -5,6 +5,7 @@ use vetvi_forge::{Conversation, File, Page};
 
 mod navigation;
 mod styles;
+mod threads;
 pub use styles::Styles;
 #[cfg(test)]
 pub(super) mod tests;
@@ -76,6 +77,10 @@ pub struct Files {
     pub rows: Vec<FileRow>,
     pub selection: usize,
     pub thread: Option<usize>,
+    pub threads: Vec<usize>,
+    thread_rows: Vec<usize>,
+    pub by_file: HashMap<usize, Vec<usize>>,
+    pub outside_patch: bool,
     seek: Option<usize>,
     pub message: Option<&'static str>,
     pub code: UniformListScrollHandle,
@@ -218,6 +223,7 @@ impl Files {
             }
         }
         self.rows = rows;
+        self.index_threads(discussion);
         self.layout = Some((columns, tab));
         if let Some(key) = old {
             self.selection = self.restore(key);
@@ -234,10 +240,16 @@ impl Files {
             {
                 self.select(row, ScrollStrategy::Center);
                 self.seek = None;
-            } else if !self.load.more && self.load.page > 0 {
+            } else if self.load.page > 0
+                && (!self.load.more
+                    || discussion
+                        .threads
+                        .get(index)
+                        .and_then(|t| t.location.as_ref())
+                        .is_some_and(|l| self.items.iter().any(|f| l.matches_file(f))))
+            {
                 self.seek = None;
-                self.message =
-                    Some("This discussion is outside the current patch. Read it in Overview.");
+                self.outside_patch = true;
             }
         }
     }

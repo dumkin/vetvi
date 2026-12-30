@@ -6,6 +6,39 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn view_code_reaches_a_later_page_and_reopens_folded_files(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 980.);
+    ui.click("review-open-0");
+    let ticket = ui.read(|s| {
+        s.active_source()
+            .unwrap()
+            .space
+            .project
+            .ticket(Kind::Request, 99)
+            .unwrap()
+    });
+    ui.action(Action::Select(ticket));
+    ui.action(Action::Files(crate::inbox::FileAction::Thread(0)));
+    ui.flush();
+    ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert_eq!(f.items.len(), 41, "{:?}", f.load.error);
+        assert_eq!(f.active(), 40);
+        assert_eq!(f.thread, Some(0));
+        assert!(!f.outside_patch);
+    });
+    ui.click("close-conversation");
+    ui.action(Action::Files(crate::inbox::FileAction::Collapse(40)));
+    ui.click("next-thread");
+    ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert_eq!(f.active(), 40);
+        assert_eq!(f.thread, Some(0));
+        assert!(!f.collapsed.contains(&40));
+    });
+}
+
+#[gpui::test]
 fn refresh_holds_the_diff_and_focused_text_until_the_reviewer_switches(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 980.);
     ui.click("review-open-0");

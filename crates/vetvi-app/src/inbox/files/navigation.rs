@@ -39,6 +39,14 @@ impl Vetvi {
         let tab = self.prefs.tab;
         if let Some(r) = self.hosted_item_mut() {
             r.files.layout(columns, tab, &r.discussion.data);
+            if r.files.seek.is_some()
+                && r.files.load.more
+                && !r.files.load.loading()
+                && r.files.load.error.is_none()
+                && !r.changed_revision()
+            {
+                self.fetch_section(Section::Files, true, w, cx);
+            }
         }
         self.highlight_visible_changes(w, cx);
     }
@@ -78,6 +86,7 @@ impl Vetvi {
                 return;
             };
             r.files.thread = Some(index);
+            r.files.outside_patch = false;
             if t.location.as_ref().is_some_and(|p| !p.outdated) {
                 r.files.seek = Some(index);
                 if let Some(file) = r
@@ -176,6 +185,7 @@ impl Vetvi {
             FileAction::CloseThread => {
                 f.thread = None;
                 f.seek = None;
+                f.outside_patch = false;
             }
             FileAction::Thread(_) => {}
         }
@@ -220,6 +230,12 @@ impl Vetvi {
             return false;
         }
         let action = match key {
+            "t" if !e.is_held => {
+                if let Some(thread) = f.cycle_thread(m.shift) {
+                    self.review_file_action(FileAction::Thread(thread), w, cx);
+                }
+                return true;
+            }
             "c" if !e.is_held => {
                 if let Some(FileRow::Code { file, line, .. }) = f.rows.get(f.selection)
                     && let Some(anchor) = f.items[*file].anchor(*line)

@@ -321,8 +321,8 @@ impl Vetvi {
                 };
                 match data {
                     Data::Conversation(data) => {
+                        r.files.remap_threads(&r.discussion.data, &data);
                         r.discussion.data = data;
-                        r.files.invalidate();
                     }
                     Data::Files(page) => {
                         r.files.append(page);

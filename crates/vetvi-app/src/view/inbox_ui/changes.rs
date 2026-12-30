@@ -203,6 +203,23 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                             .border_color(rgb(if active { c.accent } else { c.panel }))
                             .when(active, |v| v.bg(rgb(c.select)))
                             .child(viewed(f, i, "viewed-file", false, c, cx))
+                            .when_some(
+                                f.by_file.get(&i).and_then(|v| v.first().copied()),
+                                |v, index| {
+                                    v.child(
+                                        command(
+                                            ("file-thread", i),
+                                            F::Thread(index),
+                                            "Go to the first open discussion in this file",
+                                            c,
+                                            cx,
+                                        )
+                                        .px_1()
+                                        .text_color(rgb(c.link))
+                                        .child(icon("message-square")),
+                                    )
+                                },
+                            )
                             .child(
                                 command(
                                     ("pick-path", i),
@@ -285,6 +302,44 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                 .gap_2()
                 .bg(rgb(c.panel))
                 .child(txt(file_name(file)).flex_1().text_size(px(13.)))
+                .when(!f.threads.is_empty(), |v| {
+                    let n = f.threads.len();
+                    let label = f
+                        .thread
+                        .and_then(|i| f.threads.iter().position(|&t| t == i))
+                        .map(|i| format!("{}/{n}", i + 1))
+                        .unwrap_or_else(|| n.to_string());
+                    v.when_some(f.cycle_thread(false), |v, i| {
+                        v.child(
+                            command(
+                                "next-thread",
+                                F::Thread(i),
+                                "Next open discussion · T",
+                                c,
+                                cx,
+                            )
+                            .text_color(rgb(c.link))
+                            .child(icon("messages-square"))
+                            .child(label)
+                            .child(icon("chevron-down")),
+                        )
+                    })
+                    .when(n > 1, |v| {
+                        v.when_some(f.cycle_thread(true), |v, i| {
+                            v.child(
+                                command(
+                                    "previous-thread",
+                                    F::Thread(i),
+                                    "Previous open discussion · Shift+T",
+                                    c,
+                                    cx,
+                                )
+                                .px_1()
+                                .child(icon("chevron-up")),
+                            )
+                        })
+                    })
+                })
                 .child(status(file, c))
                 .child(
                     button("copy-file", Action::Copy(file.path.clone()), c, cx)
@@ -343,7 +398,14 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                         .gap_2()
                         .text_color(rgb(c.muted))
                         .child(icon("messages-square"))
-                        .child("Discussion")
+                        .child(if f.outside_patch {
+                            "Outside this patch"
+                        } else {
+                            "Discussion"
+                        })
+                        .when_some(thread.location.as_ref(), |v, loc| {
+                            v.child(txt(loc.label()).text_size(px(12.)).flex_1())
+                        })
                         .child(fill())
                         .child(
                             command(

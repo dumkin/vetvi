@@ -68,6 +68,10 @@ fn account(provider: Provider, host: &str) -> Result<Session> {
             ]
         };
         for item in &mut cards {
+            if item["number"] == 99 {
+                item["changed_files"] = json!(41);
+                item["changes_count"] = json!("41");
+            }
             item["repository_url"] = json!(format!("https://{GITHUB}/api/v3/repos/team/atlas"));
             if issues {
                 for prop in [
@@ -110,6 +114,21 @@ fn account(provider: Provider, host: &str) -> Result<Session> {
             "comments" | "reviews" | "notes" => json!([]),
             "discussions" if issues => json!([]),
             "discussions" => json!([{"id":"thread","notes":[note]}]),
+            "files" | "diffs" if path.contains("/99/") => {
+                if url.query_pairs().any(|(k, v)| k == "page" && v == "1") {
+                    let mut files = vec![];
+                    for i in 0..40 {
+                        let mut file = patches()[1].take();
+                        let name = format!("src/feature-{i}.rs");
+                        for field in ["filename", "new_path", "old_path"] {
+                            file[field] = json!(name);
+                        }
+                        files.push(file);
+                    }
+                    return Ok((json!(files), true));
+                }
+                json!([patches()[0]])
+            }
             "files" | "diffs" => patches(),
             "check-runs" => {
                 json!({"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]})
