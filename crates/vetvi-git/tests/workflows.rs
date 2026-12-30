@@ -358,6 +358,7 @@ fn integration_timings() -> Result<()> {
                 path: "shared".into(),
                 original: conflict.original,
                 contents: b"combined\n".to_vec(),
+                stage: false,
             },
         )?;
         run(

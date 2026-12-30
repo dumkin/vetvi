@@ -232,6 +232,8 @@ pub enum Operation {
         path: PathBuf,
         original: Vec<u8>,
         contents: Vec<u8>,
+        /// Resolve this path in the index only after saving the reviewed bytes.
+        stage: bool,
     },
     Deepen {
         remote: String,
@@ -344,7 +346,8 @@ impl Operation {
             Skip => "Skip current step",
             Abort => "Abort operation",
             Resolve { .. } => "Resolve conflict",
-            SaveConflict { .. } => "Save conflict resolution",
+            SaveConflict { stage: true, .. } => "Save and stage resolution",
+            SaveConflict { .. } => "Save conflict progress",
             Deepen { .. } => "Deepen history",
             Unshallow(_) => "Fetch complete history",
             LfsPull(_) => "Download LFS files",
@@ -923,7 +926,8 @@ fn run_steps(plan: &Plan) -> Result<String> {
                 path,
                 original,
                 contents,
-            } => index::save_conflict(git, path, original, contents),
+                stage,
+            } => index::save_conflict(git, path, original, contents, *stage),
             Operation::InteractiveRebase { steps, .. } if cmd.program() == "rebase" => {
                 history::interactive(git, cmd, steps)
             }

@@ -38,14 +38,22 @@ fn blocks(text: &str, size: Option<usize>) -> Result<usize> {
     Ok(blocks.len())
 }
 
-pub(super) fn remaining(git: &Git, path: &Path, bytes: &[u8]) -> Result<String> {
+pub(super) fn remaining(git: &Git, path: &Path, bytes: &[u8], stage: bool) -> Result<String> {
     ensure!(
         bytes.len() <= 8 * 1024 * 1024 && !bytes.contains(&0),
         "Use a text editor for this file."
     );
     let body = std::str::from_utf8(bytes)?;
     let size = marker_size(git, path)?;
-    Ok(match blocks(body, size) {
+    let count = blocks(body, size);
+    if stage {
+        ensure!(
+            count? == 0,
+            "Resolve all conflict markers before staging, or save progress instead."
+        );
+        return Ok("Save the edited result and mark this file as resolved in the index.".into());
+    }
+    Ok(match count {
         Ok(0) => "No conflict markers. Review the file before staging.".into(),
         Ok(1) => "One unresolved block. Reopen this file to continue.".into(),
         Ok(n) => format!("{n} unresolved blocks. Reopen this file to continue."),
@@ -74,7 +82,7 @@ pub(super) fn check_resolved(git: &Git, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn stages(git: &Git, path: &Path) -> Result<Vec<u8>> {
+pub(super) fn stages(git: &Git, path: &Path) -> Result<Vec<u8>> {
     git.read_cmd(&Cmd::new(&["ls-files", "--unmerged", "-z", "--"]).arg(path))
 }
 

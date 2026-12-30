@@ -496,6 +496,7 @@ impl Vetvi {
                         path,
                         original,
                         contents,
+                        stage: false,
                     },
                     w,
                     cx,

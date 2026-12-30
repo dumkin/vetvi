@@ -213,6 +213,89 @@ fn cherry_pick_revert_and_reset_modes() -> Result<()> {
 }
 
 #[test]
+fn save_and_stage_only_the_reviewed_conflict() -> Result<()> {
+    if !isolated(Some("save_and_stage_only_the_reviewed_conflict")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let file = "one [review].txt";
+    r.commit(
+        ".gitattributes",
+        "*.txt text eol=lf conflict-marker-size=9\n",
+        "attributes",
+    );
+    r.commit(file, "old\n", "base");
+    r.commit("two", "base\n", "base");
+    r.git(&["switch", "-c", "peer"]);
+    r.commit(file, "incoming\n", "incoming");
+    r.commit("two", "incoming\n", "incoming");
+    r.git(&["switch", "main"]);
+    r.commit(file, "ours\n", "ours");
+    r.commit("two", "ours\n", "ours");
+    assert!(run(r.root(), Merge("peer".into())).is_err());
+    fs::write(r.root().join("unrelated"), "staged\n")?;
+    r.git(&["add", "--", "unrelated"]);
+    let path = Path::new(file);
+    let conflict = conflict_file(r.root(), path)?;
+    let original = &conflict.original;
+    assert_eq!(conflict.marker_size, Some(9));
+    let operation = |contents: &[u8], stage| SaveConflict {
+        path: path.into(),
+        original: original.clone(),
+        contents: contents.to_vec(),
+        stage,
+    };
+    let before = r.git(&["ls-files", "--stage"]);
+    let stages = r.git(&["ls-files", "-u", "--", file]);
+    for bad in [
+        &original[..],
+        b"<<<<<<<<< HEAD\nunfinished\n",
+        b"bad\0text",
+        b"\xFF",
+    ] {
+        assert!(plan(r.root(), operation(bad, true)).is_err());
+    }
+    assert!(plan(r.root(), operation(original, false)).is_ok());
+    let result = b"approved\r\ntext\r\n";
+    let pending = plan(r.root(), operation(result, true))?;
+    pending.check_conflict(&conflict.token)?;
+    fs::write(r.root().join(path), "external\n")?;
+    assert!(execute(pending).is_err());
+    assert_eq!(fs::read(r.root().join(path))?, b"external\n");
+    fs::write(r.root().join(path), original)?;
+    assert_eq!(before, r.git(&["ls-files", "--stage"]));
+    let locked = plan(r.root(), operation(result, true))?;
+    let lock = r.root().join(".git/index.lock");
+    fs::write(&lock, "another writer")?;
+    assert!(execute(locked).is_err());
+    assert_eq!(fs::read(r.root().join(path))?, *original);
+    assert_eq!(fs::read(&lock)?, b"another writer");
+    fs::remove_file(lock)?;
+    let outdated = plan(r.root(), operation(result, true))?;
+    fs::write(r.root().join("unrelated"), "staged later\n")?;
+    r.git(&["add", "--", "unrelated"]);
+    assert!(execute(outdated).is_err());
+    assert_eq!(fs::read(r.root().join(path))?, *original);
+    assert_eq!(r.git(&["ls-files", "-u", "--", file]), stages);
+    let other = r.git(&["ls-files", "-u", "--", "two"]);
+    let ready = plan(r.root(), operation(result, true))?;
+    ready.check_conflict(&conflict.token)?;
+    execute(ready)?;
+    assert_eq!(fs::read(r.root().join(path))?, result);
+    assert_eq!(
+        r.git(&["rev-parse", &format!(":{file}")]),
+        r.git(&["hash-object", "--", file])
+    );
+    assert_eq!(r.git(&["show", &format!(":{file}")]), "approved\ntext");
+    assert_eq!(r.git(&["show", ":unrelated"]), "staged later");
+    assert_eq!(r.git(&["ls-files", "--resolve-undo", "--", file]), stages);
+    assert_eq!(r.git(&["ls-files", "-u"]), other);
+    assert_eq!(other.lines().count(), 3);
+    assert!(plan(r.root(), Continue).is_err());
+    Ok(())
+}
+
+#[test]
 fn external_conflict_and_editor() -> Result<()> {
     if !isolated(Some("external_conflict_and_editor")) {
         return Ok(());
@@ -253,6 +336,7 @@ fn external_conflict_and_editor() -> Result<()> {
         path: path.to_owned(),
         original: bytes,
         contents: b"resolved\n".to_vec(),
+        stage: false,
     };
     let pending = plan(r.root(), operation(original))?;
     pending.check_conflict(&sources.token)?;

@@ -562,6 +562,7 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             path,
             original,
             contents,
+            stage,
         } => {
             ensure!(
                 s.unmerged && fs::symlink_metadata(git.root.join(path))?.is_file(),
@@ -572,14 +573,21 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 conflict_bytes(&git.root, path)? == *original,
                 "The file changed outside the editor or is binary."
             );
-            let state = conflict::remaining(git, path, contents)?;
-            Prepared::new(
-                format!(
-                    "Save edited conflict result for {} without staging.\n{state}",
-                    path.display()
-                ),
-                Cmd::new(&["save"]),
-            )
+            let state = conflict::remaining(git, path, contents, *stage)?;
+            if *stage {
+                Prepared::new(
+                    format!("Save and stage {}\n{state}", path.display()),
+                    Cmd::new(&["save-and-stage"]),
+                )
+            } else {
+                Prepared::new(
+                    format!(
+                        "Save edited conflict result for {} without staging.\n{state}",
+                        path.display()
+                    ),
+                    Cmd::new(&["save"]),
+                )
+            }
         }
         SetIdentity { name, email } => {
             for field in [name, email] {
@@ -600,15 +608,79 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
     })
 }
 
+/// Feed Git the reviewed buffer, including the real path for clean filters
+/// and EOL conversion. A concurrent edit after the save must never get
+/// swept into the index by a later 'git add'.
+fn resolution_entry(
+    git: &Git,
+    path: &Path,
+    contents: &[u8],
+    metadata: &fs::Metadata,
+) -> Result<Cmd> {
+    let raw = conflict::stages(git, path)?;
+    conflict::present(&raw)?;
+    let mode = resolution_mode(git, &raw, metadata)?;
+    let hash = Cmd::new(&["hash-object", "-w", "--stdin", "--path"])
+        .arg(path)
+        .input(contents);
+    let oid = command::text(git.read_cmd(&hash)?)?;
+    ensure!(
+        matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Git did not return a valid blob ID for the resolution."
+    );
+    // A clean filter may take time or even change the repository.
+    ensure!(
+        raw == conflict::stages(git, path)?,
+        "The conflict changed while preparing the resolution."
+    );
+    Ok(Cmd::new(&["update-index", "--add", "--cacheinfo", mode, &oid]).arg(path))
+}
+
+fn resolution_mode(_git: &Git, stages: &[u8], _metadata: &fs::Metadata) -> Result<&'static str> {
+    #[cfg(unix)]
+    if _git
+        .optional(&["config", "--bool", "--get", "core.filemode"])?
+        .as_deref()
+        != Some("false")
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return Ok(if _metadata.permissions().mode() & 0o100 != 0 {
+            "100755"
+        } else {
+            "100644"
+        });
+    }
+    // On filesystems without executable bits, preserve the tracked mode.
+    // Mixed executable modes require Git's normal working-file resolution.
+    let mut modes = stages
+        .split(|b| *b == 0)
+        .filter(|row| !row.is_empty())
+        .map(|row| row.split(|b| *b == b' ').next().unwrap_or_default());
+    let mode = modes.next().context("Missing conflict stages")?;
+    ensure!(
+        modes.all(|m| m == mode),
+        "File modes differ. Save progress and use Stage resolved file."
+    );
+    match mode {
+        b"100644" => Ok("100644"),
+        b"100755" => Ok("100755"),
+        _ => bail!("Choose a regular text file."),
+    }
+}
+
 pub(super) fn save_conflict(
     git: &Git,
     path: &Path,
     original: &[u8],
     contents: &[u8],
+    stage: bool,
 ) -> Result<String> {
     let target = git.root.join(path);
     let metadata = fs::symlink_metadata(&target)?;
     ensure!(metadata.is_file(), "Cannot replace this conflict path.");
+    let entry = stage
+        .then(|| resolution_entry(git, path, contents, &metadata))
+        .transpose()?;
     let mut temp = tempfile::NamedTempFile::new_in(target.parent().context("Missing parent")?)?;
     temp.write_all(contents)?;
     temp.as_file().set_permissions(metadata.permissions())?;
@@ -618,5 +690,11 @@ pub(super) fn save_conflict(
         "The conflict changed outside the editor."
     );
     temp.persist(target)?;
+    if let Some(entry) = entry {
+        git.write(&entry).context(
+            "Saved the file, but staging failed. Check the index and reopen the conflict.",
+        )?;
+        return Ok("Saved and staged the resolution.".into());
+    }
     Ok("Saved. Review and mark as resolved.".into())
 }
