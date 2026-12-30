@@ -232,6 +232,9 @@ impl Vetvi {
         cx.spawn_in(w, async move |this, cx| {
             let result = work.await;
             if operation.index_only() {
+                if let Ok(ops::Attempt::Applied(_, Some(update))) = &result {
+                    trace_load_time("index_written", Some(update.written_at));
+                }
                 trace_load(match &result {
                     Ok(ops::Attempt::Applied(..)) => "index_applied",
                     Ok(ops::Attempt::Review(_)) => "index_review",

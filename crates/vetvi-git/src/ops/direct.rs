@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 pub struct IndexUpdate {
     pub status: Status,
     pub undo: UndoStatus,
+    /// Git reported success. Recovery and verification run after this point.
+    pub written_at: std::time::Instant,
     /// Only index notifications preceding this read are covered by it.
     pub observed_at: std::time::Instant,
     /// The UI needed a fresh read after recording Undo (e.g. custom hooks).

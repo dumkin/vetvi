@@ -236,6 +236,10 @@ pub struct Record {
     view: Option<StagingView>,
     outcome: Outcome,
     elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_render_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    written_ms: Option<u64>,
     files: usize,
     before: Option<Counts>,
     after: Option<Observation>,
@@ -272,6 +276,8 @@ impl Trace {
                 view: None,
                 outcome: Outcome::Completed,
                 elapsed_ms: 0,
+                pending_render_ms: None,
+                written_ms: None,
                 files: match op {
                     Op::Stage(paths) | Op::Unstage(paths) | Op::Discard(paths) => paths.len(),
                     Op::Partial { .. } => 1,
@@ -292,6 +298,12 @@ impl Trace {
                 commands: Vec::new(),
             },
         }
+    }
+
+    pub fn pending_render(&mut self) {
+        self.record
+            .pending_render_ms
+            .get_or_insert_with(|| self.start.elapsed().as_millis() as u64);
     }
 
     pub fn set_id(&mut self, id: Option<i64>) {
@@ -382,6 +394,11 @@ impl Trace {
         r.refs_event = changes.refs;
         r.outcome = match result {
             Ok(ops::Attempt::Applied(message, update)) => {
+                r.written_ms = update.as_ref().and_then(|u| {
+                    u.written_at
+                        .checked_duration_since(self.start)
+                        .map(|d| d.as_millis() as u64)
+                });
                 r.after = update.as_ref().map(|u| Observation {
                     counts: Counts::from_status(&u.status),
                     native: u.native_verification,
@@ -512,6 +529,20 @@ impl Record {
             ));
         }
         if let Some(before) = &self.before {
+            let mut phases = Vec::new();
+            if let Some(render) = self.pending_render_ms {
+                phases.push(format!("pending render +{render} ms"));
+            }
+            if let Some(written) = self.written_ms {
+                phases.push(format!("Git finished +{written} ms"));
+                phases.push(format!(
+                    "follow-up {} ms",
+                    self.elapsed_ms.saturating_sub(written)
+                ));
+            }
+            if !phases.is_empty() {
+                rows.push(format!("{tag}  Timing  {}", phases.join(" · ")));
+            }
             let counts = |c: &Counts| format!("{} staged / {} unstaged", c.staged, c.unstaged);
             let end = self
                 .after
@@ -607,6 +638,12 @@ mod tests {
         let op = Op::Stage(vec!["private-0".into()]);
         let mut first = Trace::begin(&op, Some(&status), false);
         first.set_id(Some(17));
+        first.start -= std::time::Duration::from_millis(100);
+        first.pending_render();
+        let render = first.record.pending_render_ms.unwrap();
+        first.start -= std::time::Duration::from_millis(200);
+        first.pending_render();
+        assert_eq!(first.record.pending_render_ms, Some(render));
         for _ in 1..5 {
             first.click(Ok(()));
         }
@@ -618,6 +655,7 @@ mod tests {
         let update = ops::IndexUpdate {
             status,
             undo: Default::default(),
+            written_at: first.start + std::time::Duration::from_millis(222),
             observed_at: Instant::now(),
             rechecked: true,
             custom_hooks: true,
@@ -644,6 +682,14 @@ mod tests {
             .join("\n");
         assert!(report.contains("4 accepted") && report.contains("Forwarded → #18"));
         assert!(report.contains("custom hooks true"));
+        assert!(report.contains("pending render +") && report.contains("Git finished +222 ms"));
+        assert!(report.contains("follow-up"));
+        let mut legacy = serde_json::to_value(&first.record).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("written_ms");
+        fields.remove("pending_render_ms");
+        let legacy = serde_json::from_value::<Record>(legacy).unwrap();
+        assert!(!legacy.lines("UTC").join("\n").contains("Timing"));
         assert!(report.contains("0 staged / 5 unstaged → 1 staged / 4 unstaged"));
         assert!(!report.contains("private"));
     }

@@ -27,6 +27,7 @@ fn apply(r: &Fixture, op: Operation) -> Result<Status> {
         anyhow::bail!("Expected a verified file list");
     };
     ensure!(!report.contains("unavailable"), "{report}");
+    assert!(update.written_at <= update.observed_at);
     let events = activity::events(None);
     if partial {
         assert_eq!(events.iter().filter(|e| e.command == "apply").count(), 1);

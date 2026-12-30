@@ -114,7 +114,7 @@ On the same desktop, run the following separately. The default route uses the ge
 
 Inspect the frames for false matches. Keep input-to-window-capture latency, GPUI update timing and sample intervals separate. The optional `VETVI_FRAME_TRACE=1` diagnostics report operations and timings without command arguments. They cannot establish presentation time on the monitor. Run with diagnostics disabled for baseline resource measurements.
 
-For staging, compare the monotonic microsecond timestamps on the `load` lines. Measure from `index_click` (row button) or `index_started` (write dispatch) to the first `index_pending_frame` before completion. Report missing pending frames separately. A queued click can share an in-flight write. `index_applied` means the worker returned success, while `index_review` and `index_failed` mean the intent needs attention. Use Git to verify the resulting paths and object IDs independently. Never infer a successful write from a pending frame.
+For staging, compare the monotonic microsecond timestamps on the `load` lines. Measure from `index_click` (row button) or `index_started` (write dispatch) to the first `index_pending_frame` before completion. Report missing pending frames separately. A queued click can share an in-flight write. For verified updates, `index_written` records when the Git command succeeded. It arrives with the result and can have an earlier timestamp than intervening frames. `index_applied` means the worker returned success, while `index_review` and `index_failed` mean the intent needs attention. Use Git to verify the resulting paths and object IDs independently. Never infer a successful write from a pending frame.
 
 ### Staging latency on Windows
 

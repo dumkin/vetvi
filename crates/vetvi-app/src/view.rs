@@ -2049,6 +2049,11 @@ fn trace_render(app: &Vetvi, cx: &mut App) {
 impl Render for Vetvi {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         trace_render(self, cx);
+        if self.t.pending_index.is_some()
+            && let Some(trace) = self.writes.trace_mut(self.seq)
+        {
+            trace.pending_render();
+        }
         if !self.t.viewing {
             self.leave_file_view();
         }

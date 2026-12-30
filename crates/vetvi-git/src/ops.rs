@@ -853,6 +853,7 @@ fn apply_checked(
             }
             return Err(error);
         }
+        let written_at = std::time::Instant::now();
         after_steps();
         let mut note = String::new();
         let mut update = None;
@@ -882,6 +883,7 @@ fn apply_checked(
                 update = Some(Box::new(IndexUpdate {
                     status,
                     undo,
+                    written_at,
                     observed_at,
                     rechecked,
                     custom_hooks: now.custom_hooks,

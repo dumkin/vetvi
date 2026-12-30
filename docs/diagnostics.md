@@ -18,6 +18,7 @@ Suppose five files move into Staged. The first operation might show `Stage ×1` 
 | `[CHECK]` | Check for a skipped or ignored input, a requested review or an unavailable Undo step. An earlier batch may have succeeded. |
 | `[ERROR]` | The write reported an error. For example, `IndexLocked` means the index was busy. Wait for other Git processes and refresh before retrying. |
 | Input | The initiating control or queue, path or tree view, open diff and whether Vetvi previewed the moves. |
+| Timing | Times with a plus sign start at write dispatch. `pending render` marks the start of the first pending render, which can precede display on screen. `Git finished` marks a successful index command. `follow-up` covers verification, Undo bookkeeping and delivery of the result. |
 | Index | Counts before the write and at verification. A file can have both staged and unstaged edits. `refresh required` means the writer could not supply a verified list. |
 | Verification | `reread after Undo` means Vetvi checked status again after saving recovery data. Custom hook settings alone can require this check, even with an empty hooks folder. |
 | Queue | The decision on pending files and up to 16 accepted click times relative to the start of the batch. If any inputs were ignored, the next line gives the most recent reason. |
@@ -25,6 +26,8 @@ Suppose five files move into Staged. The first operation might show `Stage ×1` 
 | Git | Up to 24 recent commands started in this checkout during the operation. `+30 add 20ms/0` means Git started 30 ms in, ran for 20 ms and exited with code 0. Background reads may overlap. Adding up durations will not give the wall time. |
 
 If you see `3 accepted · 1 ignored` after the first click, only three additional clicks entered the queue. `StaleRow` means a button no longer matched the file it was drawn for. Vetvi will not redirect that click to another file. Include that entry and its follow-up in the report, along with the approximate click speed and whether you clicked the same spot repeatedly.
+
+Some writes finish before a pending render starts. The Git timing appears only when the worker delivers a verified index update. Older logs omit the phase timings.
 
 If a batch stopped with `FileChanged`, `WorktreeChanged`, `WatchChanged` or `IndexChanged`, refresh and inspect the remaining files before trying again. Leaving the view can also cancel queued inputs. Completed batches remain in effect.
 

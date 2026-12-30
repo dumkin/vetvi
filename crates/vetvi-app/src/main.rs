@@ -815,6 +815,10 @@ fn prepare_profile(path: Option<&Path>) -> Result<(Profile, Option<warm::Warm>)>
 /// Opt-in timings share the frame trace's numeric, path-free format. Static
 /// stage names are the only labels. Never pass arguments or repository data.
 fn trace_load(stage: &'static str) {
+    trace_load_time(stage, None);
+}
+
+fn trace_load_time(stage: &'static str, at: Option<std::time::Instant>) {
     use std::{io::Write, sync::LazyLock, time::Instant};
     static START: LazyLock<Option<Instant>> = LazyLock::new(|| {
         std::env::var_os("VETVI_FRAME_TRACE")
@@ -825,7 +829,8 @@ fn trace_load(stage: &'static str) {
         let _ = writeln!(
             std::io::stderr().lock(),
             "load,{stage},{}",
-            start.elapsed().as_micros()
+            at.map_or_else(|| start.elapsed(), |t| t.duration_since(start))
+                .as_micros()
         );
     }
 }
