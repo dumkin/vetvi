@@ -180,7 +180,9 @@ impl Bookmark {
                 destination,
                 source,
             } => vec!["push".into(), destination.clone(), source.clone()],
-            Review::Worktree(_) | Review::Selection { .. } => return String::new(),
+            Review::Worktree(_) | Review::WorkingFrom { .. } | Review::Selection { .. } => {
+                return String::new();
+            }
         };
         fields.extend([
             self.path_id.clone(),
@@ -243,7 +245,10 @@ impl Vetvi {
         }
         let c = self.t.comparison.as_ref()?;
         if self.t.key.is_empty()
-            || matches!(c.request, Review::Worktree(_) | Review::Selection { .. })
+            || matches!(
+                c.request,
+                Review::Worktree(_) | Review::WorkingFrom { .. } | Review::Selection { .. }
+            )
         {
             return None;
         }

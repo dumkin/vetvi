@@ -95,6 +95,15 @@ impl Tab {
                     );
                 }
             } else if let Some(head) = head {
+                if !self.bare() && verified {
+                    add(
+                        &format!("Compare {} → Working tree", r.name),
+                        Action::Review(Review::WorkingFrom {
+                            base: r.oid.clone(),
+                            untracked: false,
+                        }),
+                    );
+                }
                 add(
                     &format!("Compare branch · merge base → {}", r.name),
                     Action::Review(Review::Branch {

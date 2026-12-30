@@ -277,6 +277,15 @@ impl Vetvi {
             if title == "Commit actions"
                 && let Some(oid) = self.t.command_oid()
             {
+                if !self.preview && !self.t.bare() {
+                    entries.push((
+                        format!("Compare {} → Working tree", short(oid)),
+                        Action::Review(Review::WorkingFrom {
+                            base: oid.to_owned(),
+                            untracked: false,
+                        }),
+                    ));
+                }
                 entries.extend(self.hosted_links(None, oid));
             }
             self.context_menu(title, entries, w, cx);

@@ -56,6 +56,59 @@ fn first_patch(root: &Path, selected: &Comparison) -> Patch {
     patch(root, selected, &selected.files[0], false).unwrap()
 }
 #[test]
+fn selected_commit_to_working_tree_uses_the_original_base_and_never_rewrites_the_index() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "feature file", "base\n");
+    let base = run(root, &["rev-parse", "HEAD"]);
+    save(root, "feature file", "intermediate\n");
+    save(root, "another", "tracked\n");
+    fs::write(root.join("feature file"), "index\n").unwrap();
+    run(root, &["add", "feature file"]);
+    fs::write(root.join("feature file"), "disk\n").unwrap();
+    fs::write(root.join("extra"), "untracked\n").unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    for untracked in [false, true] {
+        let snapshot = review(
+            root,
+            &Review::WorkingFrom {
+                base: base.clone(),
+                untracked,
+            },
+        )
+        .unwrap();
+        assert_eq!(snapshot.from.as_deref(), Some(base.as_str()));
+        assert!(snapshot.to.is_none());
+        assert_eq!(snapshot.files.len(), if untracked { 3 } else { 2 });
+        let change = snapshot
+            .files
+            .iter()
+            .find(|c| c.path == "feature file")
+            .unwrap();
+        let diff = patch(root, &snapshot, change, false).unwrap();
+        assert!(
+            diff.text.contains("-base") && diff.text.contains("+disk"),
+            "{}",
+            diff.text
+        );
+        assert_eq!(
+            snapshot
+                .files
+                .iter()
+                .any(|c| c.status == '?' && c.path == "extra"),
+            untracked
+        );
+        assert!(snapshot.revision_changes(root).unwrap().is_empty());
+    }
+    assert_eq!(index, fs::read(root.join(".git/index")).unwrap());
+    assert_eq!(run(root, &["show", ":feature file"]), "index");
+    assert_eq!(
+        fs::read_to_string(root.join("feature file")).unwrap(),
+        "disk\n"
+    );
+}
+
+#[test]
 fn batched_previews_match_literal_patches_in_display_order() {
     let dir = repo();
     let root = dir.path();

@@ -114,6 +114,7 @@ impl Tab {
         match &self.comparison.as_ref()?.request {
             Review::Worktree(Mode::Combined) => Some(false),
             Review::Worktree(Mode::CombinedWithUntracked) => Some(true),
+            Review::WorkingFrom { untracked, .. } => Some(*untracked),
             _ => None,
         }
     }

@@ -89,7 +89,9 @@ impl Action {
             | Self::EditReview(_)
             | Self::TagRemote(_)
             | Self::Stash(..)
-            | Self::Review(Review::Push { .. } | Review::Worktree(_)) => true,
+            | Self::Review(
+                Review::Push { .. } | Review::Worktree(_) | Review::WorkingFrom { .. },
+            ) => true,
             _ => false,
         }
     }
@@ -2778,7 +2780,14 @@ impl Vetvi {
                     } else {
                         Mode::CombinedWithUntracked
                     };
-                    self.related_review(Review::Worktree(mode), false, w, cx);
+                    let review = match &self.t.request {
+                        Some(Review::WorkingFrom { base, .. }) => Review::WorkingFrom {
+                            base: base.clone(),
+                            untracked: !included,
+                        },
+                        _ => Review::Worktree(mode),
+                    };
+                    self.related_review(review, false, w, cx);
                 }
             }
             "Include submodule changes" => {

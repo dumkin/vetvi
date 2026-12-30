@@ -872,8 +872,10 @@ impl Vetvi {
                     details = details.child(
                         line()
                             .when(
-                                !matches!(cmp.request, Review::Worktree(_))
-                                    && cmp.push_state != Some(read::PushState::Unknown),
+                                !matches!(
+                                    cmp.request,
+                                    Review::Worktree(_) | Review::WorkingFrom { .. }
+                                ) && cmp.push_state != Some(read::PushState::Unknown),
                                 |v| {
                                     v.child(btn("Commits", "Compare commits", c, cx).child(
                                         format!("+{}  −{}", cmp.commits.len(), cmp.incoming.len()),

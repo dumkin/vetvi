@@ -261,7 +261,10 @@ impl Tab {
             && !self.progress.unavailable
             && !self.review_loading
             && !self.updates.refreshing
-            && !matches!(self.request, Some(Review::Worktree(_)))
+            && !matches!(
+                self.request,
+                Some(Review::Worktree(_) | Review::WorkingFrom { .. })
+            )
     }
 }
 

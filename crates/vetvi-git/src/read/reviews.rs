@@ -42,6 +42,12 @@ pub enum Review {
         merge_base: Option<String>,
     },
     Worktree(WorktreeMode),
+    /// Net changes between a selected commit and the working copy. Both
+    /// staged and unstaged changes participate without writing the index.
+    WorkingFrom {
+        base: String,
+        untracked: bool,
+    },
     /// Destination is a local tracking ref, never a URL.
     Push {
         source: String,
@@ -186,6 +192,7 @@ impl Comparison {
             Ok(())
         };
         match &self.request {
+            Review::WorkingFrom { base, .. } => check("Base", base, &self.from)?,
             Review::Branch { base, tip, .. } => {
                 check("Base", base, &self.base_tip)?;
                 check("Tip", tip, &self.to)?;
@@ -467,6 +474,7 @@ fn compare(
             }
             (Some(a), Some(b))
         }
+        Review::WorkingFrom { base, .. } => (Some(resolve(root, base)?), None),
         Review::Worktree(mode) => {
             if *mode == WorktreeMode::Untracked {
                 let state = status(root)?;
@@ -501,6 +509,7 @@ fn compare(
     let combined = matches!(
         request,
         Review::Worktree(WorktreeMode::Combined | WorktreeMode::CombinedWithUntracked)
+            | Review::WorkingFrom { .. }
     );
     if combined {
         // Raw output can report the index stat mismatch even if the edits
@@ -517,6 +526,10 @@ fn compare(
     if matches!(
         request,
         Review::Worktree(WorktreeMode::CombinedWithUntracked)
+            | Review::WorkingFrom {
+                untracked: true,
+                ..
+            }
     ) {
         // Preserve the tracked patch (including rename pairs) and use the
         // same ignore rules, path validation and filter policy as the WIP.
@@ -646,12 +659,13 @@ fn diff_command(
 ) -> Result<(Command, bool)> {
     let work = matches!(
         comparison.request,
-        Review::Worktree(
-            WorktreeMode::Unstaged
-                | WorktreeMode::Combined
-                | WorktreeMode::CombinedWithUntracked
-                | WorktreeMode::Untracked
-        )
+        Review::WorkingFrom { .. }
+            | Review::Worktree(
+                WorktreeMode::Unstaged
+                    | WorktreeMode::Combined
+                    | WorktreeMode::CombinedWithUntracked
+                    | WorktreeMode::Untracked
+            )
     );
     let (mut cmd, filters) = if work {
         worktree_command(root)?

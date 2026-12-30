@@ -390,6 +390,11 @@ impl Tab {
                 .into()
             }
             Some(Review::Worktree(Mode::Untracked)) => "Untracked files".into(),
+            Some(Review::WorkingFrom { base, untracked }) => format!(
+                "{} → Working tree{}",
+                short(base),
+                if *untracked { " + untracked" } else { "" }
+            ),
             Some(Review::Worktree(Mode::Unstaged)) => "Index → Working tree".into(),
             Some(Review::Worktree(Mode::Staged)) => "HEAD → Index".into(),
             _ => format!("Commit   {}", short(&self.oid())),
