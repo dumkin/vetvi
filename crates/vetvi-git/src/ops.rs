@@ -18,7 +18,7 @@ pub use network::PushCheck;
 mod publish;
 mod rebase_plan;
 pub use publish::{PushTarget, ReviewedPush, push_endpoint, push_target};
-pub use rebase_plan::{RebaseFrom, RebasePlan, rebase_plan, validate_rebase};
+pub use rebase_plan::{RebaseFrom, RebasePlan, rebase_plan, rebase_series_limit, validate_rebase};
 mod remote_settings;
 pub use remote_settings::remote_settings;
 mod safety;

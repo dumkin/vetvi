@@ -42,7 +42,14 @@ impl Tab {
     /// user starts entering a name, choosing a target or editing a plan.
     /// Browsing, fetching tracking refs and visiting other trees stay usable.
     pub fn operation_block(&self, title: &str) -> Option<String> {
-        let op = self.ongoing.as_deref()?;
+        let Some(op) = self.ongoing.as_deref() else {
+            return match title {
+                "Rebase selection" | "Squash selection" | "Fixup selection" => {
+                    self.rewrite_block(title != "Rebase selection")
+                }
+                _ => None,
+            };
+        };
         let command = map::spec(title)?;
         if op == "am"
             && matches!(

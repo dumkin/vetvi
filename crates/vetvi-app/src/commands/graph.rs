@@ -211,6 +211,36 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_shortcuts_require_a_single_chain_to_the_checked_out_tip() {
+        let mut t = fixture();
+        t.repo.as_mut().unwrap().head = Some("b".into());
+        t.commits[0].parents = vec!["a".into()];
+        t.commits[1].parents = vec!["base".into()];
+        for commit in &t.commits {
+            t.graph.append(&commit.oid, &commit.parents);
+        }
+        assert!(t.operation_block("Rebase selection").is_none());
+        assert!(t.operation_block("Fixup selection").is_some());
+        t.selection = Some(1);
+        assert!(t.operation_block("Squash selection").is_none());
+        t.commits[0].parents = vec!["another-branch".into()];
+        assert!(t.operation_block("Squash selection").is_some());
+        assert!(t.operation_block("Compare").is_none());
+        t.commits[0].parents = vec!["a".into(), "merge".into()];
+        t.row = 1;
+        assert!(t.operation_block("Rebase selection").is_some());
+        t.commits[0].parents.pop();
+        assert!(t.operation_block("Rebase selection").is_none());
+        t.commits[1].parents.clear();
+        assert!(t.operation_block("Rebase selection").is_some());
+        t.commits[1].parents.push("base".into());
+        t.repo.as_mut().unwrap().head = Some("not-in-this-page".into());
+        assert!(t.operation_block("Rebase selection").is_none());
+        t.repo.as_mut().unwrap().branch = None;
+        assert!(t.operation_block("Rebase selection").is_some());
+    }
+
+    #[test]
     fn actions_follow_wip_and_range_instead_of_the_retained_commit_cursor() {
         let mut t = fixture();
         let initial = GraphTarget::capture(&t);

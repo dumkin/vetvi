@@ -21,6 +21,65 @@ fn combined(plan: &RebasePlan, start: usize, end: usize) -> String {
         .join("\n\n")
 }
 
+impl Tab {
+    /// Reject only invalid series we can prove from the graph. Missing
+    /// history is common with paging and filters. Git checks the full chain.
+    pub(crate) fn rewrite_block(&self, combine: bool) -> Option<String> {
+        let selected = &self.commits[self.selected_rows()];
+        if self.working
+            || self.linked.is_some()
+            || self.trail.is_some()
+            || self.focus == Focus::Refs
+            || selected.is_empty()
+        {
+            return Some("Choose commits in the graph".into());
+        }
+        if combine && selected.len() < 2 {
+            return Some("Select at least two commits".into());
+        }
+        let Some(tip) = self
+            .repo
+            .as_ref()
+            .filter(|r| r.branch.is_some())
+            .and_then(|r| r.head.as_deref())
+        else {
+            return Some("Check out a branch first".into());
+        };
+        let limit = ops::rebase_series_limit(tip);
+        let too_long = || Some(format!("Select at most {limit} commits through HEAD"));
+        if selected.len() > limit {
+            return too_long();
+        }
+        if selected.iter().any(|row| row.parents.len() != 1) {
+            return Some("Choose a range without a merge or root commit".into());
+        }
+        if selected
+            .windows(2)
+            .any(|rows| rows[0].parents[0] != rows[1].oid)
+        {
+            return Some("Choose consecutive commits on one branch".into());
+        }
+        let mut oid = tip;
+        let mut remaining = limit - selected.len();
+        while oid != selected[0].oid {
+            let &i = self.graph.positions.get(oid)?;
+            let commit = self.commits.get(i).filter(|row| row.oid == oid)?;
+            if commit.parents.is_empty() || self.selected_rows().contains(&i) {
+                return Some("Choose commits on the checked-out branch".into());
+            }
+            if commit.parents.len() > 1 {
+                return Some("A merge separates this selection from HEAD".into());
+            }
+            if remaining == 0 {
+                return too_long();
+            }
+            remaining -= 1;
+            oid = &commit.parents[0];
+        }
+        None
+    }
+}
+
 impl Vetvi {
     pub fn rebase_selection(
         &mut self,
@@ -28,8 +87,8 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.t.working || self.t.linked.is_some() || self.preview || self.t.commits.is_empty() {
-            self.message = "Choose commits in the history of the checked-out branch.".into();
+        if self.preview {
+            self.message = "Wait for repository verification.".into();
             return;
         }
         let selected = self
@@ -37,10 +96,6 @@ impl Vetvi {
             .selected_rows()
             .map(|i| self.t.commits[i].oid.clone())
             .collect::<Vec<_>>();
-        if command != "Rebase selection" && selected.len() < 2 {
-            self.message = "Shift-select two or more consecutive commits.".into();
-            return;
-        }
         self.start_rebase(RebaseFrom::Selection(selected), command, w, cx);
     }
     pub fn start_rebase(

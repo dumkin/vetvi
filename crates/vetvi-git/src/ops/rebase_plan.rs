@@ -22,6 +22,11 @@ pub enum RebaseFrom {
     Selection(Vec<String>),
 }
 
+/// Bound VETVI_SERIES, which is passed to Git's sequence editor.
+pub fn rebase_series_limit(tip: &str) -> usize {
+    if tip.len() == 64 { 400 } else { 600 }
+}
+
 pub fn rebase_plan(
     root: &Path,
     branch: String,
@@ -60,8 +65,7 @@ pub fn rebase_plan(
         }
     };
     let range = format!("{base}..{tip}");
-    // Also bound VETVI_SERIES, which is passed to Git's sequence editor.
-    let limit = if tip.len() == 64 { 400 } else { 600 };
+    let limit = rebase_series_limit(&tip);
     let count = git
         .text(&[
             "rev-list",
