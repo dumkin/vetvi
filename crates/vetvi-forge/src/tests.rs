@@ -11,6 +11,7 @@ use std::{
 mod checks;
 mod discussion;
 mod files;
+mod lifecycle;
 mod queue;
 mod review;
 

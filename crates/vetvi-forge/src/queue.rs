@@ -85,21 +85,10 @@ impl Query {
                     && *kind == Kind::Request
                     && matches!(scope, Scope::Open | Scope::All) =>
             {
-                (format!("{}/pulls", project.api()), false)
+                (project.collection(*kind), false)
             }
             Provider::GitHub => (format!("{}/search/issues", session.server().api()), true),
-            Provider::GitLab => (
-                format!(
-                    "{}/{}",
-                    project.api(),
-                    if *kind == Kind::Request {
-                        "merge_requests"
-                    } else {
-                        "issues"
-                    }
-                ),
-                false,
-            ),
+            Provider::GitLab => (project.collection(*kind), false),
         };
         let mut url = Url::parse(&base)?;
         let mut pairs = url.query_pairs_mut();
@@ -360,14 +349,24 @@ pub struct Detail {
     pub source_project: String,
 }
 
-impl Ticket {
-    pub(crate) fn api(&self) -> String {
-        let path = match (self.provider(), self.kind()) {
+impl Project {
+    pub(crate) fn collection(&self, kind: Kind) -> String {
+        let path = match (self.provider(), kind) {
             (_, Kind::Issue) => "issues",
             (Provider::GitHub, _) => "pulls",
             (Provider::GitLab, _) => "merge_requests",
         };
-        format!("{}/{path}/{}", self.project().api(), self.number())
+        format!("{}/{path}", self.api())
+    }
+}
+
+impl Ticket {
+    pub(crate) fn api(&self) -> String {
+        format!(
+            "{}/{}",
+            self.project().collection(self.kind()),
+            self.number()
+        )
     }
 }
 
