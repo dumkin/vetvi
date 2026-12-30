@@ -10,6 +10,7 @@ impl Vetvi {
                 && f.filter.as_ref() == Some(input)
                 && !input.read(cx).is_composing()
             {
+                f.stop_paging();
                 f.query = input.read(cx).value().trim().to_lowercase();
                 f.relist();
                 f.tree.scroll_to_item(0, ScrollStrategy::Top);
@@ -40,7 +41,10 @@ impl Vetvi {
         let tab = self.prefs.tab;
         if let Some(r) = self.hosted_item_mut() {
             r.files.layout(columns, tab, &r.discussion.data);
-            if (r.files.seek.is_some() || r.files.draft_target.is_some())
+            if (r.files.seek.is_some()
+                || r.files.draft_target.is_some()
+                || r.files.advance.is_some()
+                || r.files.find.as_ref().is_some_and(Find::needs_page))
                 && r.files.load.more
                 && !r.files.load.loading()
                 && r.files.load.error.is_none()
@@ -60,6 +64,7 @@ impl Vetvi {
             return;
         };
         let f = &mut r.files;
+        f.stop_paging();
         let top = f.top().min(f.rows.len().saturating_sub(1));
         if f.rows.get(top).is_some_and(|v| v.file() != f.active()) {
             f.selection = top;
@@ -90,6 +95,9 @@ impl Vetvi {
             return;
         }
         self.focus.focus(w, cx);
+        if let Some(r) = self.hosted_item_mut() {
+            r.files.stop_paging();
+        }
         if let FileAction::Thread(index) = action {
             let Some(r) = self.hosted_item_mut() else {
                 return;
@@ -170,19 +178,10 @@ impl Vetvi {
                     self.fetch_section(Section::Files, true, w, cx);
                 }
             }
-            FileAction::NextFile(delta) => {
-                let j = if delta > 0 {
-                    f.listed.get(f.listed.partition_point(|&n| n <= i))
-                } else {
-                    f.listed
-                        .partition_point(|&n| n < i)
-                        .checked_sub(1)
-                        .and_then(|p| f.listed.get(p))
-                };
-                if let Some(&n) = j {
+            FileAction::NextFile(delta) if delta > 0 => f.advance_after(i, false),
+            FileAction::NextFile(_) => {
+                if let Some(&n) = f.listed[..f.listed.partition_point(|&n| n < i)].last() {
                     f.jump(n);
-                } else if delta > 0 && f.load.more {
-                    self.fetch_section(Section::Files, true, w, cx);
                 }
             }
             FileAction::Viewed(index) => {
@@ -197,13 +196,9 @@ impl Vetvi {
                 if now && i == index {
                     f.next_unread();
                 }
-                let needs_more = f.load.more && f.viewed_count() == f.items.len();
                 let marks = f.viewed.clone();
                 self.hub.marks.insert(key.clone(), marks);
                 self.checkpoint(&key, cx);
-                if needs_more {
-                    self.fetch_section(Section::Files, true, w, cx);
-                }
             }
             FileAction::Unread => {
                 f.unread = !f.unread;
@@ -213,6 +208,7 @@ impl Vetvi {
                 }
             }
             FileAction::NextUnread => f.next_unread(),
+            FileAction::StopPaging => {}
             FileAction::Updates => f.toggle_updates(),
             FileAction::Missing => {
                 if let Some(names) = f.missing_paths() {
@@ -347,6 +343,7 @@ impl Vetvi {
                 }
                 return true;
             }
+            "escape" if f.paging() => FileAction::StopPaging,
             "escape" if f.thread.is_some() => FileAction::CloseThread,
             "escape" if f.find.is_some() => FileAction::CloseFind,
             "escape" => {

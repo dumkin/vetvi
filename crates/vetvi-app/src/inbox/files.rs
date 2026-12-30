@@ -23,6 +23,7 @@ pub enum FileAction {
     Find,
     CloseFind,
     NextMatch(bool),
+    StopPaging,
     Case,
     ChangesOnly,
     Jump(usize),
@@ -89,6 +90,7 @@ pub struct Files {
     pub by_file: HashMap<usize, Vec<usize>>,
     pub outside_patch: bool,
     seek: Option<usize>,
+    advance: Option<(usize, bool)>,
     pub(super) draft_target: Option<vetvi_forge::Anchor>,
     pub message: Option<&'static str>,
     pub code: UniformListScrollHandle,
@@ -261,6 +263,9 @@ impl Files {
             self.reveal_result();
         }
         self.reveal_draft();
+        if let Some((from, unread)) = self.advance.take() {
+            self.advance_after(from, unread);
+        }
     }
 
     fn restore(&self, key: FileRow) -> usize {
@@ -308,17 +313,33 @@ impl Files {
         }
     }
 
+    pub fn paging(&self) -> bool {
+        self.advance.is_some() || self.find.as_ref().is_some_and(|f| f.paging())
+    }
+
+    fn stop_paging(&mut self) {
+        self.advance = None;
+        if let Some(f) = &mut self.find {
+            f.stop_paging();
+        }
+    }
+
     fn next_unread(&mut self) {
-        let active = self.active();
+        self.advance_after(self.active(), true);
+    }
+
+    /// A command issued on the last row survives pagination. Do not wrap
+    /// to an earlier unread file while the next page is still unknown.
+    fn advance_after(&mut self, active: usize, unread: bool) {
         let (before, after) = self
             .listed
             .split_at(self.listed.partition_point(|i| *i <= active));
-        if let Some(next) = after
-            .iter()
-            .chain(before)
-            .copied()
-            .find(|&n| !self.viewed.contains(&self.items[n].id))
-        {
+        let eligible = |n: &&usize| !unread || !self.viewed.contains(&self.items[**n].id);
+        if let Some(&next) = after.iter().find(eligible) {
+            self.jump(next);
+        } else if self.load.more {
+            self.advance = Some((active, unread));
+        } else if unread && let Some(&next) = before.iter().find(eligible) {
             self.jump(next);
         }
     }

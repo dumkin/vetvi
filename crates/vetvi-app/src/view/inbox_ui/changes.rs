@@ -331,7 +331,22 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
             &f.tree,
             c,
         ))
-        .child(activity::progress(&f.load, c, cx).px_2());
+        .when(f.paging() && f.load.error.is_none(), |v| {
+            v.child(
+                line()
+                    .px_2()
+                    .gap_1()
+                    .child(txt("Looking ahead…").flex_1().text_color(rgb(c.muted)))
+                    .child(
+                        command("stop-looking", F::StopPaging, "Stop after this page", c, cx)
+                            .text_color(rgb(c.link))
+                            .child("Stop"),
+                    ),
+            )
+        })
+        .when(!f.paging() || f.load.error.is_some(), |v| {
+            v.child(activity::progress(&f.load, c, cx).px_2())
+        });
     if f.items.len() > 1 {
         panel = panel.child(
             line()
@@ -581,7 +596,7 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                     command(
                         "find-next",
                         F::NextMatch(false),
-                        "Next match · Enter",
+                        "Next match, including later files · Enter",
                         c,
                         cx,
                     )

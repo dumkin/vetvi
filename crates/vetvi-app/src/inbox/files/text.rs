@@ -5,6 +5,7 @@ use source::{Selection, Site};
 
 impl Files {
     pub(in crate::inbox) fn locate_draft(&mut self, anchor: &vetvi_forge::Anchor) {
+        self.stop_paging();
         self.thread = None;
         self.seek = None;
         self.reveal_hit = false;
@@ -78,6 +79,7 @@ impl Files {
     }
 
     pub fn press(&mut self, row: usize, right: bool, site: Site, e: &MouseDownEvent) {
+        self.stop_paging();
         let Some(cell) = self.rows.get(row) else {
             return;
         };

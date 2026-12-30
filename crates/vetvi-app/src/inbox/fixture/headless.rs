@@ -392,6 +392,58 @@ fn search_can_jump_into_a_folded_file_and_select_original_spans(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn navigation_continues_past_the_last_loaded_file_without_a_second_press(cx: &mut TestAppContext) {
+    use crate::inbox::FileAction;
+    let mut ui = Screen::new(cx, 1170.);
+    ui.click("review-open-0");
+    let ticket = ui.read(|s| {
+        s.active_source()
+            .unwrap()
+            .space
+            .project
+            .ticket(Kind::Request, 99)
+            .unwrap()
+    });
+    ui.action(Action::Select(ticket));
+    ui.action(Action::Show(Section::Files));
+    for cmd in ["n", "v", "enter"] {
+        if cmd != "n" {
+            ui.cx.update(|_, cx| {
+                ui.app.update(cx, |s, _| {
+                    s.hosted_item_mut().unwrap().files = Default::default();
+                })
+            });
+            ui.action(Action::Show(Section::Files));
+        }
+        ui.action(Action::Files(FileAction::Jump(39)));
+        ui.read(|s| {
+            let f = &s.hosted_item().unwrap().files;
+            assert!(f.load.more);
+            assert_eq!(f.active(), 39);
+        });
+        if cmd == "enter" {
+            ui.click("find-code");
+            ui.cx.simulate_input("still available");
+            ui.flush();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(120));
+            ui.flush();
+        }
+        ui.press(cmd);
+        ui.flush();
+        ui.read(|s| {
+            let f = &s.hosted_item().unwrap().files;
+            assert_eq!(f.active(), 40, "command {cmd}, {:?}", f.load.error);
+            assert!(!f.paging());
+            if cmd == "enter" {
+                let find = f.find.as_ref().unwrap();
+                assert_eq!(find.visible(40, 3, 0..120).1, Some(0));
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn view_code_reaches_a_later_page_and_reopens_folded_files(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 980.);
     ui.click("review-open-0");

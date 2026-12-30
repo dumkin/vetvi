@@ -7,6 +7,9 @@ pub struct Find {
     pub case: bool,
     pub changes_only: bool,
     matches: Vec<Hit>,
+    scanned: usize,
+    target: Option<usize>,
+    reveal_first: bool,
     current: usize,
     task: Option<Task<()>>,
     serial: u64,
@@ -60,11 +63,27 @@ impl Find {
             case: false,
             changes_only: false,
             matches: Vec::new(),
+            scanned: 0,
+            target: None,
+            reveal_first: false,
             current: 0,
             task: None,
             serial: 0,
             error: None,
         }
+    }
+
+    pub(super) fn paging(&self) -> bool {
+        self.target.is_some()
+    }
+
+    pub(super) fn needs_page(&self) -> bool {
+        self.paging() && self.task.is_none() && self.error.is_none()
+    }
+
+    pub(super) fn stop_paging(&mut self) {
+        self.target = None;
+        self.reveal_first = false;
     }
 
     pub fn status(&self, more: bool, cx: &App) -> String {
@@ -74,7 +93,7 @@ impl Find {
         if let Some(e) = self.error {
             return e.into();
         }
-        if self.task.is_some() {
+        if self.task.is_some() || self.paging() {
             return "Searching…".into();
         }
         match self.matches.len() {
@@ -113,6 +132,7 @@ impl Files {
             return;
         };
         self.seek = None;
+        self.advance = None;
         self.draft_target = None;
         if self.collapsed.remove(&hit.file) {
             self.invalidate();
@@ -158,6 +178,7 @@ impl Vetvi {
             return;
         };
         let f = &mut r.files;
+        f.advance = None;
         if matches!(op, FileAction::CloseFind) {
             f.find = None;
             self.focus.focus(w, cx);
@@ -182,7 +203,15 @@ impl Vetvi {
         match op {
             FileAction::NextMatch(previous) => {
                 let count = find.matches.len();
-                if count > 0 {
+                if f.load.more
+                    && count < CAP
+                    && find.error.is_none()
+                    && !find.input.read(cx).value().is_empty()
+                    && (count == 0 || (!previous && find.current + 1 == count))
+                {
+                    find.target = Some(count);
+                } else if count > 0 {
+                    find.stop_paging();
                     find.current = (find.current + if previous { count - 1 } else { 1 }) % count;
                     f.visit_result();
                 }
@@ -226,8 +255,12 @@ impl Vetvi {
         find.serial = serial;
         find.error = None;
         if restart {
+            r.files.advance = None;
             find.matches.clear();
             find.current = 0;
+            find.scanned = 0;
+            find.target = None;
+            find.reveal_first = true;
         }
         let query = find.input.read(cx).value().to_string();
         if query.is_empty() {
@@ -236,7 +269,9 @@ impl Vetvi {
         }
         let case = find.case;
         let changes = find.changes_only;
-        let files = r.files.items.clone();
+        let offset = find.scanned;
+        let files = r.files.items[offset..].to_vec();
+        let end = offset + files.len();
         let space = space.clone();
         find.task = Some(cx.spawn(async move |this, cx| {
             if restart {
@@ -256,15 +291,34 @@ impl Vetvi {
                 };
                 search.task = None;
                 match found {
-                    Ok(matches) => {
-                        let first = search.matches.is_empty();
-                        search.current = search.current.min(matches.len().saturating_sub(1));
-                        search.matches = matches;
-                        if first {
+                    Ok(mut matches) => {
+                        search.scanned = end;
+                        matches.truncate(CAP.saturating_sub(search.matches.len()));
+                        for hit in &mut matches {
+                            hit.file += offset;
+                        }
+                        search.matches.extend(matches);
+                        if let Some(target) = search.target {
+                            if target >= search.matches.len() && r.files.load.more {
+                                cx.notify();
+                                return;
+                            }
+                            search.stop_paging();
+                            search.current = if target < search.matches.len() {
+                                target
+                            } else {
+                                0
+                            };
+                            r.files.visit_result();
+                        } else if search.reveal_first && !search.matches.is_empty() {
+                            search.reveal_first = false;
                             r.files.visit_result();
                         }
                     }
-                    Err(e) => search.error = Some(e),
+                    Err(e) => {
+                        search.error = Some(e);
+                        search.stop_paging();
+                    }
                 }
                 cx.notify();
             });
