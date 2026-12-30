@@ -15,8 +15,13 @@ pub struct Diff {
     pub hunks: Vec<usize>,
     pub split_hunks: Vec<usize>,
 }
-fn start(s: &str) -> Option<usize> {
-    s.get(1..)?.split(',').next()?.parse().ok()
+/// First old and new line numbers of a unified hunk, including zero starts
+/// for an empty side. Combined merge hunks have a different header.
+pub fn hunk_start(line: &str) -> Option<(usize, usize)> {
+    let (old, new) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new, _) = new.split_once(' ')?;
+    let start = |s: &str| s.split(',').next()?.parse::<usize>().ok();
+    Some((start(old)?, start(new)?))
 }
 impl Diff {
     pub fn parse(text: &str) -> Self {
@@ -32,14 +37,8 @@ impl Diff {
                 offset,
                 text: raw.to_string(),
             };
-            if let Some(header) = raw.strip_prefix("@@ -") {
-                let Some((a, b)) = header.split_once(" +") else {
-                    continue;
-                };
-                let Some((b, _)) = b.split_once(' ') else {
-                    continue;
-                };
-                let (Some(l), Some(r)) = (start(&format!("-{a}")), start(&format!("+{b}"))) else {
+            if raw.starts_with("@@ -") {
+                let Some((l, r)) = hunk_start(raw) else {
                     continue;
                 };
                 old = l;
@@ -120,6 +119,15 @@ impl Diff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unified_coordinates_work_without_a_file_header() {
+        assert_eq!(hunk_start("@@ -0,0 +1,42 @@"), Some((0, 1)));
+        assert_eq!(hunk_start("@@ -35 +42 @@ fn"), Some((35, 42)));
+        assert_eq!(hunk_start("@@@ -1 -3 +4 @@@"), None);
+        assert_eq!(hunk_start("@@ -missing +7 @@"), None);
+        assert_eq!(hunk_start("+@@ -4 +4 @@"), None);
+    }
+
     #[test]
     fn align_and_number() {
         let d = Diff::parse(
