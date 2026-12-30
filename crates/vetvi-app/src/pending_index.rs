@@ -323,6 +323,16 @@ impl Tab {
             .filter(|p| p.visible(self, tree))
     }
 
+    pub(super) fn visible_projected_item(&self, i: usize, tree: bool) -> Option<&FileItem> {
+        let p = self.projection(tree)?;
+        let item = p.items.get(i)?;
+        p.explorer
+            .files
+            .iter()
+            .any(|row| matches!(row, FileRow::File(index, _) if *index == i))
+            .then_some(item)
+    }
+
     pub fn displayed_files(&self, tree: bool) -> (&Explorer, &[FileItem]) {
         match self.projection(tree) {
             Some(p) => (&p.explorer, &p.items),
@@ -818,6 +828,75 @@ mod tests {
         assert!(!t.pick_pending(false, usize::MAX, 0, true));
         assert!(t.pick_pending(false, 2, 1, false));
         assert_eq!(t.preview_item(false).unwrap().mode, Some(Mode::Staged));
+    }
+
+    #[test]
+    fn distinct_row_clicks_from_one_frame_keep_their_original_files() {
+        use super::{FileRow, commands::FileTarget};
+        for tree in [false, true] {
+            for stage in [false, true] {
+                let mut t = working(&if stage {
+                    [
+                        ('.', 'M', "dir/a"),
+                        ('.', 'D', "dir/b"),
+                        ('.', 'M', "dir/c"),
+                        ('.', 'M', "dir/d"),
+                        ('?', '?', "dir/e"),
+                    ]
+                } else {
+                    [
+                        ('M', '.', "dir/a"),
+                        ('D', '.', "dir/b"),
+                        ('M', '.', "dir/c"),
+                        ('M', '.', "dir/d"),
+                        ('A', '.', "dir/e"),
+                    ]
+                });
+                t.build_files(tree);
+                let buttons = t
+                    .explorer
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pos, row)| {
+                        let FileRow::File(i, _) = row else {
+                            return None;
+                        };
+                        Some((FileTarget::new(pos, *i, 17, &t.files[*i]), *i))
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(buttons.len(), 5);
+                let paths = vec!["dir/a".into()];
+                let op = if stage {
+                    Op::Stage(paths)
+                } else {
+                    Op::Unstage(paths)
+                };
+                let mut p = PendingIndex::new(&t, &op, tree).unwrap();
+                p.input_revision = Some(11);
+                t.pending_index = Some(p);
+                let mut shifted = 0;
+                for (button, i) in &buttons {
+                    assert!(button.index_target(&t, tree, 18).is_none());
+                    if t.files[*i].path != "dir/a" {
+                        shifted += usize::from(!matches!(
+                            t.displayed_files(tree).0.files.get(button.pos),
+                            Some(FileRow::File(row, _)) if row == i
+                        ));
+                        let target = button.index_target(&t, tree, 17).unwrap();
+                        assert_eq!(target, *i);
+                        assert!(t.enqueue(target, tree, Some(12)).is_none());
+                        t.enqueue(target, tree, Some(11)).unwrap();
+                    }
+                    // A repeated click on the same old button must not move its neighbor.
+                    assert!(button.index_target(&t, tree, 17).is_none());
+                }
+                assert!(shifted > 0);
+                let queued = &t.pending_index.as_ref().unwrap().queued;
+                assert_eq!(queued.len(), 4);
+                assert_eq!(t.displayed_files(tree).0.staged, if stage { 5 } else { 0 });
+            }
+        }
     }
 
     #[test]

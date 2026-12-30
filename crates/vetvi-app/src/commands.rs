@@ -1689,7 +1689,7 @@ impl Vetvi {
                 cx.notify();
             }
             Action::IndexFile(target) => {
-                let Some(i) = target.displayed(&self.t, self.tree, self.review_seq) else {
+                let Some(i) = target.index_target(&self.t, self.tree, self.review_seq) else {
                     self.writes
                         .record_click(self.seq, Err(diagnostics::Rejected::StaleRow));
                     return;

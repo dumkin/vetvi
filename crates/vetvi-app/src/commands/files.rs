@@ -162,6 +162,18 @@ impl FileTarget {
         (self.review == review && items.get(*i) == Some(&self.item)).then_some(*i)
     }
 
+    /// Two clicks on distinct buttons can arrive from the same frame. The
+    /// first move shifts the second row, but the pending projection keeps
+    /// its source indices. Never substitute the new occupant of the row.
+    pub(crate) fn index_target(&self, tab: &Tab, tree: bool, review: u64) -> Option<usize> {
+        self.displayed(tab, tree, review).or_else(|| {
+            (self.review == review
+                && tab.files.get(self.index) == Some(&self.item)
+                && tab.visible_projected_item(self.index, tree) == Some(&self.item))
+            .then_some(self.index)
+        })
+    }
+
     fn matches(&self, tab: &Tab, review: u64) -> bool {
         review == self.review
             && tab.files.get(self.index) == Some(&self.item)
