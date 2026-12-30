@@ -2231,7 +2231,12 @@ impl Render for Vetvi {
                 main = main.child(history.child(self.graph_view(c, available, cx)));
             }
             if right > 0. {
-                main = main.child(self.inspector(c, right, w.viewport_size().height.into(), cx));
+                // The viewer and inspector share actions such as Continuous
+                // review. Each needs a distinct GPUI and accessibility subtree.
+                main = main.child(
+                    self.inspector(c, right, w.viewport_size().height.into(), cx)
+                        .id("repository-inspector"),
+                );
             }
             if left > 0. {
                 main = main.child(resize::handle(
