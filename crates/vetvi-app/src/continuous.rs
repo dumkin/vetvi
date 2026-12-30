@@ -239,11 +239,17 @@ impl List {
         self.heights.start(self.current) + self.offset
     }
 
-    // Bound the work by the warm page cache, even for very large commits.
+    // Cached offscreen files must not keep the view scrolled past the end
+    // of a much shorter file. Include the trailing row so the presence of
+    // the bar itself can't repeatedly hide and reveal the widest section.
     pub fn columns(&self, tab: usize) -> usize {
-        self.lru
+        let sections = if self.viewport.contains(&self.cursor()) {
+            self.locate(self.viewport.start).0..=self.locate(self.viewport.end).0
+        } else {
+            self.current..=self.current
+        };
+        self.sections[sections]
             .iter()
-            .map(|&i| &self.sections[i])
             .filter(|section| !section.collapsed)
             .filter_map(|section| section.page.as_ref())
             .map(|page| page.metrics.width(tab))
@@ -614,6 +620,7 @@ impl Vetvi {
             return;
         };
         list.row_height = height;
+        let changed_view = list.viewport != range;
         if !range.contains(&list.cursor()) {
             let (i, offset) = list.locate(range.start);
             list.jump_slot = None;
@@ -621,6 +628,7 @@ impl Vetvi {
             list.offset = offset;
             let file = list.sections[i].file;
             if self.t.file != file {
+                self.t.pan = 0;
                 self.t.file = file;
                 self.t.show_file(self.tree);
                 cx.notify();
@@ -629,7 +637,11 @@ impl Vetvi {
         let Some(list) = self.t.reader.continuous.as_mut() else {
             return;
         };
-        let Some(section) = list.request(range) else {
+        let request = list.request(range);
+        if changed_view && self.t.reader.columns != list.columns(self.prefs.tab) {
+            cx.notify();
+        }
+        let Some(section) = request else {
             return;
         };
         let index = list.sections[section].file;
@@ -760,6 +772,7 @@ impl Vetvi {
         item.collapsed = !item.collapsed;
         let count = if item.collapsed { 1 } else { item.height };
         list.resize(section, count);
+        self.t.pan = 0;
         self.t.file = list.go(section, 0, ScrollStrategy::Nearest);
         self.t.focus = Focus::Diff;
         self.t.show_file(self.tree);
@@ -774,6 +787,7 @@ impl Vetvi {
             (!files && !matches!(delta, isize::MIN | isize::MAX) && delta.unsigned_abs() > 1)
                 .then(|| list.visible_slot())
                 .flatten();
+        let previous = list.current;
         self.t.file = if files {
             let i = list
                 .current
@@ -784,6 +798,9 @@ impl Vetvi {
             let (i, offset) = list.locate(list.cursor().saturating_add_signed(delta));
             list.go(i, offset, ScrollStrategy::Nearest)
         };
+        if files || previous != list.current {
+            self.t.pan = 0;
+        }
         if let Some(slot) = slot {
             list.align(slot);
         }
@@ -795,6 +812,7 @@ impl Vetvi {
             && let Some(i) = list.sections.iter().position(|s| s.file == file)
         {
             self.t.file = list.go(i, 0, ScrollStrategy::Top);
+            self.t.pan = 0;
             self.t.focus = Focus::Files;
             self.t.show_file(self.tree);
         }
@@ -957,7 +975,16 @@ mod tests {
         list.sections[0].collapsed = true;
         assert_eq!(list.columns(8), 0);
         list.sections[0].collapsed = false;
-        for i in 1..=CACHE_PAGES {
+        list.install(1, Page::prepare(patch(EDIT), file(), false));
+        let second = list.heights.start(1);
+        list.viewport = 0..second + 3;
+        assert!(list.columns(8) > 120);
+        list.go(1, 0, ScrollStrategy::Top);
+        list.viewport = second..second + 3;
+        assert!(list.columns(8) < 120);
+        list.go(0, 0, ScrollStrategy::Top);
+        assert!(list.columns(8) > 120);
+        for i in 2..=CACHE_PAGES {
             list.install(i, Page::message("Binary file"));
         }
         assert_eq!(list.columns(8), 0);
