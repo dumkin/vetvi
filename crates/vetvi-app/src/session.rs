@@ -367,6 +367,8 @@ impl Vetvi {
         self.t.loading = true;
         self.t.undo_status = None;
         let recent = std::mem::take(&mut self.t.recent_commits);
+        let previous_walk = self.t.history.verified.take();
+        self.t.history.immutable = false;
         self.t.recent_patches = Default::default();
         self.t.activate_pending = false;
         self.t.nav.loaded = 0;
@@ -440,11 +442,20 @@ impl Vetvi {
                     profile::identity(&loc)? == key,
                     "Repository identity changed. Reopen it to review trust."
                 );
-                read::discover_trusted(&loc)
+                let repo = read::discover_trusted(&loc)?;
+                // Local reads already disable replacement objects. Shallow
+                // boundaries and grafts can still alter an immutable walk.
+                let immutable = !repo.shallow
+                    && !repo
+                        .common_dir
+                        .join("info/grafts")
+                        .try_exists()
+                        .unwrap_or(true);
+                Ok((repo, immutable))
             },
             move |s, res, w, cx| {
                 let switched = s.t.switched.take();
-                let repo = match res {
+                let (repo, immutable) = match res {
                     Ok(r) => {
                         s.t.health.repository = None;
                         r
@@ -463,6 +474,7 @@ impl Vetvi {
                     s.t.work.clear();
                 }
                 trace_load("discovered");
+                s.t.history.immutable = immutable;
                 if s.t
                     .repo
                     .as_ref()
@@ -475,10 +487,11 @@ impl Vetvi {
                         // the destination name agree with the completed switch.
                         if let Some(old) = &s.t.repo
                             && !old.shallow
-                            && !repo.shallow
+                            && immutable
                             && let (Some(from), Some(to)) = (&old.head, &repo.head)
                         {
                             s.t.recent_commits = recent.checkout_tips(from, to);
+                            s.t.history.verified = previous_walk;
                         }
                         if let (Some(d), Some(c)) = (&s.t.detail, &s.t.comparison)
                             && repo.head.as_ref() == Some(&d.commit.oid)
@@ -906,7 +919,7 @@ impl Vetvi {
         }
     }
 
-    pub fn start_graph(&mut self, w: &Window, cx: &mut Context<Self>) {
+    pub fn start_graph(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         trace_load("history");
         std::mem::take(&mut self.reads.history).cancel();
         self.t.history.search = None;
@@ -916,14 +929,30 @@ impl Vetvi {
         self.t.stream = None;
         self.t.retire = None;
         self.t.reserve = None;
-        self.t.more = false;
-        if !std::mem::take(&mut self.t.nav.retarget)
-            && self.t.target.is_none()
-            && !self.t.oid().is_empty()
-        {
+        let retarget = std::mem::take(&mut self.t.nav.retarget);
+        if !retarget && self.t.target.is_none() && !self.t.oid().is_empty() {
             self.t.target = Some(self.t.oid());
         }
         let walk = self.t.walk_spec();
+        // Only a confirmed local switch carries the prior verified walk
+        // across reload. All refs, worktrees and stashes have arrived.
+        // Preserve the loaded prefix and replay it on demand for paging.
+        if self.preview && retarget && self.t.can_keep_history(&walk) {
+            self.preview = false;
+            self.t.loading = false;
+            self.t.selection = None;
+            self.t.hover_node = None;
+            let sidebar = self.t.focus == Focus::Refs;
+            self.append_rows(Vec::new(), w, cx, true);
+            if sidebar {
+                self.t.focus = Focus::Refs;
+            }
+            trace_load("history_reused");
+            trace_load("verified");
+            return;
+        }
+        self.t.history.verified = None;
+        self.t.more = false;
         let page_size = self.prefs.page;
         self.read_worker(
             &self.reads.history,
@@ -934,7 +963,7 @@ impl Vetvi {
                 trace_load("walk");
                 let batch = h.page(page_size)?;
                 trace_load("page");
-                Ok((h, batch))
+                Ok((h, batch, walk))
             },
             move |s, r, w, cx| {
                 if generation != s.t.nav.generation {
@@ -942,7 +971,7 @@ impl Vetvi {
                 }
                 s.t.loading = false;
                 match r {
-                    Ok((stream, batch)) => {
+                    Ok((stream, batch, walk)) => {
                         s.preview = false;
                         s.t.health.history = None;
                         if s.t.solo.is_none()
@@ -965,6 +994,9 @@ impl Vetvi {
                         }
                         s.t.history.first = batch.first().map(|c| c.oid.clone());
                         s.t.replace_window(Default::default());
+                        if s.t.history.immutable && s.t.solo.is_none() && s.t.hidden.is_empty() {
+                            s.t.history.verified = Some(walk);
+                        }
                         let sidebar = s.t.focus == Focus::Refs;
                         s.append(stream, batch, w, cx, true);
                         trace_load("verified");
@@ -1059,6 +1091,7 @@ impl Vetvi {
                 match r {
                     Ok((stream, batch)) => s.append(stream, batch, w, cx, false),
                     Err(e) => {
+                        s.t.history.verified = None;
                         s.t.more = false;
                         s.message = e.to_string();
                     }

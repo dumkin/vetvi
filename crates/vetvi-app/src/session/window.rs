@@ -3,6 +3,10 @@ use super::*;
 #[derive(Default)]
 pub struct HistoryView {
     pub start: read::HistoryStart,
+    // Only set by a successful, live first page. Disk previews and
+    // windows positioned by a jump cannot validate a checkout.
+    pub(super) verified: Option<read::HistorySpec>,
+    pub(super) immutable: bool,
     pub first: Option<String>,
     pub(super) search: Option<Locate>,
     // An explicit jump supersedes an open review only once it succeeds.
@@ -81,14 +85,35 @@ impl Tab {
         }
     }
     pub(super) fn walk_spec(&self) -> read::HistorySpec {
+        let mut tips = self.history_roots();
+        // Date order should not shuffle simultaneous commits each time
+        // HEAD moves between existing branches. Use exactly this order
+        // for the first page, replays and long-distance jumps.
+        if !self.topo {
+            tips.sort_unstable();
+            tips.dedup();
+        }
         read::HistorySpec {
             root: self.path.clone(),
             topo: self.topo,
-            tips: self.history_roots(),
+            tips,
             stashes: self.visible_stashes().map(|v| v.oid.clone()).collect(),
         }
     }
+    pub(super) fn can_keep_history(&self, walk: &read::HistorySpec) -> bool {
+        self.history.immutable
+            && self.history.verified.as_ref() == Some(walk)
+            && self.health.history.is_none()
+            && !self.commits.is_empty()
+            && self.solo.is_none()
+            && self.hidden.is_empty()
+            && !matches!(self.request, Some(Review::Selection { .. }))
+            && self
+                .head()
+                .is_some_and(|id| self.graph.positions.contains_key(&id))
+    }
     pub(super) fn replace_window(&mut self, start: read::HistoryStart) {
+        self.history.verified = None;
         self.history.start = start;
         self.retire = None;
         self.reserve = None;
@@ -174,6 +199,75 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Review, Tab, visible_slot};
+    use crate::read;
+
+    #[test]
+    fn checkout_keeps_only_an_identical_verified_walk_with_a_loaded_destination() {
+        let mut tab = Tab {
+            repo: Some(read::Repo {
+                root: "repo".into(),
+                git_dir: "repo/.git".into(),
+                common_dir: "repo/.git".into(),
+                bare: false,
+                head: Some("aa".into()),
+                branch: Some("main".into()),
+                object_format: "sha1".into(),
+                shallow: false,
+                index: "repo/.git/index".into(),
+            }),
+            ..Default::default()
+        };
+        for (name, oid) in [("main", "aa"), ("topic", "bb")] {
+            tab.refs.push(read::Reference {
+                name: name.into(),
+                full_name: format!("refs/heads/{name}"),
+                raw_name: format!("refs/heads/{name}").into_bytes(),
+                kind: read::RefKind::Local,
+                oid: oid.into(),
+                object_oid: oid.into(),
+                object_type: "commit".into(),
+                upstream: None,
+                worktree: None,
+                symbolic: None,
+            });
+        }
+        tab.history.immutable = true;
+        tab.history.verified = Some(tab.walk_spec());
+        let repo = tab.repo.as_mut().unwrap();
+        repo.head = Some("bb".into());
+        repo.branch = Some("topic".into());
+        tab.refs.reverse();
+        assert!(!tab.can_keep_history(&tab.walk_spec()));
+        tab.graph.append("bb", &[]);
+        tab.commits.push(read::Commit {
+            oid: "bb".into(),
+            parents: vec![],
+            author: String::new(),
+            avatar_key: None,
+            date: String::new(),
+            subject: "topic".into(),
+            preview: None,
+        });
+        assert!(tab.can_keep_history(&tab.walk_spec()));
+        tab.history.immutable = false;
+        assert!(!tab.can_keep_history(&tab.walk_spec()));
+        tab.history.immutable = true;
+        tab.topo = true;
+        assert!(!tab.can_keep_history(&tab.walk_spec()));
+        tab.topo = false;
+        tab.refs[1].oid = "cc".into();
+        assert!(!tab.can_keep_history(&tab.walk_spec()));
+        tab.refs[1].oid = "aa".into();
+        tab.stashes.push(read::Stash {
+            name: "stash@{0}".into(),
+            oid: "aa".into(),
+            subject: "WIP".into(),
+        });
+        assert!(!tab.can_keep_history(&tab.walk_spec()));
+        tab.stashes.clear();
+        tab.replace_window(Default::default());
+        assert!(tab.history.verified.is_none());
+    }
 
     #[test]
     fn order_change_keeps_the_visible_slot_and_matching_merge_parent() {

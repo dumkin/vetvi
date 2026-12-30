@@ -650,7 +650,7 @@ impl Vetvi {
             )
         }
     }
-    pub fn nav_loaded(&mut self, flag: u8, w: &Window, cx: &mut Context<Self>) {
+    pub fn nav_loaded(&mut self, flag: u8, w: &mut Window, cx: &mut Context<Self>) {
         self.t.nav.loaded |= flag;
         // Entries and graph labels are indices into worker-owned snapshots.
         // Never leave stale indices renderable while another worker is pending.

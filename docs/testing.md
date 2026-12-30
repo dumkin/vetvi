@@ -126,6 +126,7 @@ Use separate disposable copies of the same repository. Prepare two local branche
 2. Time the gesture through the first observation of the expected symbolic HEAD. Record the polling interval and input delivery time. Verify the tip, index and five files independently. Track any extra confirmation as a separate gesture. Check that local edits survive every round trip.
 3. Check the first visible toolbar, graph, sidebar and inspector state after the switch. Distinguish capture time from the moment a frame reached the monitor. A successful switch can precede Undo availability and the end of the refresh.
 4. Filter **Logs → Diagnostics** by `Switch`. With `VETVI_FRAME_TRACE=1`, compare `checkout_started`, `checkout_tip` (the worker confirmed the local tip), `switched` (the view accepted it), `checkout_applied` and the next `verified` and `status_accepted` events. A review or failed attempt has a separate marker. Keep these timings separate from the wall time of the gesture.
+5. In date order, alternate between two visible local tips and check for `history_reused` followed by `verified`. Scroll beyond the loaded rows and check the page boundary. Repeat after moving another branch tip and with a filter active. Expect a fresh `walk` and `page` for changed inputs. A paused history process can spend time waiting for the reader, so its lifetime alone cannot measure checkout latency.
 
 ### Staging latency on Windows
 

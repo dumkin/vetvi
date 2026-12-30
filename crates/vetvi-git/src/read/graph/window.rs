@@ -10,6 +10,7 @@ use std::{
     path::PathBuf,
 };
 
+#[derive(PartialEq, Eq)]
 pub struct HistorySpec {
     pub root: PathBuf,
     pub topo: bool,
