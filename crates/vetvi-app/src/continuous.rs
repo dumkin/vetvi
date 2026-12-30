@@ -170,6 +170,12 @@ impl Page {
         page
     }
 
+    /// A wide neighboring file must never scroll this section entirely
+    /// offscreen. Keep a common offset only as far as each file allows.
+    pub fn pan(&self, requested: usize, capacity: usize, tab: usize) -> usize {
+        requested.min(self.metrics.width(tab).saturating_sub(capacity))
+    }
+
     fn rows(&self) -> usize {
         1 + self.diff.lines.len() + usize::from(!self.note.is_empty())
     }
@@ -1350,6 +1356,9 @@ mod tests {
         let sample = EDIT.replace("-a\n+b", &format!("-{old}\n+{new}"));
         let page = Page::prepare(patch(&sample), file(), false);
         assert_eq!(&old[page.metrics.changes[&1][0].clone()], "old");
+        assert_eq!(page.pan(100, 80, 4), source::columns(&new, 4) - 80);
+        assert_eq!(page.pan(12, 80, 4), 12);
+        assert_eq!(page.pan(100, 240, 4), 0);
         list.install(0, page);
         for tab in [2, 4, 8] {
             assert_eq!(list.columns(tab), source::columns(&new, tab));

@@ -49,6 +49,8 @@ pub(crate) struct Reader {
     dragging: bool,
     scroll: Option<Task<()>>,
     pub columns: usize,
+    /// Number of visible code columns after accounting for gutters.
+    pub capacity: usize,
     pub limit: usize,
     slider: Option<(Pixels, usize, f32)>,
 }

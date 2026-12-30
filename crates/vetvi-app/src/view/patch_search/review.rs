@@ -380,10 +380,8 @@ impl Vetvi {
             let raw = source::body(line);
             let col = source::columns(&raw[..hit.selection.anchor.byte], self.prefs.tab);
             let end = source::columns(&raw[..hit.selection.head.byte], self.prefs.tab);
-            let width = self.t.reader.columns;
-            if end > width {
-                pan = col.saturating_sub(width / 4);
-            }
+            let prior = if index == list.current { self.t.pan } else { 0 };
+            pan = reveal_columns(prior, self.t.reader.capacity, col..end);
             offset = row + 1;
         }
         self.t.pan = pan;

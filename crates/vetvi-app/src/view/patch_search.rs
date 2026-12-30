@@ -8,6 +8,17 @@ mod review;
 const MAX: usize = 10_000;
 const QUERY_LIMIT: usize = 1024;
 
+// A result in a wide file may be outside the viewport even when the
+// entire line is already cached. Leave space on the left when possible.
+fn reveal_columns(pan: usize, capacity: usize, hit: Range<usize>) -> usize {
+    if pan <= hit.start && hit.end <= pan.saturating_add(capacity) {
+        pan
+    } else {
+        hit.start
+            .saturating_sub((capacity / 4).min(capacity.saturating_sub(hit.len())))
+    }
+}
+
 #[derive(Default)]
 struct Matches {
     hits: Vec<Selection>,
@@ -262,11 +273,7 @@ impl Vetvi {
         {
             let column = source::columns(&text[..hit.anchor.byte], self.prefs.tab);
             let end = source::columns(&text[..hit.head.byte], self.prefs.tab);
-            if column < t.pan || end > t.pan + t.reader.columns {
-                t.pan = column
-                    .saturating_sub(t.reader.columns / 4)
-                    .min(t.reader.limit);
-            }
+            t.pan = reveal_columns(t.pan, t.reader.capacity, column..end).min(t.reader.limit);
         }
         t.code.scroll_to_item(
             t.reader
@@ -434,6 +441,15 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Diff, MAX, lookup};
+
+    #[test]
+    fn horizontal_find_keeps_a_visible_match_and_reveals_the_end_of_long_lines() {
+        assert_eq!(super::reveal_columns(10, 80, 20..50), 10);
+        assert_eq!(super::reveal_columns(90, 80, 3..8), 0);
+        assert_eq!(super::reveal_columns(0, 80, 140..145), 120);
+        assert_eq!(super::reveal_columns(0, 80, 140..215), 135);
+        assert_eq!(super::reveal_columns(0, 80, 140..501), 140);
+    }
 
     #[test]
     fn searches_both_versions_once_and_can_revisit_each_match_in_a_line() {

@@ -338,7 +338,10 @@ impl Vetvi {
         } else {
             source::body(code)
         };
-        let mut rendered = source::DisplayLine::new(raw, self.t.pan, self.prefs.tab);
+        let pan = page.map_or(0, |p| {
+            p.pan(self.t.pan, self.t.reader.capacity, self.prefs.tab)
+        });
+        let mut rendered = source::DisplayLine::new(raw, pan, self.prefs.tab);
         let text = StyledText::new(std::mem::take(&mut rendered.text));
         let hits = self
             .t

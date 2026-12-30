@@ -1077,7 +1077,8 @@ impl Vetvi {
         if let Some(list) = self.t.reader.continuous.as_ref() {
             let columns = list.columns(self.prefs.tab);
             self.t.reader.columns = columns;
-            self.t.reader.limit = columns.saturating_sub(capacity(width - 158.));
+            self.t.reader.capacity = capacity(width - 158.);
+            self.t.reader.limit = columns.saturating_sub(self.t.reader.capacity);
             self.t.pan = self.t.pan.min(self.t.reader.limit);
             return self.continuous_view(width, c, cx);
         }
@@ -1095,6 +1096,7 @@ impl Vetvi {
         };
         let available = available - authors::width(reader.full.as_ref(), width);
         let columns = capacity(available);
+        reader.capacity = columns;
         reader.limit = if self.wrap {
             0
         } else {
