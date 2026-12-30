@@ -965,6 +965,75 @@ pub fn remotes(root: &Path) -> Result<Vec<String>> {
         .map(display)
         .collect())
 }
+
+/// Read remote names and the effective, insteadOf-expanded fetch addresses in
+/// one Git invocation. Do not keep or log raw URLs: they can include secrets.
+/// A push URL is never evidence of where a repository is hosted.
+pub fn discover_remotes(root: &Path, visit: impl FnMut(&str, &str)) -> Result<Vec<String>> {
+    let raw = git(root, ["remote", "-v"])?;
+    match visit_fetch_urls(&raw, visit) {
+        Some(names) => Ok(names),
+        None => remotes(root),
+    }
+}
+
+fn visit_fetch_urls(raw: &[u8], mut visit: impl FnMut(&str, &str)) -> Option<Vec<String>> {
+    let mut names = std::collections::BTreeMap::new();
+    for row in std::str::from_utf8(raw)
+        .ok()?
+        .lines()
+        .filter(|r| !r.is_empty())
+    {
+        let (name, value) = row.split_once('\t')?;
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return None;
+        }
+        let slot = names.entry(name).or_insert(None);
+        let filtered = value
+            .rsplit_once(" (fetch) [")
+            .filter(|(_, filter)| filter.ends_with(']'))
+            .map(|(url, _)| url);
+        if let Some(url) = value.strip_suffix(" (fetch)").or(filtered) {
+            if slot.is_some() {
+                return None;
+            }
+            *slot = Some(url);
+        } else if !value.ends_with(" (push)") {
+            return None;
+        }
+    }
+    let mut result = Vec::with_capacity(names.len());
+    for (name, url) in names {
+        result.push(name.to_string());
+        if let Some(url) = url {
+            visit(name, url);
+        }
+    }
+    Some(result)
+}
+
+#[test]
+fn remote_discovery_ignores_push_targets_and_fails_closed_on_ambiguous_output() {
+    let mut found = Vec::new();
+    let inputs = b"upstream\tgit@github.com:team/app.git (fetch)\nupstream\tgit@github.com:fork/app.git (push)\norigin\t../local (fetch)\norigin\t../local (push)\n";
+    let names = visit_fetch_urls(inputs, |name, url| found.push(format!("{name} {url}"))).unwrap();
+    assert_eq!(names, ["origin", "upstream"]);
+    assert_eq!(
+        found,
+        ["origin ../local", "upstream git@github.com:team/app.git"]
+    );
+    visit_fetch_urls(
+        b"origin\tgit@example.org:a/b (fetch) [blob:none]\n",
+        |_, url| assert_eq!(url, "git@example.org:a/b"),
+    )
+    .unwrap();
+    for bad in [
+        b"origin\tfirst (fetch)\norigin\tsecond (fetch)\n".as_slice(),
+        b"upstream\tvalue (fetch)\ntruncated",
+    ] {
+        assert!(visit_fetch_urls(bad, |_, _| panic!("unexpected URL")).is_none());
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Submodule {
     pub path: String,

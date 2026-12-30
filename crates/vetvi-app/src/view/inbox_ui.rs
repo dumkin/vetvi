@@ -1,0 +1,596 @@
+use super::*;
+use crate::inbox::{Action as Do, Desk, Queue, Reading, Source};
+use vetvi_forge::{Kind, Provider, Scope, State, Summary};
+
+fn control(
+    id: impl Into<ElementId>,
+    action: Do,
+    label: impl Into<SharedString>,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
+    let label = label.into();
+    button(id, Action::Inbox(Box::new(action)), c, cx)
+        .aria_label(label.clone())
+        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+}
+
+fn glyph(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Request => "git-pull-request",
+        Kind::Issue => "circle-dot",
+    }
+}
+
+fn color(state: State, c: Paint) -> u32 {
+    match state {
+        State::Open => c.green,
+        State::Draft => c.muted,
+        State::Closed => c.red,
+        State::Merged => c.link,
+    }
+}
+
+fn date(timestamp: &str) -> String {
+    timestamp.get(..10).unwrap_or(timestamp).to_owned()
+}
+
+fn selected(active: bool, c: Paint, v: Stateful<Div>) -> Stateful<Div> {
+    v.aria_selected(active)
+        .when(active, |v| v.text_color(rgb(c.link)).bg(rgb(c.select)))
+}
+
+fn queue_row(
+    item: &Summary,
+    active: bool,
+    n: usize,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
+    let heading = format!("{} · {}", item.ticket.label(), item.title);
+    let info = if item.state == State::Open {
+        date(&item.updated)
+    } else {
+        item.state.label().to_string()
+    };
+    control(
+        ("review-item", n),
+        Do::Select(item.ticket.clone()),
+        heading,
+        c,
+        cx,
+    )
+    .h(px(60.))
+    .rounded_none()
+    .px_3()
+    .gap_2()
+    .w_full()
+    .aria_selected(active)
+    .border_l_2()
+    .border_color(rgb(if active { c.accent } else { c.panel }))
+    .when(active, |v| v.bg(rgb(c.select)))
+    .child(
+        line()
+            .text_color(rgb(color(item.state, c)))
+            .child(icon(glyph(item.ticket.kind()))),
+    )
+    .child(
+        col()
+            .gap_1()
+            .flex_1()
+            .child(txt(item.title.clone()).font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }))
+            .child(
+                line()
+                    .gap_2()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted))
+                    .child(mono(item.ticket.label()))
+                    .child(txt(format!("@{}", item.author)).flex_1())
+                    .child(txt(info).when(item.state != State::Open, |v| {
+                        v.text_color(rgb(color(item.state, c)))
+                    })),
+            ),
+    )
+}
+
+impl Vetvi {
+    pub(super) fn review_sidebar(&self, c: Paint, cx: &Context<Self>) -> Div {
+        let (Some(source), Some(desk)) = (self.active_source(), self.desk()) else {
+            return div();
+        };
+        let mut section = col()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(c.edge))
+            .py_1()
+            .px_1();
+        let provider = source.space.project.provider();
+        section = section.child(
+            line()
+                .h(px(26.))
+                .gap_1()
+                .child(
+                    control("review-source", Do::Sources, source.label(), c, cx)
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(c.muted))
+                        .text_size(px(12.))
+                        .child(txt(format!("{} · {}", provider.name(), source.remote)).flex_1())
+                        .child(icon("chevron-down")),
+                )
+                .child(
+                    tool(
+                        "settings-2",
+                        if source.login.is_some() {
+                            ""
+                        } else {
+                            "Connect"
+                        },
+                        "Integrations",
+                        c,
+                        cx,
+                    )
+                    .px_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.link)),
+                ),
+        );
+        for kind in [Kind::Request, Kind::Issue] {
+            let queue = desk.list(kind);
+            let title = provider.plural(kind);
+            let hint = if source.login.is_some() {
+                format!("Open {title} · {}", source.label())
+            } else {
+                format!(
+                    "Browse public {} on {}",
+                    title.to_lowercase(),
+                    provider.name()
+                )
+            };
+            let expand = if queue.expanded { "Collapse" } else { "Expand" };
+            section = section.child(
+                line()
+                    .child(
+                        control(
+                            ("review-expand", kind as usize),
+                            Do::Toggle(kind),
+                            format!("{expand} {title}"),
+                            c,
+                            cx,
+                        )
+                        .px_1()
+                        .text_color(rgb(c.muted))
+                        .child(icon(if queue.expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        })),
+                    )
+                    .child(
+                        control(("review-open", kind as usize), Do::Open(kind), hint, c, cx)
+                            .px_1()
+                            .flex_1()
+                            .min_w_0()
+                            .child(icon(glyph(kind)))
+                            .child(txt(title).flex_1())
+                            .child(mono(queue.count()).text_color(rgb(c.link))),
+                    ),
+            );
+            if queue.expanded {
+                for (i, item) in queue.items.iter().take(3).enumerate() {
+                    let label = format!("{} {}", item.ticket.label(), item.title);
+                    section = section.child(
+                        control(
+                            ("recent-review", i + kind as usize * 3),
+                            Do::Select(item.ticket.clone()),
+                            label,
+                            c,
+                            cx,
+                        )
+                        .h(px(25.))
+                        .pl(px(25.))
+                        .text_size(px(12.))
+                        .child(mono(item.ticket.label()).text_color(rgb(c.link)))
+                        .child(txt(item.title.clone()).flex_1()),
+                    );
+                }
+                if queue.items.is_empty() || queue.items.len() > 3 || queue.more {
+                    let caption = if queue.error.is_some() {
+                        "Could not load · Open"
+                    } else if queue.pending.is_some() {
+                        "Loading…"
+                    } else if queue.items.is_empty() {
+                        "View queue"
+                    } else {
+                        "View all"
+                    };
+                    section = section.child(
+                        control(
+                            ("more-reviews", kind as usize),
+                            Do::Open(kind),
+                            caption,
+                            c,
+                            cx,
+                        )
+                        .h(px(23.))
+                        .pl(px(25.))
+                        .text_color(rgb(c.link))
+                        .text_size(px(12.))
+                        .child(caption),
+                    );
+                }
+            }
+        }
+        section
+    }
+
+    pub(super) fn inbox_view(&self, kind: Kind, width: f32, c: Paint, cx: &Context<Self>) -> Div {
+        let (Some(source), Some(desk)) = (self.active_source(), self.desk()) else {
+            return div();
+        };
+        let sidebar = (width * 0.24).clamp(266., 360.);
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(self.queue_view(source, desk, kind, sidebar, c, cx))
+            .child(self.ticket_view(source, desk, kind, width - sidebar, c, cx))
+    }
+
+    fn queue_view(
+        &self,
+        source: &Source,
+        desk: &Desk,
+        kind: Kind,
+        width: f32,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Div {
+        let provider = source.space.project.provider();
+        let queue = desk.list(kind);
+        let mut nav = col()
+            .flex_shrink_0()
+            .w(px(width))
+            .bg(rgb(c.panel))
+            .border_r_1()
+            .border_color(rgb(c.edge));
+        nav = nav.child(
+            line()
+                .h(px(41.))
+                .gap_1()
+                .px_2()
+                .child(
+                    control(
+                        "back-to-repository",
+                        Do::Close,
+                        "Back to repository · Esc",
+                        c,
+                        cx,
+                    )
+                    .child(icon("arrow-left"))
+                    .child("Repository"),
+                )
+                .child(fill())
+                .child(
+                    control("reload-inbox", Do::Refresh, "Refresh · F5", c, cx)
+                        .child(icon("refresh-cw")),
+                )
+                .child(tool("settings-2", "", "Integrations", c, cx)),
+        );
+        let identity = source
+            .login
+            .as_ref()
+            .map(|name| format!("@{name}"))
+            .unwrap_or_else(|| "Public · Read only".into());
+        nav = nav.child(
+            control("pick-review-source", Do::Sources, source.label(), c, cx)
+                .h(px(54.))
+                .px_3()
+                .w_full()
+                .gap_2()
+                .child(integrations_ui::provider_badge(provider, c))
+                .child(
+                    col()
+                        .flex_1()
+                        .gap(px(2.))
+                        .child(
+                            txt(source.space.project.path().to_owned())
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            txt(format!("{} · {identity}", source.remote))
+                                .text_size(px(12.))
+                                .text_color(rgb(c.muted)),
+                        ),
+                )
+                .child(icon("chevron-down")),
+        );
+        let mut tabs = line().px_2().py_1().gap_1();
+        for tab in [Kind::Request, Kind::Issue] {
+            let label = provider.plural(tab);
+            let button = control(("review-tab", tab as usize), Do::Open(tab), label, c, cx)
+                .role(Role::Tab)
+                .flex_1()
+                .px_1()
+                .justify_center()
+                .child(txt(label))
+                .child(mono(desk.list(tab).count()).text_color(rgb(c.muted)));
+            tabs = tabs.child(selected(kind == tab, c, button));
+        }
+        nav = nav.child(tabs);
+        if let Some(search) = &self.hub.search {
+            nav = nav.child(
+                line()
+                    .px_2()
+                    .py_1()
+                    .child(div().min_w_0().flex_1().child(Input::new(search))),
+            );
+        }
+        let label = queue.query.scope.label(kind);
+        nav = nav.child(
+            line()
+                .px_2()
+                .pb_1()
+                .gap_1()
+                .border_b_1()
+                .border_color(rgb(c.edge))
+                .child(
+                    control("review-filter", Do::Filter, "Filter this list", c, cx)
+                        .px_1()
+                        .text_size(px(12.))
+                        .text_color(rgb(c.link))
+                        .child(icon("list-filter"))
+                        .child(label)
+                        .child(icon("chevron-down")),
+                )
+                .child(fill())
+                .when(
+                    source.login.is_some() && queue.query.scope == Scope::Open,
+                    |v| {
+                        v.child(
+                            control(
+                                "my-reviews",
+                                Do::Scope(Scope::NeedsMe),
+                                Scope::NeedsMe.label(kind),
+                                c,
+                                cx,
+                            )
+                            .px_1()
+                            .text_size(px(12.))
+                            .child(if kind == Kind::Issue {
+                                "Assigned to me"
+                            } else {
+                                "Needs my review"
+                            }),
+                        )
+                    },
+                ),
+        );
+        nav = nav.child(self.review_list(kind, queue, c, cx));
+        if queue.more && queue.pending.is_none() {
+            nav = nav.child(
+                control("more-results", Do::More, "Load more", c, cx)
+                    .justify_center()
+                    .text_color(rgb(c.link))
+                    .child("Load more"),
+            );
+        }
+        if source.login.is_none() {
+            nav = nav.child(
+                tool("git-branch", "Connect account", "Integrations", c, cx)
+                    .text_color(rgb(c.link)),
+            );
+        }
+        nav
+    }
+
+    fn review_list(&self, kind: Kind, queue: &Queue, c: Paint, cx: &Context<Self>) -> Div {
+        let area = uniform_list(
+            "review-queue",
+            queue.items.len(),
+            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                let Some(list) = s.desk().map(|d| d.list(kind)) else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|i| {
+                        let item = list.items.get(i)?;
+                        Some(queue_row(
+                            item,
+                            list.chosen.as_ref() == Some(&item.ticket),
+                            i,
+                            c,
+                            cx,
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        );
+        let mut view = col().flex_1().min_h_0();
+        if let Some(error) = &queue.error {
+            view = view
+                .child(div().p_3().text_color(rgb(c.gold)).child(error.clone()))
+                .child(
+                    control("retry-queue", Do::Refresh, "Retry", c, cx)
+                        .child("Retry")
+                        .text_color(rgb(c.link)),
+                );
+        } else if queue.pending.is_some() && queue.items.is_empty() {
+            view = view.child(txt("Loading…").text_color(rgb(c.muted)).p_3());
+        } else if queue.items.is_empty() {
+            view = view.child(txt("No matching results").text_color(rgb(c.muted)).p_3());
+        }
+        view.child(controls::list_viewport(
+            "review-queue-scroll",
+            area,
+            &queue.scroll,
+            c,
+        ))
+    }
+
+    fn ticket_view(
+        &self,
+        source: &Source,
+        desk: &Desk,
+        kind: Kind,
+        _width: f32,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Div {
+        let base = col().flex_1().overflow_hidden().bg(rgb(c.bg));
+        let Some(reading) = desk.reading.as_ref().filter(|r| r.ticket.kind() == kind) else {
+            let hint = if let Some(account) = self.accounts.items.iter().find(|a| {
+                Some(a.id) == source.space.account
+                    && &a.server == source.space.project.server()
+                    && a.session.is_none()
+            }) {
+                account.failure.as_deref().unwrap_or("Connecting…")
+            } else if kind == Kind::Issue {
+                "Select an issue or enter its number"
+            } else {
+                "Select a review or enter its number"
+            };
+            return base
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    div()
+                        .max_w(px(480.))
+                        .text_color(rgb(c.muted))
+                        .child(hint.to_owned()),
+                )
+                .child(
+                    tool("settings-2", "Integrations", "Integrations", c, cx)
+                        .text_color(rgb(c.link)),
+                );
+        };
+        let mut main = base.child(ticket_header(reading, c, cx));
+        if let Some(error) = &reading.error {
+            main = main
+                .child(div().p_3().text_color(rgb(c.gold)).child(error.clone()))
+                .child(control("retry-detail", Do::Refresh, "Retry", c, cx).child("Retry"));
+        }
+        if let Some(detail) = &reading.detail {
+            let item = &detail.summary;
+            let mut overview = col()
+                .id("reading-overview")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&reading.scroll)
+                .px_5()
+                .py_4()
+                .gap_4();
+            let mut facts = line().flex_wrap().gap_2().text_color(rgb(c.muted));
+            if !item.source.is_empty() {
+                facts = facts
+                    .child(mono(item.source.clone()).text_color(rgb(c.link)))
+                    .child(icon("arrow-right"))
+                    .child(mono(item.target.clone()).text_color(rgb(c.link)));
+            }
+            for label in &item.labels {
+                facts = facts.child(
+                    txt(label.clone())
+                        .text_size(px(12.))
+                        .px_2()
+                        .rounded_md()
+                        .bg(rgb(c.panel)),
+                );
+            }
+            for (name, people) in [
+                ("Reviewers", &item.reviewers),
+                ("Assigned to", &item.assignees),
+            ] {
+                if !people.is_empty() {
+                    facts = facts.child(txt(format!("{name} · @{}", people.join(", @"))));
+                }
+            }
+            overview = overview.child(facts);
+            let text = if detail.body.trim().is_empty() {
+                "No description provided.".to_owned()
+            } else {
+                detail.body.clone()
+            };
+            overview = overview.child(
+                col()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .max_w(px(992.))
+                    .bg(rgb(c.panel))
+                    .border_1()
+                    .border_color(rgb(c.edge))
+                    .rounded(px(7.))
+                    .p_4()
+                    .child(txt(format!("@{}", item.author)).font_weight(FontWeight::SEMIBOLD))
+                    .child(div().line_height(px(22.)).child(text)),
+            );
+            main = main.child(overview);
+        }
+        main
+    }
+}
+
+fn ticket_header(reading: &Reading, c: Paint, cx: &Context<Vetvi>) -> Div {
+    let ticket = &reading.ticket;
+    let text = reading
+        .detail
+        .as_ref()
+        .map(|d| d.summary.title.clone())
+        .unwrap_or_else(|| {
+            if reading.pending.is_some() {
+                "Loading…".into()
+            } else {
+                "Could not open item".into()
+            }
+        });
+    let hint = text.clone();
+    let mut header = line()
+        .h(px(56.))
+        .px_4()
+        .gap_2()
+        .border_b_1()
+        .border_color(rgb(c.edge))
+        .child(mono(ticket.label()).text_color(rgb(c.link)))
+        .child(
+            txt(text)
+                .id("review-title")
+                .flex_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(16.))
+                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
+        );
+    if let Some(detail) = &reading.detail {
+        let state = detail.summary.state;
+        let fg = color(state, c);
+        header = header.child(
+            txt(state.label())
+                .text_color(rgb(fg))
+                .bg(rgb(tint(c.bg, fg, 14)))
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .px_2()
+                .py_1(),
+        );
+    }
+    let browser = match ticket.provider() {
+        Provider::GitLab => "Open on GitLab",
+        Provider::GitHub => "Open on GitHub",
+    };
+    header
+        .child(
+            button("review-copy", Action::Copy(ticket.web()), c, cx)
+                .aria_label("Copy link")
+                .child(icon("copy"))
+                .tooltip(|w, cx| Tooltip::new("Copy link").build(w, cx)),
+        )
+        .child(
+            control("review-web", Do::Browser(ticket.clone()), browser, c, cx)
+                .child(icon("external-link")),
+        )
+}

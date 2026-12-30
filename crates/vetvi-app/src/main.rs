@@ -12,6 +12,7 @@ mod external;
 mod file_history;
 mod forge;
 mod health;
+mod inbox;
 mod inspector;
 mod instance;
 mod integrations;
@@ -108,6 +109,7 @@ struct Tab {
     stashes: Vec<read::Stash>,
     inspected_stash: Option<(usize, String)>,
     remotes: Vec<String>,
+    hosts: Vec<vetvi_forge::Remote>,
     push_default: Option<ops::PushTarget>,
     push_review: Option<ops::ReviewedPush>,
     uncertain_push: Option<(ops::PushCheck, String)>,
@@ -439,6 +441,7 @@ struct Vetvi {
     columns: columns::Columns,
     avatars: avatars::Avatars,
     accounts: integrations::Accounts,
+    hub: inbox::Hub,
     prefs: preferences::Preferences,
     settings: Option<preferences::Panel>,
     activity: Option<preferences::Activity>,
@@ -567,6 +570,7 @@ impl Vetvi {
         let strip = session::TabStrip::load(&db, &tabs, prefs.groups);
         let mut app = Self {
             accounts: integrations::Accounts::load(&db),
+            hub: Default::default(),
             columns: columns::Columns::load(&db.get("history_columns")),
             avatars: avatars::Avatars::new(db.get("gravatar") == "yes"),
             settings: None,

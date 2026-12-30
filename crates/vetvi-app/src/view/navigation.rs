@@ -584,6 +584,7 @@ impl Vetvi {
                 &self.t.explorer.scroll,
                 c,
             ))
+            .child(self.review_sidebar(c, cx))
             .child(tool("list-clock", "Reflog", "Reflog", c, cx))
     }
 }

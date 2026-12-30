@@ -381,7 +381,8 @@ impl Vetvi {
         self.accounts_changed(w, cx);
     }
 
-    fn accounts_changed(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
+    fn accounts_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_sources(w, cx);
         cx.notify();
     }
 }

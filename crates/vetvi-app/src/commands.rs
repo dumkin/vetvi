@@ -19,6 +19,7 @@ pub struct ParentMenu {
 
 #[derive(Clone)]
 pub enum Action {
+    Inbox(Box<inbox::Action>),
     Submenu(Vec<(String, Action)>),
     MenuParent,
     Browse(forge::Browse),
@@ -1567,6 +1568,7 @@ impl Vetvi {
             return;
         }
         match a {
+            Action::Inbox(action) => self.inbox_action(*action, w, cx),
             Action::MenuParent => self.back_to_context(w, cx),
             Action::Submenu(_) => {}
             Action::Browse(action) => self.browse_request(action, w, cx),
@@ -1962,6 +1964,21 @@ impl Vetvi {
         cx.notify()
     }
     pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(k, "Pull or merge requests" | "Issues") {
+            self.open_inbox(
+                if k == "Issues" {
+                    vetvi_forge::Kind::Issue
+                } else {
+                    vetvi_forge::Kind::Request
+                },
+                w,
+                cx,
+            );
+            return;
+        }
+        if matches!(k, "Working tree" | "Commit graph") && self.inbox_kind().is_some() {
+            self.inbox_action(inbox::Action::Close, w, cx);
+        }
         if k == "Integrations" {
             self.manage_integrations(w, cx);
             return;

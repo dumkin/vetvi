@@ -14,6 +14,7 @@ mod finder;
 pub(crate) use finder::Finder;
 mod hints;
 mod history;
+mod inbox_ui;
 mod integrations_ui;
 pub(crate) use history::ExpandedRefs;
 pub(crate) use history::LaneDrag;
@@ -2200,6 +2201,8 @@ impl Render for Vetvi {
             root = root.child(self.preferences_view(panel, c, cx));
         } else if self.t.key.is_empty() {
             root = root.child(self.home_view(c, width, cx));
+        } else if let Some(kind) = self.inbox_kind() {
+            root = root.child(self.inbox_view(kind, width, c, cx));
         } else {
             let mut main = div()
                 .flex()

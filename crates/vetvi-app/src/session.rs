@@ -564,8 +564,15 @@ impl Vetvi {
                     w,
                     cx,
                     move || {
+                        let mut hosts = Vec::new();
+                        let remotes = read::discover_remotes(&path, |name, url| {
+                            if let Some(host) = vetvi_forge::Remote::parse(name, url) {
+                                hosts.push(host);
+                            }
+                        })?;
                         Ok((
-                            read::remotes(&path)?,
+                            remotes,
+                            hosts,
                             read::operation(&path)?,
                             if bare {
                                 None
@@ -575,9 +582,11 @@ impl Vetvi {
                         ))
                     },
                     move |s, r, w, cx| match r {
-                        Ok((remotes, active, undo)) => {
+                        Ok((remotes, hosts, active, undo)) => {
                             s.t.health.metadata = None;
                             s.t.remotes = remotes;
+                            s.t.hosts = hosts;
+                            s.refresh_sources(w, cx);
                             s.t.ongoing = active;
                             s.t.undo_status = undo;
                             s.t.rebuild_nav();

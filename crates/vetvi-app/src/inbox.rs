@@ -1,0 +1,779 @@
+//! Repository-scoped review queues. The source key includes the account so a
+//! private response can never land in a different account's view.
+use super::*;
+use std::time::Instant;
+use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Space {
+    pub project: Project,
+    pub account: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub remote: String,
+    pub space: Space,
+    pub login: Option<String>,
+}
+
+impl Source {
+    pub fn label(&self) -> String {
+        format!(
+            "{} · {} · {}",
+            self.remote,
+            self.space.project.path(),
+            self.login
+                .as_ref()
+                .map(|v| format!("@{v}"))
+                .unwrap_or_else(|| "Public".into())
+        )
+    }
+
+    fn preference(&self) -> String {
+        format!(
+            "{}\n{}\n{}",
+            self.remote,
+            self.space.project.web(),
+            self.space.account.unwrap_or(0)
+        )
+    }
+}
+
+fn sources(remotes: &[Remote], accounts: &integrations::Accounts, preference: &str) -> Vec<Source> {
+    let mut list = Vec::new();
+    for remote in remotes {
+        let mut known = false;
+        for a in &accounts.items {
+            if let Some(project) = remote.project(&a.server) {
+                known = true;
+                list.push(Source {
+                    remote: remote.name().to_owned(),
+                    space: Space {
+                        project,
+                        account: Some(a.id),
+                    },
+                    login: Some(a.login.clone()),
+                });
+            }
+        }
+        if !known && let Some(project) = remote.cloud() {
+            list.push(Source {
+                remote: remote.name().to_owned(),
+                space: Space {
+                    project,
+                    account: None,
+                },
+                login: None,
+            });
+        }
+    }
+    // Explicit selection wins. Otherwise prefer a connected project, with
+    // origin ahead of upstream for forks and first-party repositories alike.
+    list.sort_by_key(|s| {
+        (
+            s.preference() != preference,
+            s.space.account.is_none(),
+            s.remote != "origin",
+            s.remote != "upstream",
+        )
+    });
+    list
+}
+
+#[derive(Default)]
+pub struct Hub {
+    repo: String,
+    pub sources: Vec<Source>,
+    pub desks: HashMap<Space, Desk>,
+    pub shown: Option<Kind>,
+    pub search: Option<Entity<InputState>>,
+    next: u64,
+}
+
+impl Hub {
+    fn stamp(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn remove_disconnected(&mut self, accounts: &integrations::Accounts) {
+        self.desks.retain(|space, _| {
+            space.account.is_none_or(|id| {
+                accounts
+                    .items
+                    .iter()
+                    .any(|a| a.id == id && &a.server == space.project.server())
+            })
+        });
+    }
+}
+
+pub struct Queue {
+    pub query: Query,
+    pub items: Vec<Summary>,
+    pub more: bool,
+    pub total: Option<usize>,
+    pub pending: Option<u64>,
+    pub error: Option<String>,
+    pub expanded: bool,
+    pub scroll: UniformListScrollHandle,
+    pub chosen: Option<Ticket>,
+    completed: Option<Instant>,
+}
+
+impl Queue {
+    fn new(kind: Kind) -> Self {
+        Self {
+            query: Query::open(kind),
+            items: Vec::new(),
+            more: false,
+            total: None,
+            pending: None,
+            error: None,
+            expanded: false,
+            scroll: Default::default(),
+            chosen: None,
+            completed: None,
+        }
+    }
+
+    pub fn count(&self) -> String {
+        if self.completed.is_none() {
+            if self.pending.is_some() {
+                return "…".into();
+            }
+            if self.error.is_some() {
+                return "!".into();
+            }
+            return String::new();
+        }
+        self.total
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| format!("{}{}", self.items.len(), if self.more { "+" } else { "" }))
+    }
+
+    fn begin(&mut self, query: &Query, nonce: u64) {
+        if self.query.scope != query.scope || self.query.text != query.text {
+            self.items.clear();
+            self.completed = None;
+            self.chosen = None;
+            self.more = false;
+            self.total = None;
+        }
+        if query.page == 1 {
+            self.query = query.clone();
+            self.scroll = Default::default();
+        }
+        self.error = None;
+        self.pending = Some(nonce);
+    }
+
+    fn finish(
+        &mut self,
+        query: Query,
+        nonce: u64,
+        result: Result<vetvi_forge::Page<Summary>>,
+    ) -> bool {
+        if self.pending != Some(nonce) {
+            return false;
+        }
+        self.pending = None;
+        match result {
+            Ok(page) => {
+                if query.page == 1 {
+                    self.items.clear();
+                }
+                self.query = query;
+                self.more = page.more;
+                self.total = page.total;
+                let mut known: HashSet<_> =
+                    self.items.iter().map(|item| item.ticket.number()).collect();
+                self.items.extend(
+                    page.items
+                        .into_iter()
+                        .filter(|v| known.insert(v.ticket.number())),
+                );
+                self.completed = Some(Instant::now());
+                true
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
+    }
+}
+
+pub struct Reading {
+    pub ticket: Ticket,
+    pub pending: Option<u64>,
+    pub detail: Option<Detail>,
+    pub error: Option<String>,
+    pub scroll: ScrollHandle,
+}
+
+impl Reading {
+    fn new(ticket: Ticket) -> Self {
+        Self {
+            ticket,
+            pending: None,
+            detail: None,
+            error: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
+}
+
+pub struct Desk {
+    requests: Queue,
+    issues: Queue,
+    pub reading: Option<Reading>,
+    last_used: Instant,
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Self {
+            requests: Queue::new(Kind::Request),
+            issues: Queue::new(Kind::Issue),
+            reading: None,
+            last_used: Instant::now(),
+        }
+    }
+}
+
+impl Desk {
+    pub fn list(&self, kind: Kind) -> &Queue {
+        match kind {
+            Kind::Request => &self.requests,
+            Kind::Issue => &self.issues,
+        }
+    }
+    fn list_mut(&mut self, kind: Kind) -> &mut Queue {
+        match kind {
+            Kind::Request => &mut self.requests,
+            Kind::Issue => &mut self.issues,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Action {
+    Open(Kind),
+    Toggle(Kind),
+    Select(Ticket),
+    Source(Source),
+    Sources,
+    Filter,
+    Scope(Scope),
+    More,
+    Refresh,
+    Close,
+    Browser(Ticket),
+}
+
+impl Vetvi {
+    pub fn inbox_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(kind) = self.inbox_kind() else {
+            return false;
+        };
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let ctrl = modifiers.control || cfg!(target_os = "macos") && modifiers.platform;
+        if let Some(input) = &self.hub.search
+            && input.read(cx).focus_handle(cx).is_focused(w)
+        {
+            if input.read(cx).is_composing() {
+                return false;
+            }
+            match key {
+                "escape" => self.focus.focus(w, cx),
+                "enter" if !event.is_held => self.search_inbox(w, cx),
+                _ => return false,
+            }
+            return true;
+        }
+        if ctrl && key == "f" || key == "/" && !modifiers.alt {
+            if let Some(field) = &self.hub.search {
+                field.read(cx).focus_handle(cx).focus(w, cx);
+            }
+            return true;
+        }
+        if ctrl || modifiers.alt {
+            return false;
+        }
+        match key {
+            "escape" => self.inbox_action(Action::Close, w, cx),
+            "f5" if !event.is_held => self.inbox_action(Action::Refresh, w, cx),
+            "j" | "k" | "up" | "down" => {
+                let list = self.desk().unwrap().list(kind);
+                let pos = list
+                    .chosen
+                    .as_ref()
+                    .and_then(|t| list.items.iter().position(|item| item.ticket == *t));
+                let i = match pos {
+                    Some(i) if matches!(key, "up" | "k") => i.saturating_sub(1),
+                    Some(i) => (i + 1).min(list.items.len().saturating_sub(1)),
+                    None => 0,
+                };
+                if let Some(item) = list.items.get(i) {
+                    list.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+                    self.read_ticket(item.ticket.clone(), false, w, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn active_source(&self) -> Option<&Source> {
+        if self.hub.repo == self.t.key {
+            self.hub.sources.first()
+        } else {
+            None
+        }
+    }
+
+    pub fn desk(&self) -> Option<&Desk> {
+        self.hub.desks.get(&self.active_source()?.space)
+    }
+
+    pub fn inbox_kind(&self) -> Option<Kind> {
+        self.desk()?;
+        self.hub.shown
+    }
+
+    fn connection(&self, space: &Space) -> Option<Session> {
+        let id = space.account?;
+        self.accounts
+            .items
+            .iter()
+            .find(|a| a.id == id && &a.server == space.project.server())?
+            .session
+            .clone()
+    }
+
+    pub fn refresh_sources(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.hub.remove_disconnected(&self.accounts);
+        // Remote metadata and commit history finish in either order. A warm
+        // graph does not invalidate the separately verified remote list.
+        if self.t.key.is_empty() || !self.db.trusted(&self.t.path, &self.t.key) {
+            self.hub.sources.clear();
+            self.hub.shown = None;
+            return;
+        }
+        let preference = self.db.get(&format!("hosted-source/{}", self.t.key));
+        let sources = sources(&self.t.hosts, &self.accounts, &preference);
+        let same_repo = self.hub.repo == self.t.key;
+        let changed =
+            self.hub.sources.first().map(|s| &s.space) != sources.first().map(|s| &s.space);
+        if !same_repo || sources.is_empty() || changed && sources[0].space.account.is_none() {
+            self.hub.shown = None;
+            self.hub.search = None;
+        }
+        self.hub.repo = self.t.key.clone();
+        self.hub.sources = sources;
+        let Some(source) = self.active_source().cloned() else {
+            return;
+        };
+        let space = source.space;
+        if self.hub.desks.len() >= 12
+            && !self.hub.desks.contains_key(&space)
+            && let Some(oldest) = self
+                .hub
+                .desks
+                .iter()
+                .min_by_key(|(_, d)| d.last_used)
+                .map(|(k, _)| k.clone())
+        {
+            self.hub.desks.remove(&oldest);
+        }
+        self.hub.desks.entry(space.clone()).or_default().last_used = Instant::now();
+        let hosts = self
+            .t
+            .hosts
+            .iter()
+            .map(|r| r.host().to_owned())
+            .collect::<Vec<_>>();
+        self.unlock_accounts(Some(&hosts), w, cx);
+        if self.connection(&space).is_some() {
+            for kind in [Kind::Request, Kind::Issue] {
+                self.request_queue(kind, false, false, w, cx);
+            }
+        }
+        if changed && let Some(kind) = self.hub.shown {
+            self.open_inbox(kind, w, cx);
+        }
+        cx.notify();
+    }
+
+    fn request_queue(
+        &mut self,
+        kind: Kind,
+        more: bool,
+        force: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(desk) = self.desk() else { return };
+        let list = desk.list(kind);
+        if list.pending.is_some()
+            || more && !list.more
+            || !force
+                && (list.error.is_some()
+                    || list
+                        .completed
+                        .is_some_and(|at| at.elapsed() < Duration::from_secs(90)))
+        {
+            return;
+        }
+        let mut query = list.query.clone();
+        query.page = if more { query.page + 1 } else { 1 };
+        self.load_queue(query, w, cx);
+    }
+
+    fn load_queue(&mut self, query: Query, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.active_source().cloned() else {
+            return;
+        };
+        let space = source.space;
+        let session = self.connection(&space);
+        if space.account.is_some() && session.is_none() {
+            return;
+        }
+        let kind = query.kind;
+        let nonce = self.hub.stamp();
+        let Some(desk) = self.hub.desks.get_mut(&space) else {
+            return;
+        };
+        desk.list_mut(kind).begin(&query, nonce);
+        let project = space.project.clone();
+        let request = query.clone();
+        self.host_worker(
+            w,
+            cx,
+            move || {
+                let client = match session {
+                    Some(session) => session,
+                    None => Session::anonymous(project.server().clone())?,
+                };
+                client.queue(&project, &request)
+            },
+            move |s, result, w, cx| {
+                let visible = s.active_source().is_some_and(|src| src.space == space)
+                    && s.hub.shown == Some(kind);
+                let Some(desk) = s.hub.desks.get_mut(&space) else {
+                    return;
+                };
+                let list = desk.list_mut(kind);
+                let initial = query.page == 1;
+                if list.finish(query, nonce, result)
+                    && initial
+                    && visible
+                    && list.chosen.is_none()
+                    && let Some(first) = list.items.first()
+                {
+                    let ticket = first.ticket.clone();
+                    s.read_ticket(ticket, false, w, cx);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn host_worker<R: Send + 'static>(
+        &self,
+        w: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<R> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<R>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                done(s, result, w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn read_ticket(
+        &mut self,
+        ticket: Ticket,
+        refresh: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.active_source().cloned() else {
+            return;
+        };
+        let space = source.space;
+        if &space.project != ticket.project() {
+            return;
+        }
+        let session = self.connection(&space);
+        if space.account.is_some() && session.is_none() {
+            return;
+        }
+        let nonce = self.hub.stamp();
+        let Some(desk) = self.hub.desks.get_mut(&space) else {
+            return;
+        };
+        desk.list_mut(ticket.kind()).chosen = Some(ticket.clone());
+        let reading = desk
+            .reading
+            .get_or_insert_with(|| Reading::new(ticket.clone()));
+        if reading.ticket != ticket {
+            *reading = Reading::new(ticket.clone());
+        } else if reading.pending.is_some() || !refresh && reading.detail.is_some() {
+            return;
+        }
+        reading.pending = Some(nonce);
+        reading.error = None;
+        self.host_worker(
+            w,
+            cx,
+            move || {
+                let client = match session {
+                    Some(session) => session,
+                    None => Session::anonymous(ticket.project().server().clone())?,
+                };
+                client.detail(&ticket)
+            },
+            move |s, result, _, _| {
+                let Some(desk) = s.hub.desks.get_mut(&space) else {
+                    return;
+                };
+                let Some(reading) = desk.reading.as_mut().filter(|r| r.pending == Some(nonce))
+                else {
+                    return;
+                };
+                reading.pending = None;
+                match result {
+                    Ok(detail) => {
+                        let summary = detail.summary.clone();
+                        reading.detail = Some(detail);
+                        if let Some(row) = desk
+                            .list_mut(summary.ticket.kind())
+                            .items
+                            .iter_mut()
+                            .find(|i| i.ticket == summary.ticket)
+                        {
+                            *row = summary;
+                        }
+                    }
+                    Err(error) => reading.error = Some(error.to_string()),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn open_inbox(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) {
+        self.present_inbox(kind, None, w, cx);
+    }
+
+    fn present_inbox(
+        &mut self,
+        kind: Kind,
+        selected: Option<Ticket>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(desk) = self.desk() else {
+            self.manage_integrations(w, cx);
+            return;
+        };
+        let list = desk.list(kind);
+        let ticket = selected
+            .or_else(|| list.chosen.clone())
+            .or_else(|| list.items.first().map(|i| i.ticket.clone()));
+        let hint = if kind == Kind::Request {
+            "Search reviews"
+        } else {
+            "Search issues"
+        };
+        self.hub.search = Some(field(hint, list.query.text.clone(), w, cx));
+        self.hub.shown = Some(kind);
+        self.focus.focus(w, cx);
+        self.request_queue(kind, false, false, w, cx);
+        if let Some(ticket) = ticket {
+            self.read_ticket(ticket, false, w, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn search_inbox(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(kind) = self.inbox_kind() else {
+            return;
+        };
+        let Some(search) = &self.hub.search else {
+            return;
+        };
+        let value = search.read(cx).value().trim().to_string();
+        let Some(source) = self.active_source().cloned() else {
+            return;
+        };
+        if let Some(number) = value
+            .trim_start_matches(['#', '!'])
+            .parse::<u64>()
+            .ok()
+            .filter(|&n| n > 0)
+        {
+            if let Some(ticket) = source.space.project.ticket(kind, number) {
+                self.focus.focus(w, cx);
+                self.read_ticket(ticket, true, w, cx);
+            }
+            return;
+        }
+        let Some(desk) = self.hub.desks.get_mut(&source.space) else {
+            return;
+        };
+        let mut query = desk.list(kind).query.clone();
+        if value != query.text {
+            desk.reading = None;
+        }
+        query.text = value;
+        query.page = 1;
+        self.focus.focus(w, cx);
+        self.load_queue(query, w, cx);
+    }
+
+    pub fn inbox_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::Open(kind) => self.open_inbox(kind, w, cx),
+            Action::Close => {
+                self.hub.shown = None;
+                self.hub.search = None;
+                self.focus.focus(w, cx);
+            }
+            Action::Select(ticket) => {
+                if self.inbox_kind() != Some(ticket.kind()) {
+                    self.present_inbox(ticket.kind(), Some(ticket), w, cx);
+                    return;
+                }
+                self.focus.focus(w, cx);
+                self.read_ticket(ticket, false, w, cx);
+            }
+            Action::Toggle(kind) => {
+                let Some(source) = self.active_source().cloned() else {
+                    return;
+                };
+                let Some(desk) = self.hub.desks.get_mut(&source.space) else {
+                    return;
+                };
+                let list = desk.list_mut(kind);
+                list.expanded = !list.expanded;
+                if list.expanded {
+                    self.request_queue(kind, false, false, w, cx);
+                }
+            }
+            Action::Sources => {
+                let mut choices = self
+                    .hub
+                    .sources
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.label(),
+                            crate::Action::Inbox(Box::new(Action::Source(s.clone()))),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                choices.push((
+                    "Manage integrations…".to_string(),
+                    crate::Action::Run("Integrations"),
+                ));
+                self.context_menu("Review sources", choices, w, cx);
+            }
+            Action::Source(source) => {
+                if self.active_source().is_some() && self.hub.sources.contains(&source) {
+                    if self
+                        .db
+                        .set(
+                            &format!("hosted-source/{}", self.t.key),
+                            &source.preference(),
+                        )
+                        .is_ok()
+                    {
+                        self.refresh_sources(w, cx);
+                    } else {
+                        self.message = "Could not save the review source.".into();
+                    }
+                }
+            }
+            Action::Filter => {
+                let Some(kind) = self.inbox_kind() else {
+                    return;
+                };
+                let choices = Scope::available(kind)
+                    .iter()
+                    .filter(|scope| {
+                        !matches!(scope, Scope::NeedsMe | Scope::Mine)
+                            || self
+                                .active_source()
+                                .is_some_and(|s| s.space.account.is_some())
+                    })
+                    .map(|scope| {
+                        (
+                            scope.label(kind).to_owned(),
+                            crate::Action::Inbox(Box::new(Action::Scope(*scope))),
+                        )
+                    })
+                    .collect();
+                self.context_menu("Review filters", choices, w, cx);
+            }
+            Action::Scope(scope) => {
+                let Some(kind) = self.inbox_kind() else {
+                    return;
+                };
+                let Some(source) = self.active_source().cloned() else {
+                    return;
+                };
+                let Some(desk) = self.hub.desks.get_mut(&source.space) else {
+                    return;
+                };
+                if scope != desk.list(kind).query.scope {
+                    desk.reading = None;
+                }
+                self.load_queue(
+                    Query {
+                        scope,
+                        ..Query::open(kind)
+                    },
+                    w,
+                    cx,
+                );
+                if let Some(search) = &self.hub.search {
+                    search.update(cx, |s, cx| s.set_value("", w, cx));
+                }
+            }
+            Action::More => {
+                if let Some(kind) = self.inbox_kind() {
+                    self.request_queue(kind, true, true, w, cx);
+                }
+            }
+            Action::Refresh => {
+                if let Some(kind) = self.inbox_kind() {
+                    self.request_queue(kind, false, true, w, cx);
+                    if let Some(ticket) = self.desk().and_then(|d| d.list(kind).chosen.clone()) {
+                        self.read_ticket(ticket, true, w, cx);
+                    }
+                }
+            }
+            Action::Browser(ticket) => cx.open_url(&ticket.web()),
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests;

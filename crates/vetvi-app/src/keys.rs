@@ -253,6 +253,18 @@ impl Vetvi {
             w.prevent_default();
             return;
         }
+        if self.menu.is_none()
+            && self.settings.is_none()
+            && self.activity.is_none()
+            && self.inbox_kind().is_some()
+        {
+            if self.inbox_key(e, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+                cx.notify();
+            }
+            return;
+        }
         if self.menu.is_none() && self.ref_filter_key(e, w, cx) {
             return;
         }
