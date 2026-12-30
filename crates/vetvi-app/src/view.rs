@@ -1835,6 +1835,21 @@ impl Vetvi {
                                             if let Action::Recent(item) = action {
                                                 return Some(s.recent_row(&hits, n, item, c, cx));
                                             }
+                                            if matches!(s.menu, Some(Menu::List("Commands")))
+                                                && let Action::Run(title) = action
+                                                && let Some(reason) = s.t.operation_block(title)
+                                            {
+                                                return Some(line().id(("choice", n))
+                                                    .role(Role::Button)
+                                                    .aria_label(format!("{label} · {reason}"))
+                                                    .aria_selected(n == s.pick)
+                                                    .w_full().h(px(32.)).px_2().gap_2().rounded(px(4.))
+                                                    .when(n == s.pick, |v| v.bg(rgb(c.select)).aria_active_descendant())
+                                                    .text_color(rgb(c.muted))
+                                                    .child(icon("lock"))
+                                                    .child(txt(label.clone()).flex_1())
+                                                    .child(txt(reason).text_size(px(12.))));
+                                            }
                                                 let offer_locate = matches!(action, Action::FindBranch(choice) if choice.intent != crate::navigation::BranchIntent::Locate);
                                                 Some(
                                                     button(("choice", n), Action::Choose(i), c, cx)

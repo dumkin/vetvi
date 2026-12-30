@@ -1445,6 +1445,13 @@ impl Vetvi {
             Action::RevealGap => self.read_context(2000, w, cx),
             Action::Choose(i) => {
                 if let Some((_, a)) = self.options.get(i).cloned() {
+                    if matches!(self.menu, Some(Menu::List("Commands")))
+                        && let Action::Run(title) = &a
+                        && self.t.operation_block(title).is_some()
+                    {
+                        // Keep the query and focus when Enter lands on a disabled command.
+                        return;
+                    }
                     if let Action::Bind(title) = &a {
                         self.remember_help(title, cx);
                     }
@@ -1803,6 +1810,11 @@ impl Vetvi {
         }
         if self.t.bare() && bindings::requires_worktree(k) {
             self.message = Tab::BARE_HINT.into();
+            return;
+        }
+        if let Some(reason) = self.t.operation_block(k) {
+            self.message = format!("{k} · {reason}.");
+            cx.notify();
             return;
         }
         let p = self.t.path.clone();

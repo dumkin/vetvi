@@ -37,6 +37,56 @@ impl Vetvi {
 }
 
 impl Tab {
+    /// Explain the same precondition enforced by Git preparation before a
+    /// user starts entering a name, choosing a target or editing a plan.
+    /// Browsing, fetching tracking refs and visiting other trees stay usable.
+    pub fn operation_block(&self, title: &str) -> Option<String> {
+        let op = self.ongoing.as_deref()?;
+        let command = map::spec(title)?;
+        let blocked = match command.group() {
+            "branch" => command.requires_worktree() && command.id != "branch.checkout",
+            "stash" => command.id != "stash.list",
+            "tag" => true,
+            "worktree" => matches!(
+                command.id,
+                "worktree.add"
+                    | "worktree.existing"
+                    | "worktree.lock"
+                    | "worktree.unlock"
+                    | "worktree.remove"
+            ),
+            "changes" => match command.id {
+                "changes.commit" | "changes.amend" => op != "rebase",
+                "changes.discard" => true,
+                _ => false,
+            },
+            "remote" => matches!(
+                command.id,
+                "remote.pull"
+                    | "remote.check"
+                    | "remote.lease"
+                    | "remote.url"
+                    | "remote.add"
+                    | "remote.edit"
+                    | "remote.rename"
+                    | "remote.remove"
+                    | "remote.prune"
+                    | "remote.delete"
+                    | "remote.deepen"
+                    | "remote.unshallow"
+                    | "remote.lfs"
+                    | "remote.submodule"
+            ),
+            "graph" => matches!(command.id, "graph.rebase" | "graph.squash" | "graph.fixup"),
+            "workspace" => matches!(
+                command.id,
+                "workspace.undo" | "workspace.redo" | "workspace.identity"
+            ),
+            _ => false,
+        };
+        blocked.then(|| format!("Finish or abort the {op} first"))
+    }
+
     fn offers_action(&self, title: &str) -> bool {
         if let Some(available) = view::pictures::available(self, title) {
             return available;
@@ -97,6 +147,54 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::{FileItem, Mode, Tab, map};
+
+    #[test]
+    fn interrupted_operations_explain_unavailable_commands_and_keep_navigation() {
+        let mut tab = Tab::default();
+        assert!(tab.operation_block("Merge").is_none());
+        tab.ongoing = Some("merge".into());
+        for title in [
+            "Create branch",
+            "Merge",
+            "Push tag",
+            "Check remote",
+            "Pull",
+            "Stash",
+            "Commit",
+            "Rebase",
+            "Undo",
+            "Add worktree",
+            "Squash selection",
+        ] {
+            assert_eq!(
+                tab.operation_block(title).as_deref(),
+                Some("Finish or abort the merge first"),
+                "{title}"
+            );
+        }
+        for title in [
+            "Resolve conflict",
+            "Find branch",
+            "Previous worktree",
+            "Worktree changes",
+            "Reflog",
+            "Continue",
+            "Abort",
+            "Stage",
+            "Fetch all",
+            "Compare trees",
+            "Stashes",
+            "Before push",
+            "Push",
+        ] {
+            assert!(
+                map::spec(title).is_some() && tab.operation_block(title).is_none(),
+                "{title}"
+            );
+        }
+        tab.ongoing = Some("rebase".into());
+        assert!(tab.operation_block("Amend").is_none());
+    }
 
     #[test]
     fn suggestions_follow_the_operation_without_losing_commands_in_help() {
