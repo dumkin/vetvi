@@ -72,6 +72,7 @@ impl Vetvi {
         )
     }
     fn park(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.t.lane_drag = None;
         self.t.switched = None;
         self.t.conflict_arrival = resolution::Arrival::Idle;
         self.message.clear();
@@ -1185,9 +1186,8 @@ impl Vetvi {
         }
     }
     pub fn center(&mut self) {
-        if let Some(node) = self.t.graph.nodes.get(self.t.row) {
-            self.t.offset = node
-                .lane
+        if let Some(lane) = self.t.selected_lane() {
+            self.t.offset = lane
                 .slot
                 .saturating_sub(self.lanes / 2)
                 .min(self.t.graph.width().saturating_sub(self.lanes));

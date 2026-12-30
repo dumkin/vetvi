@@ -1,6 +1,8 @@
 use super::*;
 use crate::columns::{ALL, Column, Layout};
 use unicode_width::UnicodeWidthStr;
+mod lanes;
+pub(crate) use lanes::LaneDrag;
 
 struct Badge {
     initials: String,
@@ -1160,6 +1162,7 @@ fn grip(
     layout: Layout,
     left: Column,
     right: Column,
+    footer: f32,
     c: Paint,
     cx: &Context<Vetvi>,
 ) -> Stateful<Div> {
@@ -1177,7 +1180,7 @@ fn grip(
         .left(px(layout.left(right) - 3.))
         .top_0()
         .w(px(7.))
-        .when(full, |v| v.bottom_0())
+        .when(full, |v| v.bottom(px(footer)))
         .when(!full, |v| v.h(px(32.)))
         .occlude()
         .cursor_col_resize()
@@ -1652,8 +1655,9 @@ impl Vetvi {
                             .id(("commit", i))
                             .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                                 let d = e.delta.pixel_delta(px(20.));
-                                if d.x.abs() > px(0.) || e.modifiers.shift {
-                                    let delta = if d.x.abs() > px(0.) { d.x } else { d.y };
+                                let horizontal = d.x.abs() > d.y.abs();
+                                if horizontal || (e.modifiers.shift && d.y != px(0.)) {
+                                    let delta = if horizontal { d.x } else { d.y };
                                     let offset = if delta > px(0.) { -1 } else { 1 };
                                     s.t.offset =
                                         s.t.offset
@@ -1825,28 +1829,15 @@ impl Vetvi {
             &self.t.list,
             c,
         ));
-        if graph > 0. && self.t.graph.width() > self.lanes {
-            container = container.child(
-                line()
-                    .h(px(28.))
-                    .flex_none()
-                    .bg(rgb(c.panel))
-                    .border_t_1()
-                    .border_color(rgb(c.edge))
-                    .pl(px(labels.min((width - 245.).max(0.))))
-                    .child(btn("‹", "Pan left", c, cx))
-                    .child(mono(format!(
-                        "{}–{} / {}",
-                        self.t.offset + 1,
-                        self.t.offset + self.lanes,
-                        self.t.graph.width()
-                    )))
-                    .child(btn("›", "Pan right", c, cx))
-                    .child(btn("Center", "Center node", c, cx)),
-            );
-        }
+        let footer = if graph > 0. && self.t.graph.width() > self.lanes {
+            container = container.child(lanes::bar(self, width, c, cx));
+            lanes::HEIGHT
+        } else {
+            self.t.lane_drag = None;
+            0.
+        };
         for (left, right) in layout.visible().zip(layout.visible().skip(1)) {
-            container = container.child(grip(layout, left, right, c, cx));
+            container = container.child(grip(layout, left, right, footer, c, cx));
         }
         container.child(self.column_picker(layout, c, cx))
     }

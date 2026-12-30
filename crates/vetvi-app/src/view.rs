@@ -15,6 +15,7 @@ pub(crate) use finder::Finder;
 mod hints;
 mod history;
 pub(crate) use history::ExpandedRefs;
+pub(crate) use history::LaneDrag;
 mod navigation;
 mod panels;
 pub(crate) mod patch;
@@ -2093,6 +2094,19 @@ impl Render for Vetvi {
                 s.cancel_hints(cx)
             }))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if let Some(drag) = s.t.lane_drag {
+                    if e.dragging() {
+                        let offset = drag
+                            .at(e.position.x)
+                            .min(s.t.graph.width().saturating_sub(s.lanes));
+                        if s.t.offset != offset {
+                            s.t.offset = offset;
+                            cx.notify();
+                        }
+                    } else {
+                        s.t.lane_drag = None;
+                    }
+                }
                 s.drag_code(e, w, cx);
                 if s.expanded_refs
                     .as_ref()
@@ -2110,11 +2124,17 @@ impl Render for Vetvi {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| s.t.reader.stop()),
+                cx.listener(|s, _, _, _| {
+                    s.t.lane_drag = None;
+                    s.t.reader.stop();
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| s.t.reader.stop()),
+                cx.listener(|s, _, _, _| {
+                    s.t.lane_drag = None;
+                    s.t.reader.stop();
+                }),
             )
             .on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, w, cx| {
                 s.modifier(e.modifiers, w, cx);

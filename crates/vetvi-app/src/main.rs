@@ -122,6 +122,7 @@ struct Tab {
     target: Option<String>,
     row: usize,
     offset: usize,
+    lane_drag: Option<view::LaneDrag>,
     highlight: Option<String>,
     hover_node: Option<usize>,
     explorer: explorer::Explorer,

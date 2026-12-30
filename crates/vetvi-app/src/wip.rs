@@ -99,6 +99,17 @@ impl Tab {
     pub fn current_work(&self) -> Option<&Work> {
         self.work.get(&self.path).filter(|work| work.count > 0)
     }
+
+    pub fn selected_lane(&self) -> Option<vetvi_core::graph::Lane> {
+        let row = if let Some(preview) = &self.linked {
+            *self.graph.positions.get(&preview.work.head)?
+        } else if self.working && self.current_work().is_some() {
+            return Some(vetvi_core::graph::Lane { slot: 0, color: 0 });
+        } else {
+            self.row
+        };
+        self.graph.nodes.get(row).map(|node| node.lane)
+    }
     pub fn unresolved_files(&self) -> usize {
         self.work.get(&self.path).map_or_else(
             || {
@@ -451,6 +462,16 @@ mod tests {
         assert_eq!(tab.graph.working_join(), Some(1));
         assert_eq!(tab.graph.nodes[0].lane.slot, 1);
         assert_eq!(tab.graph.nodes[1].lane.slot, 0);
+        tab.working = true;
+        assert_eq!(tab.selected_lane().unwrap().slot, 0);
+        tab.working = false;
+        assert_eq!(tab.selected_lane().unwrap().slot, 1);
+        tab.linked = Some(super::Preview {
+            work: tab.current_work().unwrap().clone(),
+            status: read::Status::default(),
+        });
+        assert_eq!(tab.selected_lane().unwrap().slot, 0);
+        tab.linked = None;
         assert_eq!(tab.work_rows().visual(1), 2);
         let dirty = tab.graph.nodes.as_ptr();
         tab.work.get_mut(&tab.path).unwrap().count = 2;
