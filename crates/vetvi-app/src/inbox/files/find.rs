@@ -128,12 +128,13 @@ impl Files {
             return;
         };
         if let Some(&first) = self.headers.get(hit.file)
-            && let Some(offset) = self.rows[first..].iter().position(|r| {
-                matches!(r,
-                FileRow::Code{file,line,start,end} if (*file,*line)==(hit.file,hit.line) &&
-                (*start..*end).contains(&hit.bytes.start))
-            })
+            && let Some((offset, right)) = self.rows[first..]
+                .iter()
+                .take_while(|r| r.file() == hit.file)
+                .enumerate()
+                .find_map(|(n, r)| Some((n, r.containing(hit.line, hit.bytes.start)?)))
         {
+            self.focus_left = !right;
             self.select(first + offset, ScrollStrategy::Center);
         }
     }

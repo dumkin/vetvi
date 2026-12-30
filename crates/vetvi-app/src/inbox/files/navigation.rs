@@ -29,12 +29,13 @@ impl Vetvi {
         let Some(r) = self.hosted_item().filter(|r| r.section == Section::Files) else {
             return;
         };
+        let split = r.files.split;
         if r.files.filter.is_none() {
             self.init_file_search(w, cx);
         }
         let width = f32::from(w.viewport_size().width);
-        let gutter = 200.;
-        let available = width - Files::sidebar(width) - gutter;
+        let body = width - Files::sidebar(width);
+        let available = if split { body / 2. - 152. } else { body - 200. };
         let columns = (available / Files::char_width(self.font)).clamp(12., 600.) as usize;
         let tab = self.prefs.tab;
         if let Some(r) = self.hosted_item_mut() {
@@ -123,11 +124,28 @@ impl Vetvi {
         let i = f.active();
         match action {
             FileAction::Jump(i) => f.jump(i),
-            FileAction::Pick(row) => f.select(row, ScrollStrategy::Nearest),
-            FileAction::CopyLine(row) => {
-                if let Some(&FileRow::Code { file, line, .. }) = f.rows.get(row) {
+            FileAction::Split => {
+                if let Some((side, _)) = f
+                    .rows
+                    .get(f.selection)
+                    .and_then(|row| row.preferred(f.focus_left))
+                {
+                    f.focus_left = !side;
+                }
+                f.split = !f.split;
+                f.dragging = false;
+                f.invalidate();
+            }
+            FileAction::Pick(row, right) => {
+                f.focus_left = !right;
+                f.select(row, ScrollStrategy::Nearest)
+            }
+            FileAction::CopyLine(row, right) => {
+                if let Some(row) = f.rows.get(row)
+                    && let Some(piece) = row.piece(right)
+                {
                     cx.write_to_clipboard(ClipboardItem::new_string(
-                        f.items[file].lines[line].text.clone(),
+                        f.items[row.file()].lines[piece.line].text.clone(),
                     ));
                 }
             }
@@ -259,8 +277,12 @@ impl Vetvi {
         if ctrl && key == "c" {
             if let Some(text) = f.copy_selection() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-            } else {
-                self.review_file_action(FileAction::CopyLine(f.selection), w, cx);
+            } else if let Some((side, _)) = f
+                .rows
+                .get(f.selection)
+                .and_then(|r| r.preferred(f.focus_left))
+            {
+                self.review_file_action(FileAction::CopyLine(f.selection, side), w, cx);
             }
             return true;
         }
@@ -290,8 +312,10 @@ impl Vetvi {
             "c" if !e.is_held => {
                 let anchor = if f.text.is_some_and(|(_, sel)| sel.anchor != sel.head) {
                     f.selected_anchor()
-                } else if let Some(FileRow::Code { file, line, .. }) = f.rows.get(f.selection) {
-                    f.items[*file].anchor(*line)
+                } else if let Some(row) = f.rows.get(f.selection)
+                    && let Some((_, part)) = row.preferred(f.focus_left)
+                {
+                    f.items[row.file()].anchor(part.line)
                 } else {
                     None
                 };
@@ -318,6 +342,8 @@ impl Vetvi {
                 return true;
             }
             "down" | "j" => FileAction::Move(1),
+            "s" if !e.is_held => FileAction::Split,
+            "left" | "right" if f.split => FileAction::Pick(f.selection, key == "right"),
             "up" | "k" => FileAction::Move(-1),
             "pagedown" => FileAction::Move(18),
             "pageup" => FileAction::Move(-18),

@@ -377,7 +377,24 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                         })
                     })
                 })
-                .child(status(file, c))
+                .when(width > 685., |v| v.child(status(file, c)))
+                .child(selected(
+                    f.split,
+                    c,
+                    command(
+                        "split-review",
+                        F::Split,
+                        if f.split {
+                            "Return to unified diff · S"
+                        } else {
+                            "Compare old and new side by side · S"
+                        },
+                        c,
+                        cx,
+                    )
+                    .child(icon("columns-2"))
+                    .when(width > 510., |v| v.child("Split")),
+                ))
                 .child(
                     button("copy-file", Action::Copy(file.path.clone()), c, cx)
                         .aria_label("Copy file path")
@@ -672,177 +689,245 @@ fn row(
                     .child(mono(t.notes.len().to_string())),
             );
         }
-        FileRow::Code {
-            line: index,
-            start,
-            end,
-            ..
-        } => {
-            let code = file.lines.get(index)?;
-            let color = match code.sign {
-                '+' => c.green,
-                '-' => c.red,
-                '@' => c.link,
-                _ => c.bg,
-            };
-            let bg = tint(c.bg, color, if chosen { 24 } else { 11 });
-            let number = |n: Option<u32>| {
-                mono(
-                    n.filter(|_| start == 0)
-                        .map(|n| n.to_string())
-                        .unwrap_or_default(),
-                )
-                .w(px(48.))
-                .text_color(rgb(c.muted))
-                .text_right()
-            };
-            let mut text = source::DisplayLine::fragment(&code.text, start..end, 0, tab);
-            let sign = if start != 0 {
-                "↳".into()
-            } else if code.sign == '@' || code.sign == '\\' {
-                " ".into()
+        FileRow::Code { .. } => {
+            if f.split {
+                for right in [false, true] {
+                    let cell =
+                        code_cell(r, n, right, (font, tab), paper, c, cx).unwrap_or_else(|| {
+                            div()
+                                .h_full()
+                                .flex_1()
+                                .min_w_0()
+                                .bg(rgb(tint(c.bg, c.panel, 55)))
+                        });
+                    base = base.child(cell);
+                    if !right {
+                        base = base.child(div().w(px(1.)).h_full().bg(rgb(c.edge)));
+                    }
+                }
             } else {
-                code.sign.to_string()
-            };
-            let snippet = code::styled(&mut text, f, (i, index), start..end, bg, color, c);
-            let site = controls::code_site(&snippet, text, index);
-            let press = site.clone();
-            let released = site.clone();
-            let code_text = div()
-                .debug_selector(move || format!("hosted-text-{n}"))
-                .h_full()
-                .flex()
-                .items_center()
-                .cursor_text()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                        s.focus.focus(w, cx);
-                        if let Some(r) = s.hosted_item_mut() {
-                            r.files.press(n, press(e.position.x), e);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }),
-                )
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .min_w_0()
-                .child(snippet)
-                .font_family(mono_font())
-                .flex_1()
-                .text_size(px((font - 1.).clamp(11., 24.)))
-                .when(code.sign == '@', |v| v.text_color(rgb(c.link)));
-            let clickable = button_base(
-                ("review-line", n),
-                Action::Inbox(Box::new(Do::Files(F::Pick(n)))),
+                base = base.child(code_cell(
+                    r,
+                    n,
+                    row.preferred(f.focus_left)?.0,
+                    (font, tab),
+                    paper,
+                    c,
+                    cx,
+                )?);
+            }
+        }
+    }
+    Some(base)
+}
+
+fn code_cell(
+    r: &Reading,
+    n: usize,
+    right: bool,
+    (font, tab): (f32, usize),
+    paper: Option<&crate::inbox::Paper>,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Option<Div> {
+    let f = &r.files;
+    let row = f.rows.get(n)?;
+    let i = row.file();
+    let file = f.items.get(i)?;
+    let crate::inbox::Piece {
+        line: index,
+        start,
+        end,
+    } = row.piece(right)?;
+    let chosen = f.selection == n && row.preferred(f.focus_left)?.0 == right;
+    let left = f.split && !right;
+    let code = file.lines.get(index)?;
+    let color = match code.sign {
+        '+' => c.green,
+        '-' => c.red,
+        '@' => c.link,
+        _ => c.bg,
+    };
+    let bg = tint(c.bg, color, if chosen { 24 } else { 11 });
+    let number = |n: Option<u32>| {
+        mono(
+            n.filter(|_| start == 0)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        )
+        .w(px(48.))
+        .text_color(rgb(c.muted))
+        .text_right()
+    };
+    let mut text = source::DisplayLine::fragment(&code.text, start..end, 0, tab);
+    let sign = if start != 0 {
+        "↳".into()
+    } else if code.sign == '@' || code.sign == '\\' {
+        " ".into()
+    } else {
+        code.sign.to_string()
+    };
+    let snippet = code::styled(&mut text, f, (i, index, right), start..end, bg, color, c);
+    let site = controls::code_site(&snippet, text, index);
+    let press = site.clone();
+    let released = site.clone();
+    let code_text = div()
+        .debug_selector(move || {
+            if left {
+                format!("hosted-left-{n}")
+            } else {
+                format!("hosted-text-{n}")
+            }
+        })
+        .h_full()
+        .flex()
+        .items_center()
+        .cursor_text()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                s.focus.focus(w, cx);
+                if let Some(r) = s.hosted_item_mut() {
+                    r.files.press(n, right, press(e.position.x), e);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }),
+        )
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .min_w_0()
+        .child(snippet)
+        .font_family(mono_font())
+        .flex_1()
+        .text_size(px((font - 1.).clamp(11., 24.)))
+        .when(code.sign == '@', |v| v.text_color(rgb(c.link)));
+    let clickable = button_base(
+        (
+            if left {
+                "review-line-left"
+            } else {
+                "review-line"
+            },
+            n,
+        ),
+        Action::Inbox(Box::new(Do::Files(F::Pick(n, right)))),
+        c,
+        cx,
+    )
+    .h_full()
+    .min_w_0()
+    .rounded_none()
+    .flex_shrink_0()
+    .px_0()
+    .gap_0()
+    .aria_selected(chosen)
+    .hover(move |v| v.bg(rgb(tint(bg, c.link, 10))))
+    .when(!f.split || !right, |v| v.child(number(code.old)))
+    .when(!f.split || right, |v| v.child(number(code.new)))
+    .child(
+        mono(sign)
+            .text_center()
+            .w(px(24.))
+            .text_color(rgb(if color == c.bg { c.muted } else { color })),
+    );
+    let group = SharedString::from(format!("line-group-{n}-{right}"));
+    let anchor = file
+        .anchor(index)
+        .filter(|_| start == 0 && r.detail.as_ref().is_some_and(|d| d.summary.state.open()));
+    let mut gutter = line().w(px(26.)).h_full().justify_center();
+    if let Some(anchor) = anchor {
+        use crate::inbox::{Feedback, Target};
+        let saved = paper.and_then(|p| {
+            p.review
+                .comments
+                .iter()
+                .find(|d| d.anchor.matches(file, code))
+        });
+        let anchor = saved
+            .map(|d| d.anchor.clone())
+            .or_else(|| f.selected_anchor().filter(|a| a.matches(file, code)))
+            .unwrap_or(anchor);
+        let saved = saved.is_some();
+        let label = if saved {
+            "Edit draft · C"
+        } else {
+            "Comment on line · C"
+        };
+        let a = Do::Feedback(Feedback::Begin(Target::Inline(anchor)));
+        gutter = gutter.child(
+            control(
+                (if left { "line-note-left" } else { "line-note" }, n),
+                a,
+                label,
+                Paint {
+                    hover: c.accent,
+                    ..c
+                },
+                cx,
+            )
+            .h(px(20.))
+            .w(px(21.))
+            .px_0()
+            .justify_center()
+            .text_color(rgb(c.bg))
+            .bg(rgb(if saved { c.gold } else { c.link }))
+            .when(!chosen && !saved, |v| {
+                v.opacity(0.).group_hover(group.clone(), |v| v.opacity(1.))
+            })
+            .child(icon(if saved { "message-square" } else { "plus" })),
+        );
+    }
+    let base = line()
+        .h_full()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .group(group.clone())
+        .bg(rgb(bg))
+        .border_l_2()
+        .border_color(rgb(if chosen { c.accent } else { bg }))
+        .pr_2()
+        .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+            if e.dragging()
+                && let Some(r) = s.hosted_item_mut()
+                && r.files.dragging
+                && r.files.drag(n, right, site(e.position.x))
+            {
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |s, e: &MouseUpEvent, _, cx| {
+                if let Some(r) = s.hosted_item_mut()
+                    && r.files.dragging
+                    && r.files.drag(n, right, released(e.position.x))
+                {
+                    cx.notify();
+                }
+            }),
+        )
+        .child(gutter)
+        .child(clickable)
+        .child(code_text)
+        .child(
+            command(
+                (if left { "copy-code-left" } else { "copy-code" }, n),
+                F::CopyLine(n, right),
+                "Copy line",
                 c,
                 cx,
             )
             .h_full()
-            .min_w_0()
-            .rounded_none()
-            .flex_shrink_0()
-            .px_0()
-            .gap_0()
-            .aria_selected(chosen)
-            .hover(move |v| v.bg(rgb(tint(bg, c.link, 10))))
-            .child(number(code.old))
-            .child(number(code.new))
-            .child(
-                mono(sign)
-                    .text_center()
-                    .w(px(24.))
-                    .text_color(rgb(if color == c.bg { c.muted } else { color })),
-            );
-            let group = SharedString::from(format!("line-group-{n}"));
-            let anchor = file.anchor(index).filter(|_| {
-                start == 0 && r.detail.as_ref().is_some_and(|d| d.summary.state.open())
-            });
-            let mut gutter = line().w(px(26.)).h_full().justify_center();
-            if let Some(anchor) = anchor {
-                use crate::inbox::{Feedback, Target};
-                let saved = paper.and_then(|p| {
-                    p.review
-                        .comments
-                        .iter()
-                        .find(|d| d.anchor.matches(file, code))
-                });
-                let anchor = saved
-                    .map(|d| d.anchor.clone())
-                    .or_else(|| f.selected_anchor().filter(|a| a.matches(file, code)))
-                    .unwrap_or(anchor);
-                let saved = saved.is_some();
-                let label = if saved {
-                    "Edit draft · C"
-                } else {
-                    "Comment on line · C"
-                };
-                let a = Do::Feedback(Feedback::Begin(Target::Inline(anchor)));
-                gutter = gutter.child(
-                    control(
-                        ("line-note", n),
-                        a,
-                        label,
-                        Paint {
-                            hover: c.accent,
-                            ..c
-                        },
-                        cx,
-                    )
-                    .h(px(20.))
-                    .w(px(21.))
-                    .px_0()
-                    .justify_center()
-                    .text_color(rgb(c.bg))
-                    .bg(rgb(if saved { c.gold } else { c.link }))
-                    .when(!chosen && !saved, |v| {
-                        v.opacity(0.).group_hover(group.clone(), |v| v.opacity(1.))
-                    })
-                    .child(icon(if saved { "message-square" } else { "plus" })),
-                );
-            }
-            base = base
-                .group(group.clone())
-                .bg(rgb(bg))
-                .border_l_2()
-                .border_color(rgb(if chosen { c.accent } else { bg }))
-                .pr_2()
-                .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
-                    if e.dragging()
-                        && let Some(r) = s.hosted_item_mut()
-                        && r.files.dragging
-                        && r.files.drag(n, site(e.position.x))
-                    {
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |s, e: &MouseUpEvent, _, cx| {
-                        if let Some(r) = s.hosted_item_mut()
-                            && r.files.dragging
-                            && r.files.drag(n, released(e.position.x))
-                        {
-                            cx.notify();
-                        }
-                    }),
-                )
-                .child(gutter)
-                .child(clickable)
-                .child(code_text)
-                .child(
-                    command(("copy-code", n), F::CopyLine(n), "Copy line", c, cx)
-                        .h_full()
-                        .w(px(26.))
-                        .px_1()
-                        .text_color(rgb(c.link))
-                        .when(!chosen, |v| {
-                            v.opacity(0.).group_hover(group, |style| style.opacity(1.))
-                        })
-                        .child(icon("copy")),
-                );
-        }
-    }
+            .w(px(26.))
+            .px_1()
+            .text_color(rgb(c.link))
+            .when(!chosen, |v| {
+                v.opacity(0.).group_hover(group, |style| style.opacity(1.))
+            })
+            .child(icon("copy")),
+        );
+
     Some(base)
 }

@@ -5,7 +5,9 @@ use vetvi_forge::{Conversation, File, Page};
 
 mod find;
 mod navigation;
+mod panes;
 pub use find::Find;
+pub use panes::Piece;
 mod styles;
 mod text;
 mod threads;
@@ -23,14 +25,15 @@ pub enum FileAction {
     Jump(usize),
     Viewed(usize),
     Collapse(usize),
-    Pick(usize),
+    Split,
+    Pick(usize, bool),
     Move(isize),
     NextFile(isize),
     NextUnread,
     Unread,
     Thread(usize),
     CloseThread,
-    CopyLine(usize),
+    CopyLine(usize, bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,9 +41,7 @@ pub enum FileRow {
     Header(usize),
     Code {
         file: usize,
-        line: usize,
-        start: usize,
-        end: usize,
+        panes: [Option<Piece>; 2],
     },
     Comment(usize, usize),
     Notice(usize),
@@ -53,20 +54,6 @@ impl FileRow {
             | Self::Comment(i, _)
             | Self::Notice(i)
             | Self::Code { file: i, .. } => i,
-        }
-    }
-
-    fn same_line(self, other: Self) -> bool {
-        match (self, other) {
-            (
-                Self::Code {
-                    file: a, line: i, ..
-                },
-                Self::Code {
-                    file: b, line: j, ..
-                },
-            ) => a == b && i == j,
-            _ => self == other,
         }
     }
 }
@@ -88,6 +75,8 @@ pub struct Files {
     pub selection: usize,
     pub text: Option<(usize, source::Selection)>,
     pub dragging: bool,
+    pub split: bool,
+    pub focus_left: bool,
     pub thread: Option<usize>,
     pub threads: Vec<usize>,
     thread_rows: Vec<usize>,
@@ -97,7 +86,7 @@ pub struct Files {
     pub message: Option<&'static str>,
     pub code: UniformListScrollHandle,
     pub tree: UniformListScrollHandle,
-    layout: Option<(usize, usize)>,
+    layout: Option<(usize, usize, bool)>,
     headers: Vec<usize>,
     loaded_lines: usize,
 }
@@ -168,7 +157,7 @@ impl Files {
     }
 
     pub fn layout(&mut self, columns: usize, tab: usize, discussion: &Conversation) {
-        if self.layout == Some((columns, tab)) {
+        if self.layout == Some((columns, tab, self.split)) {
             return;
         }
         let old = self.rows.get(self.selection).copied();
@@ -200,25 +189,7 @@ impl Files {
                     }
                 }
             }
-            for (line, l) in f.lines.iter().enumerate() {
-                let parts = wrap::chunks(&l.text, columns, tab);
-                if parts.is_empty() {
-                    rows.push(FileRow::Code {
-                        file,
-                        line,
-                        start: 0,
-                        end: l.text.len(),
-                    });
-                } else {
-                    for fragment in parts {
-                        rows.push(FileRow::Code {
-                            file,
-                            line,
-                            start: fragment.start,
-                            end: fragment.end,
-                        });
-                    }
-                }
+            Self::render_rows(&mut rows, file, f, (columns, tab), self.split, |rows, l| {
                 for (right, n) in [(true, l.new), (false, l.old)] {
                     if let Some(threads) = n.and_then(|n| by_position.get(&(right, n))) {
                         for &thread in threads {
@@ -232,11 +203,11 @@ impl Files {
                         }
                     }
                 }
-            }
+            });
         }
         self.rows = rows;
         self.index_threads(discussion);
-        self.layout = Some((columns, tab));
+        self.layout = Some((columns, tab, self.split));
         if let Some(key) = old {
             self.selection = self.restore(key);
         }
@@ -283,7 +254,12 @@ impl Files {
             + slice
                 .iter()
                 .position(|&r| r == key)
-                .or_else(|| slice.iter().position(|r| r.same_line(key)))
+                .or_else(|| {
+                    let (_, part) = key.preferred(self.focus_left)?;
+                    slice
+                        .iter()
+                        .position(|r| r.containing(part.line, part.start).is_some())
+                })
                 .unwrap_or_default()
     }
 

@@ -6,6 +6,52 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 1880.);
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.click("review-line-3");
+    ui.click("split-review");
+    ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert!(f.split && f.focus_left);
+        assert_eq!(f.selection, 3);
+    });
+    ui.cx.simulate_keystrokes("ctrl-c");
+    assert!(
+        cx.read_from_clipboard()
+            .unwrap()
+            .text()
+            .unwrap()
+            .contains("filter")
+    );
+    ui.cx.simulate_keystrokes("right ctrl-c");
+    assert!(
+        cx.read_from_clipboard()
+            .unwrap()
+            .text()
+            .unwrap()
+            .contains("expired entry")
+    );
+    ui.click("line-note-left-3");
+    ui.read(|s| {
+        let e = s.paper().unwrap().editor.as_ref().unwrap();
+        assert!(e.suggestion.is_none());
+        assert!(e.target.label().contains("−18"));
+    });
+    ui.cx.simulate_keystrokes("escape");
+    ui.flush();
+    ui.click("review-line-left-3");
+    ui.cx.simulate_keystrokes("s");
+    ui.flush();
+    ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert!(!f.split && f.focus_left);
+        assert_eq!(f.rows[f.selection].piece(false).unwrap().line, 2);
+    });
+}
+
+#[gpui::test]
 fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut TestAppContext) {
     use gpui::{MouseButton::Left, point};
     let mut ui = Screen::new(cx, 1290.);

@@ -7,7 +7,7 @@ use std::ops::Range;
 pub(super) fn styled(
     shown: &mut source::DisplayLine,
     files: &Files,
-    (file, line): (usize, usize),
+    (file, line, right): (usize, usize, bool),
     bytes: Range<usize>,
     bg: u32,
     change: u32,
@@ -21,7 +21,7 @@ pub(super) fn styled(
         .as_ref()
         .map(|f| f.visible(file, line, bytes))
         .unwrap_or_default();
-    let selection = files.selected_bytes(file, line);
+    let selection = files.selected_bytes(file, line, right);
     if spans.is_empty() && words.is_empty() && hits.is_empty() && selection.is_none() {
         return text;
     }

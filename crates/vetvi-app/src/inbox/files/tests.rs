@@ -52,22 +52,16 @@ fn thread_locations_follow_exact_wrapped_lines_and_survive_resize() -> Result<()
     assert_eq!(replies[1].1, 0);
     assert!(replies[1].0 >= 7);
     f.selection = replies[1].0 - 1;
-    assert!(matches!(
-        f.rows[f.selection],
-        FileRow::Code {
-            file: 0,
-            line: 2,
-            ..
-        }
-    ));
+    assert_eq!(f.rows[f.selection].file(), 0);
+    assert_eq!(f.rows[f.selection].piece(true).unwrap().line, 2);
     let mut combined = String::new();
     for row in &f.rows {
-        if let FileRow::Code {
-            file: 0,
-            line: 2,
-            start,
-            end,
-        } = *row
+        if row.file() == 0
+            && let Some(super::Piece {
+                line: 2,
+                start,
+                end,
+            }) = row.piece(true)
         {
             combined.push_str(&f.items[0].lines[2].text[start..end]);
         }
@@ -82,6 +76,47 @@ fn thread_locations_follow_exact_wrapped_lines_and_survive_resize() -> Result<()
     assert_eq!(f.selection, 0);
     assert_eq!(f.rows[1], FileRow::Header(1));
     assert_eq!(f.rows.last(), Some(&FileRow::Notice(2)));
+    Ok(())
+}
+
+#[test]
+fn split_keeps_wrapped_edits_aligned_and_emits_each_thread_once() -> Result<()> {
+    let (mut f, conversation) = fixture()?;
+    f.split = true;
+    f.layout(13, 4, &conversation);
+    let index = f
+        .rows
+        .iter()
+        .position(|r| r.containing(1, 0) == Some(false))
+        .unwrap();
+    assert_eq!(f.rows[index].piece(true).unwrap().line, 2);
+    assert_eq!(f.rows[index + 1].piece(false), None);
+    let replies = f
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(j, r)| match *r {
+            FileRow::Comment(0, i) => Some((j, i)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0].1, 1);
+    assert_eq!(replies[1].1, 0);
+    assert!(replies[0].0 > index + 1);
+    f.selection = index;
+    f.focus_left = true;
+    f.select_file_text();
+    assert_eq!(f.copy_selection().unwrap(), "before");
+    f.split = false;
+    f.layout(120, 4, &conversation);
+    assert_eq!(f.rows[f.selection].piece(false).unwrap().line, 1);
+    assert_eq!(f.copy_selection().unwrap(), "before");
+    f.split = true;
+    f.focus_left = false;
+    f.layout(48, 4, &conversation);
+    f.select_file_text();
+    assert_eq!(f.copy_selection().unwrap(), f.items[0].lines[2].text);
     Ok(())
 }
 
