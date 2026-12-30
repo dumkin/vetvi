@@ -543,6 +543,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release-mode projection benchmark for large working trees"]
+    fn projection_latency() {
+        use std::time::Instant;
+        let names = (0..10_000)
+            .map(|n| format!("packages/lib{:03}/src/handlers/file{n:05}.rs", n / 50))
+            .collect::<Vec<_>>();
+        let rows = names
+            .iter()
+            .map(|path| ('.', 'M', path.as_str()))
+            .collect::<Vec<_>>();
+        for tree in [false, true] {
+            let mut tab = working(&rows);
+            tab.build_files(tree);
+            let op = Op::Stage(vec![names[0].as_str().into()]);
+            for run in 0..21 {
+                let t = Instant::now();
+                let mut pending = PendingIndex::new(&tab, &op, tree).unwrap();
+                pending.input_revision = Some(1);
+                tab.pending_index = Some(pending);
+                let first = t.elapsed().as_micros();
+                for i in 1..5 {
+                    tab.enqueue(i, tree, Some(1)).unwrap();
+                }
+                let burst = t.elapsed().as_micros();
+                let (list, files) = tab.displayed_files(tree);
+                assert_eq!((list.staged, list.unstaged), (5, 9_995));
+                assert_eq!(files.len(), names.len());
+                assert_eq!(tab.preview_item(tree).unwrap().path, names[5]);
+                assert_eq!(tab.explorer.staged, 0);
+                tab.pending_index = None;
+                if run > 0 {
+                    println!("projection_us,{tree},{first},{burst}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn clicking_a_file_keeps_shift_selection_and_staging_in_the_list() {
         let mut tab = working(&[('.', 'M', "a"), ('.', 'M', "b"), ('.', 'M', "c")]);
         let pos = tab
