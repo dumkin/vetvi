@@ -14,6 +14,7 @@ mod finder;
 pub(crate) use finder::Finder;
 mod hints;
 mod history;
+mod integrations_ui;
 pub(crate) use history::ExpandedRefs;
 pub(crate) use history::LaneDrag;
 mod navigation;
@@ -1802,6 +1803,9 @@ impl Vetvi {
                 if *command == forge::COMMAND {
                     accept = false;
                     box_ui = box_ui.child(request::form(self, c, cx));
+                } else if let Some((provider, _)) = integrations::form(command) {
+                    ok = "Connect";
+                    box_ui = box_ui.child(self.token_help(command, provider, c, cx));
                 }
             }
             Menu::Request(card) => {

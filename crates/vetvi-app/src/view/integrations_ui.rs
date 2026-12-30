@@ -1,0 +1,222 @@
+use super::*;
+use vetvi_forge::Provider;
+
+pub(super) fn provider_badge(provider: Provider, c: Paint) -> Div {
+    let (symbol, color) = match provider {
+        Provider::GitHub => ("GH", c.link),
+        Provider::GitLab => ("GL", c.gold),
+    };
+    line()
+        .size(px(27.))
+        .rounded(px(6.))
+        .justify_center()
+        .bg(rgb(tint(c.panel, color, 15)))
+        .text_color(rgb(color))
+        .child(mono(symbol).font_weight(FontWeight::BOLD))
+}
+
+impl Vetvi {
+    pub(super) fn token_help(
+        &self,
+        title: &'static str,
+        provider: Provider,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Div {
+        let details = match provider {
+            Provider::GitHub => {
+                "Select the repositories to review. Give Pull requests and Issues read and write access, and Contents read access. Merging also requires Contents write access."
+            }
+            Provider::GitLab => {
+                "Use read_api for a read-only account or api to comment, approve, and manage issues."
+            }
+        };
+        col()
+            .gap_2()
+            .child(
+                line()
+                    .id("new-token")
+                    .role(Role::Link)
+                    .cursor_pointer()
+                    .text_color(rgb(c.link))
+                    .gap_1()
+                    .child(icon("external-link"))
+                    .child(format!("Create a token on {}", provider.name()))
+                    .on_click(
+                        cx.listener(move |s, _, _, cx| match s.form_server(title, cx) {
+                            Ok(server) => cx.open_url(&server.token_url()),
+                            Err(e) => {
+                                s.accounts.status = e.to_string();
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            )
+            .child(div().text_color(rgb(c.muted)).child(details))
+            .child(div().child(
+                "Vetvi verifies your account and saves the token in the system credential store.",
+            ))
+            .when(!self.accounts.status.is_empty(), |v| {
+                v.child(
+                    div()
+                        .text_color(rgb(c.gold))
+                        .child(self.accounts.status.clone()),
+                )
+            })
+    }
+
+    pub(super) fn integrations_panel(&self, c: Paint, cx: &Context<Self>) -> Div {
+        let mut panel = col().w_full().flex_shrink_0().gap_3().py_2()
+            .child(div().text_color(rgb(c.muted))
+                .child("Connect an account to see code reviews and issues in repositories with a matching remote."))
+            .when(!self.accounts.status.is_empty(), |v| v.child(div().px_3().py_2().rounded(px(6.))
+                .bg(rgb(c.panel)).child(self.accounts.status.clone())));
+        for provider in [Provider::GitHub, Provider::GitLab] {
+            let enterprise = if provider == Provider::GitHub {
+                "Enterprise Server"
+            } else {
+                "Self-managed"
+            };
+            let mut card = col()
+                .w_full()
+                .flex_shrink_0()
+                .gap_2()
+                .p_3()
+                .bg(rgb(c.panel))
+                .border_1()
+                .border_color(rgb(c.edge))
+                .rounded(px(7.));
+            let connected = self
+                .accounts
+                .items
+                .iter()
+                .any(|a| a.server.provider() == provider && a.server.is_cloud());
+            let label = if connected { "Add account" } else { "Connect" };
+            let heading = line()
+                .gap_2()
+                .child(provider_badge(provider, c))
+                .child(
+                    txt(provider.name())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(16.)),
+                )
+                .child(fill())
+                .when(!self.accounts.busy, |v| {
+                    v.child(
+                        line()
+                            .id(("self-hosted", provider as usize))
+                            .role(Role::Button)
+                            .aria_label(format!("Connect to {} {enterprise}", provider.name()))
+                            .cursor_pointer()
+                            .px_2()
+                            .h(px(30.))
+                            .gap_1()
+                            .rounded(px(5.))
+                            .text_color(rgb(c.link))
+                            .hover(move |v| v.bg(rgb(c.hover)))
+                            .child(icon("plus"))
+                            .child(enterprise)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.account_form(provider, Some(String::new()), w, cx)
+                            })),
+                    )
+                    .child(
+                        line()
+                            .id(("connect-account", provider as usize))
+                            .role(Role::Button)
+                            .aria_label(format!("{label} · {}", provider.name()))
+                            .cursor_pointer()
+                            .px_3()
+                            .h(px(30.))
+                            .rounded(px(5.))
+                            .text_color(rgb(c.link))
+                            .bg(rgb(tint(c.panel, c.link, 12)))
+                            .hover(move |v| v.bg(rgb(c.select)))
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.account_form(provider, None, w, cx)
+                            })),
+                    )
+                });
+            card = card.child(heading);
+            for (index, a) in self
+                .accounts
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.server.provider() == provider)
+            {
+                let (status, color) = if a.session.is_some() {
+                    (if a.saved { "Connected" } else { "Session only" }, c.green)
+                } else if a.failure.is_some() {
+                    ("Sign-in required", c.gold)
+                } else {
+                    ("Connecting…", c.muted)
+                };
+                let host = (!a.server.is_cloud()).then(|| a.server.host().to_owned());
+                card = card.child(
+                    line()
+                        .gap_2()
+                        .h(px(36.))
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(rgb(c.edge))
+                        .child(txt(format!("@{}", a.login)).font_weight(FontWeight::MEDIUM))
+                        .child(
+                            txt(a.server.host().to_owned())
+                                .flex_1()
+                                .text_color(rgb(c.muted)),
+                        )
+                        .child(txt(status).text_color(rgb(color)))
+                        .when(a.failure.is_some(), |v| {
+                            v.child(
+                                line()
+                                    .id(("account-retry", index))
+                                    .role(Role::Button)
+                                    .text_color(rgb(c.link))
+                                    .cursor_pointer()
+                                    .child("Retry")
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.unlock_account(index, w, cx)
+                                    })),
+                            )
+                        })
+                        .when(!self.accounts.busy, |v| {
+                            v.child(
+                                line()
+                                    .id(("account-change", index))
+                                    .role(Role::Button)
+                                    .text_color(rgb(c.link))
+                                    .px_1()
+                                    .cursor_pointer()
+                                    .child("Reconnect")
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.account_form(provider, host.clone(), w, cx)
+                                    })),
+                            )
+                            .child(
+                                line()
+                                    .id(("account-remove", index))
+                                    .role(Role::Button)
+                                    .px_1()
+                                    .text_color(rgb(c.muted))
+                                    .cursor_pointer()
+                                    .child("Disconnect")
+                                    .hover(move |v| v.text_color(rgb(c.red)))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.disconnect_account(index, w, cx)
+                                    })),
+                            )
+                        }),
+                );
+                if let Some(error) = &a.failure {
+                    card = card.child(div().text_color(rgb(c.gold)).child(error.clone()));
+                }
+            }
+            panel = panel.child(card);
+        }
+        panel.child(div().text_color(rgb(c.muted)).text_size(px(12.)).child(
+            "Git fetch and push continue to use your Git credentials. Disconnecting removes the saved review token from this device."
+        ))
+    }
+}

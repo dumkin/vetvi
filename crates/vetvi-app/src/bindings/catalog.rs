@@ -248,6 +248,7 @@ pub const CATALOG: &[Command] = &[
     command("logs.copy_all", "Copy filtered events", LOGS, "mod+shift+c"),
     command("report.copy", "Copy report", REPORT, "mod+c"),
     command("app.settings", "Settings", MAIN, "mod+,"),
+    command("app.integrations", "Integrations", MAIN, ""),
     command("app.larger", "Larger text", MAIN, "mod+= mod+plus"),
     command("app.smaller", "Smaller text", MAIN, "mod+-"),
     command("app.normal", "Reset text size", MAIN, "mod+0"),

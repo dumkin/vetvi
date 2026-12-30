@@ -140,7 +140,7 @@ impl Server {
 
     pub fn token_url(&self) -> String {
         let path = match self.provider {
-            Provider::GitHub => "settings/personal-access-tokens/new",
+            Provider::GitHub => "settings/personal-access-tokens/new?name=Vetvi&pull_requests=write&issues=write&contents=read",
             Provider::GitLab => "-/user_settings/personal_access_tokens?name=Vetvi&scopes=api",
         };
         format!("https://{}/{path}", self.host())

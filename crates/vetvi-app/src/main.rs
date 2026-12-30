@@ -14,6 +14,7 @@ mod forge;
 mod health;
 mod inspector;
 mod instance;
+mod integrations;
 mod keys;
 mod navigation;
 mod pending_index;
@@ -437,6 +438,7 @@ struct Vetvi {
     db: Profile,
     columns: columns::Columns,
     avatars: avatars::Avatars,
+    accounts: integrations::Accounts,
     prefs: preferences::Preferences,
     settings: Option<preferences::Panel>,
     activity: Option<preferences::Activity>,
@@ -564,6 +566,7 @@ impl Vetvi {
         let projects = projects::Projects::load(&db, &mut tabs);
         let strip = session::TabStrip::load(&db, &tabs, prefs.groups);
         let mut app = Self {
+            accounts: integrations::Accounts::load(&db),
             columns: columns::Columns::load(&db.get("history_columns")),
             avatars: avatars::Avatars::new(db.get("gravatar") == "yes"),
             settings: None,
@@ -739,6 +742,11 @@ impl Vetvi {
         app
     }
     fn can_close(&mut self, discard: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.accounts.busy {
+            self.message = "Wait for the account change to finish before closing.".into();
+            cx.notify();
+            return false;
+        }
         if self.writes.any() || self.cloning.is_some() || self.transfers.count() > 0 {
             self.message =
                 "A Git operation is still running. Wait for it to finish before closing.".into();

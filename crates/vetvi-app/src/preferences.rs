@@ -108,13 +108,15 @@ pub struct Activity {
 }
 pub const ACTIVITY_TABS: [&str; 4] = ["Application", "Repository", "Operations", "Diagnostics"];
 pub const DIAGNOSTICS: usize = 3;
-pub const SECTIONS: [(&str, &str); 6] = [
+pub const INTEGRATIONS: usize = 6;
+pub const SECTIONS: [(&str, &str); 7] = [
     ("settings-2", "General"),
     ("palette", "Appearance"),
     ("git-fork", "Commit graph"),
     ("git-compare", "Diff & review"),
     ("keyboard", "Keyboard"),
     ("activity", "Diagnostics"),
+    ("git-pull-request", "Integrations"),
 ];
 
 pub struct Setting {
@@ -178,6 +180,9 @@ impl Vetvi {
         cx.notify()
     }
     pub fn preference_page(&mut self, section: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if section == INTEGRATIONS {
+            self.unlock_accounts(None, w, cx);
+        }
         if let Some(panel) = self.settings.as_mut() {
             panel.section = section;
             panel.reset();

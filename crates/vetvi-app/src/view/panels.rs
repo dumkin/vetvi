@@ -307,6 +307,13 @@ impl Vetvi {
                     .child(controls),
             );
         }
+        if (search.is_empty() && panel.section == preferences::INTEGRATIONS)
+            || (!search.is_empty() && search.split_whitespace().all(|word|
+                "integrations github gitlab pull requests merge requests accounts issues code review enterprise connect tokens sign in".contains(word)))
+        {
+            body = body.child(self.integrations_panel(c, cx));
+            found += 1;
+        }
         if found == 0 {
             body = body.child(
                 txt("No matching preferences. Try a different search.")

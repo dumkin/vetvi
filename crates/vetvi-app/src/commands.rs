@@ -390,7 +390,17 @@ impl Vetvi {
         );
         self.fields = fields
             .into_iter()
-            .map(|(hint, v)| field(hint, v, w, cx))
+            .map(|(hint, v)| {
+                if hint == integrations::TOKEN {
+                    cx.new(|cx| {
+                        InputState::new(w, cx)
+                            .masked(true)
+                            .placeholder("Paste your access token")
+                    })
+                } else {
+                    field(hint, v, w, cx)
+                }
+            })
             .collect();
         for f in &self.fields {
             cx.subscribe(f, |s, _, e: &InputEvent, cx| {
@@ -522,6 +532,12 @@ impl Vetvi {
         }
     }
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Menu::Form(title, _)) = &self.menu
+            && integrations::form(title).is_some()
+        {
+            self.submit_account(title, w, cx);
+            return;
+        }
         let v = self
             .fields
             .iter()
@@ -1946,6 +1962,10 @@ impl Vetvi {
         cx.notify()
     }
     pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if k == "Integrations" {
+            self.manage_integrations(w, cx);
+            return;
+        }
         if let Some(available) = view::pictures::available(&self.t, k) {
             if available && k == "Image options" {
                 self.image_options(w, cx);
