@@ -254,6 +254,54 @@ fn partial_reads_verify_the_selected_bytes_and_recheck_after_review() -> Result<
 }
 
 #[test]
+fn changing_attribute_rules_invalidates_pending_files_and_hunks() -> Result<()> {
+    if !isolated(Some(
+        "changing_attribute_rules_invalidates_pending_files_and_hunks",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    fs::create_dir(root.join("src"))?;
+    r.commit("src/rules", "old\n", "rules");
+    fs::write(root.join("src/rules"), "new\n")?;
+    let path = Path::new("src/rules");
+    let loc = read::locate(root)?;
+    let unchanged = r.git(&["write-tree"]);
+    for name in [
+        "src/.gitattributes",
+        ".gitattributes",
+        ".git/info/attributes",
+    ] {
+        let attr = root.join(name);
+        fs::create_dir_all(attr.parent().unwrap())?;
+        for file in [true, false] {
+            let op = if file {
+                Stage(vec![path.into()])
+            } else {
+                Partial {
+                    chunk: change_chunks(root, path, ChangeKind::Stage)?.remove(0),
+                    lines: vec![],
+                }
+            };
+            let result = request(&r, op)?.run(&loc, || {
+                fs::write(&attr, "rules filter=unexpected\n")?;
+                Ok(())
+            });
+            let error = result.err().context("Expected a changed selection")?;
+            assert!(
+                error.to_string().contains("selection changed"),
+                "{name}, whole file = {file}: {error}"
+            );
+            assert_eq!(r.git(&["write-tree"]), unchanged);
+            assert_eq!(fs::read_to_string(root.join(path))?, "new\n");
+            fs::remove_file(&attr)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn exact_replacement_and_added_line_only_preserve_an_independent_staged_rule() -> Result<()> {
     if !isolated(Some(
         "exact_replacement_and_added_line_only_preserve_an_independent_staged_rule",

@@ -204,6 +204,24 @@ fn fingerprint(location: &Location, branch: Option<&str>, op: &Operation) -> Res
         safety::validate_path(&location.common_dir, &path)?;
         safety::hash_file(&mut hash, &location.common_dir.join(path))?;
     }
-    safety::hash_selection(&mut hash, &location.root, &safety::paths(op))?;
+    let paths = safety::paths(op);
+    safety::hash_selection(&mut hash, &location.root, &paths)?;
+    if matches!(op, Operation::Stage(_) | Operation::Partial { .. }) {
+        // Git may select a different clean filter or encoding even though
+        // the staged proof, worktree bytes and repository config still match.
+        // Read each ancestor once per snapshot, in selection order.
+        let info = Path::new("info/attributes");
+        safety::validate_path(&location.common_dir, info)?;
+        safety::hash_file(&mut hash, &location.common_dir.join(info))?;
+        let mut seen = std::collections::HashSet::new();
+        for path in paths {
+            for dir in path.ancestors().skip(1) {
+                if !seen.insert(dir) {
+                    break;
+                }
+                safety::hash_file(&mut hash, &location.root.join(dir).join(".gitattributes"))?;
+            }
+        }
+    }
     Ok(hash.finalize().into())
 }
