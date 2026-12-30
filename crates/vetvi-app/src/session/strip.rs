@@ -37,6 +37,21 @@ impl Group {
     pub fn anchor(&self) -> &Path {
         &self.members[0]
     }
+
+    /// Keep the active checkout reachable even with dozens of worktrees.
+    /// The order is physical, so a click in a short strip never shuffles it.
+    pub fn chip_range(&self, capacity: usize) -> std::ops::Range<usize> {
+        let count = capacity.max(1).min(self.members.len());
+        let current = self
+            .members
+            .iter()
+            .position(|p| p == &self.current)
+            .unwrap_or_default();
+        let start = current
+            .saturating_sub(count / 2)
+            .min(self.members.len() - count);
+        start..start + count
+    }
 }
 
 #[derive(Default)]
@@ -46,6 +61,7 @@ pub struct TabStrip {
     // In-memory breadcrumbs come from inspected gitlinks, never from a
     // common path prefix. A nested independent project is not a submodule.
     parents: HashMap<PathBuf, PathBuf>,
+    folded: std::collections::HashSet<PathBuf>,
     pub groups: Vec<Group>,
 }
 
@@ -171,6 +187,16 @@ impl TabStrip {
                 label_root,
                 separate,
             });
+        }
+    }
+
+    pub fn folded(&self, label: &Path) -> bool {
+        self.folded.contains(label)
+    }
+
+    pub fn toggle_fold(&mut self, label: PathBuf) {
+        if !self.folded.remove(&label) {
+            self.folded.insert(label);
         }
     }
 
@@ -341,6 +367,35 @@ mod tests {
         assert_eq!(strip.previous(&a.root), Some(b.root.as_path()));
         strip.rebuild(&[a.root.clone(), c.root], true);
         assert!(strip.previous(&a.root).is_none());
+    }
+
+    #[test]
+    fn visible_members_keep_physical_order_and_follow_the_active_checkout() {
+        let roots: Vec<_> = (0..10)
+            .map(|i| loc(&format!("tree-{i}"), "repo/.git"))
+            .collect();
+        let paths: Vec<_> = roots.iter().map(|p| p.root.clone()).collect();
+        let mut strip = TabStrip::default();
+        for p in &roots {
+            strip.record(p, "key", OpenMode::Normal);
+        }
+        strip.rebuild(&paths, true);
+        let label = strip.groups[0].label_root.clone();
+        strip.toggle_fold(label.clone());
+        for (i, p) in roots.iter().enumerate() {
+            strip.record(p, "key", OpenMode::Normal);
+            strip.rebuild(&paths, true);
+            assert!(strip.folded(&label));
+            let g = &strip.groups[0];
+            assert_eq!(g.members, paths);
+            for cap in [1, 2, 3, 5, 20] {
+                let range = g.chip_range(cap);
+                assert_eq!(range.len(), cap.min(10));
+                assert!(range.contains(&i) && range.end <= 10);
+            }
+        }
+        strip.toggle_fold(label.clone());
+        assert!(!strip.folded(&label));
     }
 
     #[test]

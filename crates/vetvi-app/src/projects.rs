@@ -232,6 +232,29 @@ impl Projects {
 }
 
 impl Vetvi {
+    /// The tab strip must never start a repository query while rendering.
+    pub fn tab_branch(&self, path: &Path) -> String {
+        if path == self.t.path
+            && let Some(branch) = self.t.switched.as_deref().or_else(|| self.t.branch_name())
+        {
+            return branch.into();
+        }
+        if let Some(work) = self.t.worktrees.iter().find(|w| w.path == path) {
+            if let Some(branch) = &work.branch {
+                return branch.strip_prefix("refs/heads/").unwrap_or(branch).into();
+            }
+            if let Some(head) = &work.head {
+                return short(head).to_owned();
+            }
+        }
+        self.projects
+            .find(path)
+            .and_then(|p| p.summary.as_ref())
+            .map(|s| s.branch.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| name(path))
+    }
+
     pub fn reveal_tab(&self, path: &Path) {
         if let Some(i) = self.strip.visible().position(|p| p == path) {
             self.tab_scroll.scroll_to_item(i);

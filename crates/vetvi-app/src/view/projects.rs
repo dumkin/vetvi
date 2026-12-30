@@ -72,7 +72,103 @@ impl Vetvi {
             .when(n == self.pick, |v| v.child(icon("corner-down-left")))
     }
 
-    pub(super) fn tab_bar(&self, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
+    fn member_chip(
+        &self,
+        id: SharedString,
+        path: &Path,
+        cap: f32,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = self.tab_branch(path);
+        let selected = path == self.t.path;
+        let summary = self.projects.find(path).and_then(|p| p.summary.as_ref());
+        let trouble = self.writes.failed(path)
+            || self.transfers.errors.contains_key(path)
+            || summary.is_some_and(|s| s.conflicts + s.collisions > 0);
+        let active =
+            self.writes.progress(path).is_some() || self.transfers.progress(path).is_some();
+        let changes = summary.map_or(0, |s| s.dirty);
+        let (glyph, tone) = if trouble {
+            ("triangle-alert", c.red)
+        } else if active {
+            ("activity", c.link)
+        } else if changes > 0 {
+            ("git-branch", c.gold)
+        } else if selected {
+            ("git-branch", c.accent)
+        } else {
+            ("git-branch", c.muted)
+        };
+        let mut description = format!("{label}  ·  {}", display_path(path));
+        if changes > 0 {
+            description += &format!("  ·  {changes} changed");
+        }
+        let menu = path.to_owned();
+        let close = path.to_owned();
+        button(id, Action::SelectTab(menu.clone()), c, cx)
+            .role(Role::Tab)
+            .aria_label(description.clone())
+            .aria_selected(selected)
+            .h(px(25.))
+            .px_1()
+            .gap_1()
+            .max_w(px(cap))
+            .text_size(px(12.))
+            .text_color(rgb(if selected { c.txt } else { c.muted }))
+            .when(selected, |v| {
+                v.bg(rgb(c.select)).font_weight(FontWeight::MEDIUM)
+            })
+            .child(line().text_color(rgb(tone)).child(icon(glyph)))
+            .child(txt(label))
+            .when(changes > 0, |v| {
+                v.child(
+                    txt(changes.to_string())
+                        .text_size(px(11.))
+                        .flex_shrink_0()
+                        .text_color(rgb(tone)),
+                )
+            })
+            .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.close_tab_view(close.clone(), true, w, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.context_menu(
+                        "Worktree tab",
+                        vec![
+                            (
+                                "View changes".into(),
+                                Action::OpenWorktree(menu.clone(), session::OpenMode::Changes),
+                            ),
+                            (
+                                "Open in separate tab".into(),
+                                Action::OpenWorktree(menu.clone(), session::OpenMode::Separate),
+                            ),
+                            (
+                                "Copy worktree path".into(),
+                                Action::Copy(display_path(&menu)),
+                            ),
+                            (
+                                "Close worktree view".into(),
+                                Action::CloseView(menu.clone()),
+                            ),
+                        ],
+                        w,
+                        cx,
+                    )
+                }),
+            )
+    }
+
+    pub(super) fn tab_bar(&self, width: f32, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
         let mut tabs = line()
             .id("tabs")
             .flex_1()
@@ -87,6 +183,17 @@ impl Vetvi {
             let pinned = self.projects.pin(&pin_target);
             let separate = group.separate;
             let can_split = group.members.len() > 1;
+            let folded = self.strip.folded(&group.label_root);
+            let expanded = can_split && !folded;
+            let (cap, max_width) = if width >= 1500. {
+                (4, 155.)
+            } else if width >= 1080. {
+                (3, 128.)
+            } else {
+                (2, 106.)
+            };
+            let shown = group.chip_range(cap);
+            let hidden = group.members.len() - shown.len();
             let label_root =
                 if group.label_root != *path && self.strip.group(&group.label_root).is_some() {
                     path
@@ -177,16 +284,19 @@ impl Vetvi {
                     v.aria_label(tip.clone())
                         .accessibility_id(format!("tabs.repo.{i}"))
                 })
-                .max_w(px(210.))
+                .max_w(px(if can_split { 156. } else { 210. }))
                 .h_full()
                 .text_color(rgb(if active { c.txt } else { c.muted }))
                 .gap_1()
                 .when(!c.hints, |el| {
                     el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 })
-                .child(line().text_color(rgb(color)).child(icon(glyph)))
+                .when(!expanded || pinned || failed || progress.is_some(), |v| {
+                    v.child(line().text_color(rgb(color)).child(icon(glyph)))
+                })
+                .when(can_split, |v| v.font_weight(FontWeight::SEMIBOLD))
                 .child(txt(label))
-                .when(dirty || progress.is_some() || failed, |el| {
+                .when(!expanded && (dirty || progress.is_some() || failed), |el| {
                     let flag = if progress.is_some() {
                         "…".into()
                     } else if failed {
@@ -214,7 +324,58 @@ impl Vetvi {
                     .border_t_2()
                     .border_color(rgb(c.edge))
                     .when(active, |v| v.bg(rgb(c.panel)).border_color(rgb(c.accent)))
+                    .when(can_split, |v| {
+                        let label = if expanded {
+                            "Collapse worktree tabs"
+                        } else {
+                            "Expand worktree tabs"
+                        };
+                        v.child(
+                            button(
+                                ("tab-fold", i),
+                                Action::ToggleTab(group.label_root.clone()),
+                                c,
+                                cx,
+                            )
+                            .aria_label(label)
+                            .aria_expanded(expanded)
+                            .px_1()
+                            .gap_1()
+                            .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                            .child(icon(if expanded {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            }))
+                            .when(folded, |b| {
+                                b.child(txt(group.members.len().to_string()).text_size(px(11.)))
+                            }),
+                        )
+                    })
                     .child(open)
+                    .when(expanded, |v| {
+                        v.children(shown.map(|n| {
+                            self.member_chip(
+                                format!("tab-tree-{i}-{n}").into(),
+                                &group.members[n],
+                                max_width,
+                                c,
+                                cx,
+                            )
+                        }))
+                        .when(hidden > 0, |v| {
+                            v.child(
+                                button(("tab-more", i), Action::TabMembers(path.clone()), c, cx)
+                                    .aria_label("Show all open worktrees")
+                                    .px_1()
+                                    .text_color(rgb(c.link))
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new("Show all open worktrees").build(w, cx)
+                                    })
+                                    .child(txt(format!("+{hidden}"))),
+                            )
+                        })
+                    })
                     .when(!pinned, |v| {
                         v.child(
                             button(("close", i), action, c, cx)

@@ -150,14 +150,38 @@ impl Vetvi {
         cx.notify();
     }
     pub fn close_tab(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab_view(path, false, w, cx)
+    }
+
+    pub fn close_tab_view(
+        &mut self,
+        path: PathBuf,
+        single: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.writes.keep_open() {
             self.message = "Wait for this operation to finish before closing the tab.".into();
             return;
         }
-        let Some(pos) = self.strip.visible().position(|v| v == &path) else {
+        let Some(pos) = self.strip.groups.iter().position(|g| {
+            if single {
+                g.members.len() > 1 && g.members.contains(&path)
+            } else {
+                g.current == path
+            }
+        }) else {
             return;
         };
-        let members = &self.strip.groups[pos].members;
+        let group = &self.strip.groups[pos];
+        let sibling = single
+            .then(|| group.members.iter().find(|p| *p != &path).cloned())
+            .flatten();
+        let members = if single {
+            std::slice::from_ref(&path)
+        } else {
+            group.members.as_slice()
+        };
         if let Err(e) = self.db.close_tabs(members) {
             self.message = e.to_string();
             return;
@@ -172,10 +196,11 @@ impl Vetvi {
             // Closing a tab with a neighbor does not need to start two
             // background status scans while that neighbor is opening.
             self.show_dashboard(self.tabs.is_empty(), w, cx);
-            if let Some(p) = self
-                .strip
-                .groups
-                .get(pos.min(self.strip.groups.len().saturating_sub(1)))
+            let groups = &self.strip.groups;
+            if let Some(p) = sibling
+                .as_ref()
+                .and_then(|p| groups.iter().find(|g| g.members.contains(p)))
+                .or_else(|| groups.get(pos.min(groups.len().saturating_sub(1))))
             {
                 self.open(p.current.clone(), w, cx)
             }

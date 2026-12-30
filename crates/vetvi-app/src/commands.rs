@@ -28,6 +28,9 @@ pub enum Action {
     Run(&'static str),
     Pin(PathBuf),
     CloseOthers(PathBuf),
+    CloseView(PathBuf),
+    ToggleTab(PathBuf),
+    TabMembers(PathBuf),
     EditGroup(PathBuf),
     ViewGroup(Option<String>),
     ProjectFetch(PathBuf),
@@ -1662,6 +1665,27 @@ impl Vetvi {
             }
             Action::Forget(p) => self.dialog(Menu::Forget(p), w, cx),
             Action::Close(p) => self.close_tab(p, w, cx),
+            Action::CloseView(p) => self.close_tab_view(p, true, w, cx),
+            Action::ToggleTab(label) => {
+                self.strip.toggle_fold(label);
+                self.reveal_tab(&self.t.path);
+            }
+            Action::TabMembers(path) => {
+                if let Some(group) = self.strip.group(&path) {
+                    let entries = group
+                        .members
+                        .iter()
+                        .map(|p| {
+                            let label = self.tab_branch(p);
+                            (
+                                format!("{label}   ·   {}", view::display_path(p)),
+                                Action::SelectTab(p.clone()),
+                            )
+                        })
+                        .collect();
+                    self.context_menu("Open worktrees", entries, w, cx);
+                }
+            }
             Action::ExportPatch(oid) => self.export_commit_patch(oid, w, cx),
             Action::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));

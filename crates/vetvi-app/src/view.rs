@@ -242,7 +242,7 @@ fn draggable(
 
 impl Vetvi {
     fn top(&self, c: Paint, width: f32, cx: &Context<Self>) -> Div {
-        let tabs = self.tab_bar(c, cx);
+        let tabs = self.tab_bar(width, c, cx);
         let current = self.t.branch_label();
         let destination = self.writes.switching_to(&self.t.key);
         let display =

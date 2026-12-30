@@ -420,6 +420,61 @@ impl Screen {
 }
 
 #[gpui::test]
+fn worktree_tabs_fold_overflow_and_close_only_the_clicked_checkout(cx: &mut TestAppContext) {
+    use crate::session::OpenMode;
+    use std::path::Path;
+    let mut ui = Screen::new(cx, 960.);
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.prefs.groups = true;
+            s.tabs = ["Atlas", "feature-map", "fix-cache"]
+                .map(Into::into)
+                .to_vec();
+            for path in s.tabs.iter().rev() {
+                let loc = vetvi_git::read::Location {
+                    root: path.clone(),
+                    git_dir: path.join(".git"),
+                    common_dir: "Atlas/.git".into(),
+                    bare: false,
+                };
+                s.strip.record(&loc, "simulated", OpenMode::Normal);
+            }
+            s.save_tab_order();
+            cx.notify();
+        })
+    });
+    ui.flush();
+    assert!(ui.cx.debug_bounds("tab-tree-0-0").is_some());
+    assert!(ui.cx.debug_bounds("tab-tree-0-1").is_some());
+    assert!(ui.cx.debug_bounds("tab-tree-0-2").is_none());
+    ui.click("tab-more-0");
+    ui.read(|s| {
+        assert_eq!(s.options.len(), 3);
+        assert!(
+            matches!(&s.options[2].1, crate::Action::SelectTab(p) if p == Path::new("fix-cache"))
+        );
+    });
+    ui.cx.simulate_keystrokes("escape");
+    ui.flush();
+    ui.click("tab-fold-0");
+    assert!(ui.cx.debug_bounds("tab-tree-0-0").is_none());
+    ui.click("tab-fold-0");
+    let target = ui.cx.debug_bounds("tab-tree-0-1").unwrap().center();
+    ui.cx
+        .simulate_mouse_down(target, gpui::MouseButton::Middle, Default::default());
+    ui.cx
+        .simulate_mouse_up(target, gpui::MouseButton::Middle, Default::default());
+    ui.flush();
+    ui.read(|s| {
+        assert_eq!(s.tabs.len(), 2);
+        assert_eq!(s.strip.groups.len(), 1);
+        assert_eq!(s.t.path, Path::new("Atlas"));
+        assert!(s.tabs.iter().all(|p| p != Path::new("feature-map")));
+    });
+    assert!(ui.cx.debug_bounds("tab-more-0").is_none());
+}
+
+#[gpui::test]
 fn review_from_sidebar_through_files_and_drafts_on_both_hosts(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 980.);
     ui.read(|s| {
