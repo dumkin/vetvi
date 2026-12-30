@@ -1,0 +1,35 @@
+//! Opt-in read smoke tests against public projects. No tokens or writes.
+use anyhow::{Result, ensure};
+use vetvi_forge::{Kind, Provider, Query, Session};
+
+fn read_project(provider: Provider, path: &str) -> Result<()> {
+    let project = provider.cloud().project(path)?;
+    let session = Session::anonymous(provider.cloud())?;
+    for kind in [Kind::Request, Kind::Issue] {
+        let page = session.queue(&project, &Query::open(kind))?;
+        ensure!(!page.items.is_empty(), "Expected some open items in {path}");
+        let detail = session.detail(&page.items[0].ticket)?;
+        ensure!(detail.summary.ticket == page.items[0].ticket);
+        eprintln!(
+            "{} {} · {} visible · {} · updates available {}",
+            provider.name(),
+            provider.plural(kind),
+            page.items.len(),
+            detail.summary.ticket.label(),
+            page.more
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires access to the public GitHub API"]
+fn github() -> Result<()> {
+    read_project(Provider::GitHub, "rust-lang/cargo")
+}
+
+#[test]
+#[ignore = "requires access to the public GitLab API"]
+fn gitlab() -> Result<()> {
+    read_project(Provider::GitLab, "gitlab-org/cli")
+}

@@ -8251,6 +8251,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "vetvi-core",
+ "vetvi-forge",
  "vetvi-git",
  "windows-sys 0.61.2",
 ]
@@ -8258,6 +8259,18 @@ dependencies = [
 [[package]]
 name = "vetvi-core"
 version = "0.1.0"
+
+[[package]]
+name = "vetvi-forge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
 
 [[package]]
 name = "vetvi-git"

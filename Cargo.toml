@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/vetvi-core", "crates/vetvi-git", "crates/vetvi-app"]
+members = ["crates/vetvi-core", "crates/vetvi-git", "crates/vetvi-forge", "crates/vetvi-app"]
 resolver = "3"
 
 [workspace.package]
@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 vetvi-core = { path = "crates/vetvi-core" }
+vetvi-forge = { path = "crates/vetvi-forge" }
 vetvi-git = { path = "crates/vetvi-git" }
 anyhow = "1"
 tempfile = "3"
