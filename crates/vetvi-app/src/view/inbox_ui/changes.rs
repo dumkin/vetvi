@@ -183,8 +183,10 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                     }
                     Some(
                         line()
+                            .w_full()
+                            .min_w_0()
                             .h(px(44.))
-                            .pr_2()
+                            .pr_3()
                             .pl_1()
                             .border_l_2()
                             .border_color(rgb(if active { c.accent } else { c.panel }))
@@ -204,7 +206,7 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                                 .aria_selected(active)
                                 .child(line().text_color(rgb(fg)).child(icon(glyph)))
                                 .child(name)
-                                .when(width > 318., |v| v.child(status(file, c))),
+                                .when(width >= 255., |v| v.child(status(file, c))),
                             ),
                     )
                 })
@@ -378,8 +380,12 @@ fn row(
             let open = !f.collapsed.contains(&i);
             let (glyph, color) = change(file.change, c);
             base = base
-                .bg(rgb(tint(c.panel, c.link, 9)))
-                .pr_2()
+                .bg(rgb(if chosen {
+                    c.select
+                } else {
+                    tint(c.panel, c.link, 9)
+                }))
+                .pr(px(14.))
                 .child(
                     command(
                         ("fold-file", i),
@@ -427,7 +433,7 @@ fn row(
             } else {
                 c.link
             };
-            base = base.bg(rgb(tint(c.panel, fg, 10))).pl_4().child(
+            base = base.bg(rgb(tint(c.panel, fg, 10))).pl_4().pr_3().child(
                 command(("review-note", j), F::Thread(j), "Open discussion", c, cx)
                     .h_full()
                     .flex_1()

@@ -266,6 +266,13 @@ pub(super) fn button_base(
         })
         .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
             cx.stop_propagation();
+            // A second click in the same place can land on Submit when
+            // Finish review has just opened the editor.
+            if event.click_count() > 1
+                && matches!(&a, Action::Inbox(op) if matches!(op.as_ref(), inbox::Action::Feedback(_)))
+            {
+                return;
+            }
             if event.click_count() == 2 {
                 match &a {
                     Action::Ref(i) => return s.checkout_reference(*i, w, cx),
