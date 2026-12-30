@@ -1,5 +1,20 @@
 use super::*;
 
+fn pane_heights(height: f32, wide: bool, base_lines: Option<usize>) -> (f32, f32, f32) {
+    // Never let a full ancestor file squeeze the editable result down
+    // to a single line. Use just one row for a short block.
+    let base = base_lines.map_or(0., |n| {
+        (38. + 23. * n.clamp(1, 8) as f32).min((height * 0.27).max(61.))
+    });
+    let main = (height - if base > 0. { base + 8. } else { 0. }).max(if wide { 96. } else { 174. });
+    if wide {
+        (base, main, main)
+    } else {
+        let sides = (main * 0.42).floor();
+        (base, sides, main - sides - 8.)
+    }
+}
+
 impl Vetvi {
     fn conflict_source(&self, side: usize, height: f32, c: Paint, cx: &Context<Self>) -> Div {
         let color = [c.gold, c.link, c.green][side];
@@ -28,8 +43,18 @@ impl Vetvi {
                         .text_color(rgb(color))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(txt(subtitle).flex_1().text_color(rgb(c.txt)))
-                .when(!local, |v| v.child(txt("File").text_color(rgb(c.muted)))),
+                .child(
+                    txt(subtitle.clone())
+                        .id(("conflict-side", side))
+                        .flex_1()
+                        .text_color(rgb(c.txt))
+                        .tooltip(move |w, cx| {
+                            Tooltip::new(format!("{title} · {subtitle}")).build(w, cx)
+                        }),
+                )
+                .when(!local, |v| {
+                    v.child(txt("Full file").text_size(px(12.)).text_color(rgb(c.muted)))
+                }),
         );
         let Some(source) = editor.source(side) else {
             let reason = if editor.present[side] {
@@ -47,7 +72,8 @@ impl Vetvi {
             return pane.child(txt("Empty").p_3().text_color(rgb(c.muted)));
         }
         let id = ["base-lines", "ours-lines", "theirs-lines"][side];
-        pane.child(
+        pane.child(controls::list_viewport(
+            ("conflict-scroll", side),
             uniform_list(
                 id,
                 source.len(),
@@ -99,10 +125,10 @@ impl Vetvi {
                 }),
             )
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            .with_width_from_item(Some(source.longest))
-            .track_scroll(&editor.scroll[side])
-            .size_full(),
-        )
+            .with_width_from_item(Some(source.longest)),
+            &editor.scroll[side],
+            c,
+        ))
     }
 
     pub(super) fn conflict_view(&self, c: Paint, w: &Window, cx: &Context<Self>) -> Div {
@@ -118,11 +144,14 @@ impl Vetvi {
             editor.error.as_ref()
         };
         let h = (height - 362. - if notice.is_some() { 32. } else { 0. }).clamp(128., 1230.);
-        let side_h = if wide { h } else { h * 0.42 };
-        let edit_h = if wide { h } else { h - side_h - 8. };
-        let left = if editor.base { 0 } else { 1 };
+        let (base_h, side_h, edit_h) = pane_heights(
+            h,
+            wide,
+            editor.base.then(|| editor.source(0).map_or(0, |s| s.len())),
+        );
         let result = col()
-            .flex_1()
+            .when(wide, |v| v.flex_1())
+            .when(!wide, |v| v.flex_shrink_0())
             .h(px(edit_h))
             .child(
                 line()
@@ -130,6 +159,16 @@ impl Vetvi {
                     .h(px(32.))
                     .px_2()
                     .child(txt("Result").font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        if editor.error.is_some() {
+                            txt("Check markers").text_color(rgb(c.gold))
+                        } else if editor.count > 0 {
+                            txt(format!("{} unresolved", editor.count)).text_color(rgb(c.gold))
+                        } else {
+                            txt("No markers").text_color(rgb(c.green))
+                        }
+                        .text_size(px(12.)),
+                    )
                     .child(fill())
                     .child(
                         txt(if editor.dirty {
@@ -149,7 +188,7 @@ impl Vetvi {
                     .font_family(mono_font())
                     .child(Textarea::new(&self.edit).h(px((edit_h - 33.).max(54.)))),
             );
-        let left_pane = self.conflict_source(left, side_h, c, cx);
+        let left_pane = self.conflict_source(1, side_h, c, cx);
         let right_pane = self.conflict_source(2, side_h, c, cx);
         let panes = if wide {
             line()
@@ -208,24 +247,25 @@ impl Vetvi {
                         };
                         v.child(txt(status).text_color(rgb(c.gold)))
                     })
-                    .when(
-                        editor.present[1]
-                            && editor.present[2]
-                            && editor.count == 0
-                            && editor.error.is_none(),
-                        |v| v.child(txt("No markers left").text_color(rgb(c.green))),
-                    )
-                    .child(btn(
-                        if editor.base {
-                            "Show ours"
-                        } else {
-                            "Show base"
-                        },
-                        "Toggle base",
-                        c,
-                        cx,
-                    )),
+                    .child(
+                        btn(
+                            if editor.base {
+                                "Hide base"
+                            } else {
+                                "Show base"
+                            },
+                            "Toggle base",
+                            c,
+                            cx,
+                        )
+                        .when(editor.base, |v| {
+                            v.bg(rgb(tint(c.panel, c.gold, 16))).text_color(rgb(c.gold))
+                        }),
+                    ),
             )
+            .when(editor.base, |v| {
+                v.child(line().child(self.conflict_source(0, base_h, c, cx)))
+            })
             .child(panes);
         if let Some(msg) = notice {
             view = view.child(txt(msg.clone()).text_color(rgb(c.gold)));
@@ -239,7 +279,7 @@ impl Vetvi {
                     .child(btn("Theirs", "Accept incoming", c, cx).text_color(rgb(c.green)))
                     .child(btn("Both", "Accept both", c, cx))
                     .child(btn("Reverse", "Accept incoming first", c, cx))
-                    .when(editor.local(0), |v| {
+                    .when(editor.base && editor.local(0), |v| {
                         v.child(btn("Base", "Accept base", c, cx).text_color(rgb(c.gold)))
                     })
                     .child(fill())
@@ -301,5 +341,28 @@ impl Vetvi {
                     ))
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pane_heights;
+
+    #[test]
+    fn ancestor_height_is_bounded_for_full_files_and_short_blocks() {
+        for wide in [true, false] {
+            for height in [360., 760., 1200.] {
+                let (base, side, edit) = pane_heights(height, wide, Some(20_000));
+                assert!(base <= height * 0.27 && side >= 90. && edit >= 110.);
+                let panes = if wide {
+                    side.max(edit)
+                } else {
+                    side + edit + 8.
+                };
+                assert!(base + panes + 8. <= height + 0.01);
+                assert_eq!(pane_heights(height, wide, Some(1)).0, 61.);
+                assert_eq!(pane_heights(height, wide, None).0, 0.);
+            }
+        }
     }
 }
