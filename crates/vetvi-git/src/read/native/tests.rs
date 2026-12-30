@@ -90,6 +90,25 @@ fn parent_status_matches_git_for_detached_and_empty_submodules() {
         .unwrap();
         assert_eq!(raw(counts).unwrap().as_bstr(), expected.as_bstr());
         assert_eq!(parent(counts).unwrap().as_bstr(), expected.as_bstr());
+        let full = git(
+            &root,
+            [
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--no-ahead-behind",
+                "--no-renames",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+        )
+        .unwrap();
+        let carry = observe_checkout(&root, &config, true).unwrap();
+        assert_eq!(
+            carry.raw.expect("checkout preflight").as_bstr(),
+            full.as_bstr()
+        );
         assert!(
             observe_index(&root, &config, counts, |_| false)
                 .unwrap()
@@ -102,6 +121,13 @@ fn parent_status_matches_git_for_detached_and_empty_submodules() {
     fs::write(root.join("vendor/live/inside"), "nested").unwrap();
     fs::write(root.join("outside"), "parent change").unwrap();
     check(true);
+    fs::write(root.join("vendor/live/untracked"), "pending").unwrap();
+    check(false);
+    fx.git(&["-C", "vendor/live", "restore", "inside"]);
+    check(false);
+    fx.git(&["-C", "vendor/live", "add", "untracked"]);
+    check(false);
+    fx.git(&["-C", "vendor/live", "rm", "-f", "untracked"]);
     fx.git(&["add", "outside"]);
     check(true);
     fx.git(&["mv", "outside", "moved"]);

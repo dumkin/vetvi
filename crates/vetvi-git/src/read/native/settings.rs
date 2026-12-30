@@ -50,6 +50,29 @@ fn ordinary_attributes(path: &Path, global: bool) -> Option<()> {
 }
 
 impl<'a> Settings<'a> {
+    fn ordinary_dir(dot: &Path) -> Option<()> {
+        let meta = dot.symlink_metadata().ok()?;
+        if !meta.is_dir()
+            || crate::ops::is_link(&meta)
+            || [
+                "commondir",
+                "info/attributes",
+                "objects/info/alternates",
+                "shallow",
+                "info/grafts",
+            ]
+            .iter()
+            .any(|p| !absent(&dot.join(p)))
+        {
+            return None;
+        }
+        let index = dot.join("index").symlink_metadata().ok()?;
+        if !index.is_file() || crate::ops::is_link(&index) || index.len() > 128 * 1024 * 1024 {
+            return None;
+        }
+        Some(())
+    }
+
     pub fn parse(root: &Path, config: &'a [u8]) -> Option<Self> {
         let mut overrides = vec![
             "core.useReplaceRefs=false".to_string(),
@@ -99,25 +122,7 @@ impl<'a> Settings<'a> {
             }
         }
         let dot = root.join(".git");
-        let meta = dot.symlink_metadata().ok()?;
-        if !meta.is_dir()
-            || crate::ops::is_link(&meta)
-            || [
-                "commondir",
-                "info/attributes",
-                "objects/info/alternates",
-                "shallow",
-                "info/grafts",
-            ]
-            .iter()
-            .any(|p| !absent(&dot.join(p)))
-        {
-            return None;
-        }
-        let index = dot.join("index").symlink_metadata().ok()?;
-        if !index.is_file() || crate::ops::is_link(&index) || index.len() > 128 * 1024 * 1024 {
-            return None;
-        }
+        Self::ordinary_dir(&dot)?;
         let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
         let xdg = env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
@@ -160,12 +165,29 @@ impl<'a> Settings<'a> {
     }
 
     pub fn open(&self, root: &Path) -> Option<Repository> {
+        self.open_at(root, &root.join(".git"), false)
+    }
+
+    pub fn open_module(&self, root: &Path, dot: &Path) -> Option<Repository> {
+        Self::ordinary_dir(dot)?;
+        ordinary_attributes(&root.join(".gitattributes"), false)?;
+        self.open_at(root, dot, true)
+    }
+
+    fn open_at(&self, root: &Path, dot: &Path, module: bool) -> Option<Repository> {
         let opts = gix::open::Options::isolated()
             .strict_config(true)
             .filter_config_section(|m| m.source == gix::config::Source::Api)
             .config_overrides(self.overrides.iter().map(String::as_str));
-        let repo = gix::open_opts(root, opts).ok()?;
-        let dot = root.join(".git");
+        let repo = if module {
+            // Open only the validated absorbed directory, never a path
+            // selected by a child config or a second read of its gitfile.
+            let mut repo = gix::open_opts(dot, opts.open_path_as_is(true)).ok()?;
+            repo.set_workdir(root.to_owned()).ok()?;
+            repo
+        } else {
+            gix::open_opts(root, opts).ok()?
+        };
         (repo.workdir()? == root
             && repo.git_dir() == dot
             && repo.common_dir() == dot

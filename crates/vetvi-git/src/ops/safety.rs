@@ -303,11 +303,11 @@ impl Snapshot {
     ) -> Result<(Self, Option<DisplayStatus>)> {
         let switch = match (&inspection, op) {
             (
-                Inspection::Immediate { .. },
+                Inspection::Immediate { carry },
                 Operation::Checkout {
                     name, track: None, ..
                 },
-            ) => Some(name),
+            ) => Some((name, carry.is_some())),
             _ => None,
         };
         let (before, journal) = match inspection {
@@ -353,22 +353,15 @@ impl Snapshot {
                 git.read(INDEX)?
             };
             (dirs, Some([refs, config, index]))
-        } else if let Some(name) = switch {
+        } else if let Some((name, carry)) = switch {
             let ([dirs, refs, config], ()) = command::read_pair(
                 || git.read_batch([Git::DIRS, REFS, CONFIG]),
                 || git.branch_name(name),
             )?;
             let dirs = git.parse_dirs(&dirs)?;
-            let index = match crate::read::native::observe_parent(&git.root, &config, false) {
+            let index = match crate::read::native::observe_checkout(&git.root, &config, carry) {
                 Some(observation) => {
-                    // With local edits we also need to bind the status of
-                    // each nested worktree before the final comparison.
-                    native = observation.raw.filter(|raw| {
-                        !has_gitlinks(&observation.index)
-                            || raw
-                                .split(|&c| c == 0)
-                                .all(|row| row.is_empty() || row.starts_with(b"# "))
-                    });
+                    native = observation.raw;
                     observation.index
                 }
                 None => git.read(INDEX)?,
@@ -575,7 +568,7 @@ impl Snapshot {
         if undo::tracked(op) {
             s.evidence = undo::evidence(git, &s, &raw, &refs, &config, &index).ok();
         }
-        if let Some(name) = switch
+        if let Some((name, _)) = switch
             && native_status
             && let Some(tip) = s.evidence.as_ref().and_then(|proof| proof.local_tip(name))
         {

@@ -38,6 +38,7 @@ fn switch(r: &Fixture) -> Result<()> {
             let events = activity::events(None);
             for command in [
                 "switch",
+                "status",
                 "ls-tree",
                 "for-each-ref",
                 "check-ref-format",
@@ -85,6 +86,17 @@ fn checkout_carries_a_partial_index_a_move_and_nested_edits_through_undo_and_red
     fs::remove_file(root.join("removed"))?;
     fs::write(root.join("module/inside"), "nested")?;
     fs::write(root.join("untracked copy"), "mine")?;
+    // A new child change after the initial observation must still stop
+    // the switch even while the parent and child are already dirty.
+    let late = root.join("module/late");
+    let result = request(&r)?.run(&read::locate(root)?, || {
+        fs::write(&late, "private")?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    assert_eq!(fs::read(&late)?, b"private");
+    fs::remove_file(late)?;
     let status = r.git(&["status", "--porcelain=v2", "-z", "--ignore-submodules=none"]);
     let check = |branch: &str| -> Result<()> {
         assert_eq!(r.git(&["branch", "--show-current"]), branch);

@@ -114,6 +114,7 @@ fn logical_index(state: &State, cancel: &Cancellation) -> Option<Vec<u8>> {
 struct Changes {
     tracked: BTreeMap<Vec<u8>, (char, char)>,
     untracked: BTreeSet<Vec<u8>>,
+    modules: BTreeMap<Vec<u8>, &'static str>,
 }
 
 impl Changes {
@@ -220,7 +221,10 @@ impl Changes {
         for (path, (x, y)) in self.tracked {
             let a = base.entry_by_path(path.as_bstr());
             let b = index.entry_by_path(path.as_bstr());
-            let worktree_mode = if y == 'D' || b.is_none() {
+            let module = self.modules.get(&path).copied();
+            let worktree_mode = if module.is_some() {
+                "160000"
+            } else if y == 'D' || b.is_none() {
                 "000000"
             } else if filemode && y == 'M' {
                 executable_mode(root, &path)?
@@ -229,7 +233,8 @@ impl Changes {
             };
             write!(
                 raw,
-                "1 {x}{y} N... {} {} {worktree_mode} {} {} ",
+                "1 {x}{y} {} {} {} {worktree_mode} {} {} ",
+                module.unwrap_or("N..."),
                 mode(a),
                 mode(b),
                 a.map_or(null_id, |e| e.id),
@@ -269,7 +274,13 @@ fn executable_mode(_: &Path, _: &[u8]) -> Option<&'static str> {
 /// separate module inspector owns nested edits. An attached or different
 /// child HEAD, changed gitlink or unusual checkout still needs Git.
 pub(crate) fn observe_parent(root: &Path, config: &[u8], display: bool) -> Option<Observation> {
-    collect(root, config, display, |_| true)
+    collect(root, config, display, false, |_| true)
+}
+
+/// Only the initial checkpoint of a locked switch can use this observation.
+/// Git must still confirm the entire worktree, including nested edits.
+pub(crate) fn observe_checkout(root: &Path, config: &[u8], carry: bool) -> Option<Observation> {
+    collect(root, config, false, carry, |_| true)
 }
 
 /// The journal compares raw additions and deletions even after a write.
@@ -280,13 +291,14 @@ pub(crate) fn observe_index(
     display: bool,
     parent_only: impl FnOnce(&[u8]) -> bool,
 ) -> Option<Observation> {
-    collect(root, config, display, parent_only)
+    collect(root, config, display, false, parent_only)
 }
 
 fn collect(
     root: &Path,
     config: &[u8],
     display: bool,
+    carry: bool,
     parent_only: impl FnOnce(&[u8]) -> bool,
 ) -> Option<Observation> {
     let cancel = Cancellation::current().unwrap_or_default();
@@ -337,7 +349,13 @@ fn collect(
     let raw = scan.and_then(|(head, tree, mut changes, scan, linked)| {
         changes.worktree(scan, &cancel)?;
         if linked {
-            gitlinks::unchanged(root, &index, &changes, &cancel)?;
+            gitlinks::unchanged(
+                root,
+                &index,
+                &mut changes,
+                &cancel,
+                carry.then_some(&settings),
+            )?;
         }
         // Computing upstream counts may acquire a query slot of its own.
         drop(permit);
