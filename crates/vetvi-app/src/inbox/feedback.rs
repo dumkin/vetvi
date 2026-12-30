@@ -30,7 +30,8 @@ impl Target {
 pub enum Feedback {
     Begin(Target),
     Suggest(u64),
-    Decide(Verdict),
+    Preview(u64),
+    Decide(u64, Verdict),
     Keep(u64),
     Post(u64),
     Resolve(ThreadRef, bool),
@@ -47,6 +48,7 @@ pub struct Editor {
     pub target: Target,
     pub field: Entity<TextareaState>,
     pub suggestion: Option<String>,
+    pub preview: bool,
 }
 
 #[derive(Default)]
@@ -231,6 +233,10 @@ impl Vetvi {
         let editor = self.paper()?.editor.as_ref()?;
         let key = e.keystroke.key.as_str();
         let input = editor.field.read(cx);
+        if editor.preview && key == "escape" {
+            self.feedback_action(Feedback::Preview(editor.id), w, cx);
+            return Some(true);
+        }
         if !input.focus_handle(cx).is_focused(w) && key != "escape" {
             return None;
         }
@@ -291,6 +297,20 @@ impl Vetvi {
             return;
         }
         match action {
+            Feedback::Preview(id) => {
+                if let Some(editor) = paper
+                    .editor
+                    .as_mut()
+                    .filter(|e| e.id == id && !e.field.read(cx).is_composing())
+                {
+                    editor.preview = !editor.preview;
+                    if editor.preview {
+                        self.focus.focus(w, cx);
+                    } else {
+                        editor.field.update(cx, |v, cx| v.focus(w, cx));
+                    }
+                }
+            }
             Feedback::Suggest(id) => {
                 if let Some(editor) = paper.editor.as_ref().filter(|e| e.id == id) {
                     paper.error = editor
@@ -338,6 +358,7 @@ impl Vetvi {
                     target,
                     field,
                     suggestion,
+                    preview: false,
                 });
                 paper.error = None;
                 paper.success = None;
@@ -373,7 +394,18 @@ impl Vetvi {
                 paper.success = None;
                 paper.error = None;
             }
-            Feedback::Decide(v) => paper.review.verdict = v,
+            Feedback::Decide(id, verdict) => {
+                if let Some(editor) = paper
+                    .editor
+                    .as_ref()
+                    .filter(|e| e.id == id && e.target == Target::Review)
+                {
+                    paper.review.verdict = verdict;
+                    if !editor.preview {
+                        editor.field.update(cx, |v, cx| v.focus(w, cx));
+                    }
+                }
+            }
             Feedback::DropLine(anchor) => paper.forget(&Target::Inline(anchor)),
             Feedback::Keep(id) => {
                 let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {

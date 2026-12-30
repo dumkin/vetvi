@@ -350,14 +350,22 @@ impl Vetvi {
             let composing = form.inputs().any(|e| e.read(cx).is_composing())
                 || form.body.read(cx).is_composing();
             if !composing && key == "escape" {
-                self.compose(Compose::Hide(form.id), w, cx);
+                self.compose(
+                    if form.preview {
+                        Compose::Preview(form.id)
+                    } else {
+                        Compose::Hide(form.id)
+                    },
+                    w,
+                    cx,
+                );
                 return true;
             }
             if !composing && key == "tab" && form.pending.is_none() && !ctrl && !modifiers.alt {
-                let mut fields = vec![
-                    form.title.read(cx).focus_handle(cx),
-                    form.body.read(cx).focus_handle(cx),
-                ];
+                let mut fields = vec![form.title.read(cx).focus_handle(cx)];
+                if !form.preview {
+                    fields.push(form.body.read(cx).focus_handle(cx));
+                }
                 if kind == Kind::Request {
                     fields.push(form.source.read(cx).focus_handle(cx));
                     fields.push(form.target.read(cx).focus_handle(cx));

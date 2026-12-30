@@ -78,6 +78,11 @@ fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut Te
         ui.cx.simulate_input("Simplify this");
         ui.click("suggest-change");
         ui.cx.simulate_input("        self.lookup(id)");
+        ui.click("preview-comment");
+        ui.read(|s| assert!(s.paper().unwrap().editor.as_ref().unwrap().preview));
+        ui.press("escape");
+        ui.flush();
+        ui.read(|s| assert!(!s.paper().unwrap().editor.as_ref().unwrap().preview));
         ui.click("save-line");
         ui.read(|s| {
             let note = &s.paper().unwrap().review.comments[0];
@@ -93,6 +98,105 @@ fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut Te
             ui.action(Action::Source(other));
         }
     }
+}
+
+#[gpui::test]
+fn preview_keeps_markdown_decision_and_focus_without_opening_external_content(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Screen::new(cx, 1024.);
+    ui.click("review-open-0");
+    ui.click("copy-description");
+    assert!(
+        cx.read_from_clipboard()
+            .unwrap()
+            .text()
+            .unwrap()
+            .starts_with("Keep the last")
+    );
+    ui.click("finish-review");
+    ui.click("review-verdict-2");
+    ui.cx.update(|w, cx| {
+        use gpui::Focusable;
+        assert!(
+            ui.app
+                .read(cx)
+                .paper()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w),
+            "Selecting a verdict dropped focus"
+        );
+    });
+    ui.cx.simulate_input("**Add a test**");
+    ui.cx.update(|_, cx| {
+        assert_eq!(
+            ui.app
+                .read(cx)
+                .paper()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .field
+                .read(cx)
+                .value()
+                .as_str(),
+            "**Add a test**"
+        )
+    });
+    ui.click("preview-comment");
+    ui.read(|s| {
+        let paper = s.paper().unwrap();
+        assert_eq!(paper.review.verdict, vetvi_forge::Verdict::RequestChanges);
+        assert!(paper.editor.as_ref().unwrap().preview && paper.pending.is_none());
+    });
+    ui.click("preview-comment");
+    ui.cx.simulate_input(" please");
+    let text = ui.cx.update(|_, cx| {
+        ui.app
+            .read(cx)
+            .paper()
+            .unwrap()
+            .editor
+            .as_ref()
+            .unwrap()
+            .field
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert_eq!(text, "**Add a test** please");
+    ui.press("escape");
+    ui.flush();
+    ui.click("new-ticket");
+    ui.cx.simulate_input("New feature");
+    ui.press("tab");
+    ui.cx
+        .simulate_input("[link](file:///private) ![bad](https://never.invalid/i)");
+    ui.click("preview-body");
+    ui.read(|s| assert!(s.active_form().unwrap().preview));
+    assert!(cx.opened_url().is_none());
+    ui.press("escape");
+    ui.flush();
+    ui.read(|s| assert!(!s.active_form().unwrap().preview));
+    ui.cx.simulate_input(" text");
+    let text = ui.cx.update(|_, cx| {
+        ui.app
+            .read(cx)
+            .active_form()
+            .unwrap()
+            .body
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert!(text.contains("file:///private") && text.ends_with(" text"));
 }
 
 #[gpui::test]
@@ -261,7 +365,7 @@ fn refresh_holds_the_diff_and_focused_text_until_the_reviewer_switches(cx: &mut 
 
 #[gpui::test]
 fn local_drafts_survive_reopen_and_new_revisions_never_inherit_approval(cx: &mut TestAppContext) {
-    use crate::inbox::{Feedback, Target};
+    use crate::inbox::Target;
     use vetvi_forge::Verdict;
     let dir = tempfile::tempdir().unwrap();
     let mut ui = Screen::new(cx, 980.);
@@ -293,7 +397,7 @@ fn local_drafts_survive_reopen_and_new_revisions_never_inherit_approval(cx: &mut
         })
     });
     ui.click("finish-review");
-    ui.action(Action::Feedback(Feedback::Decide(Verdict::Approve)));
+    ui.click("review-verdict-1");
     ui.cx.simulate_input("Check ownership first.");
     ui.flush();
     ui.cx.update(|_, cx| {

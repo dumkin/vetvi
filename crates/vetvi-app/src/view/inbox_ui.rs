@@ -7,6 +7,7 @@ mod changes;
 mod creation;
 mod feedback;
 mod manage;
+mod markdown;
 
 fn control(
     id: impl Into<ElementId>,
@@ -633,11 +634,6 @@ impl Vetvi {
                 .when(source.login.is_some() && item.state != State::Merged, |v| {
                     v.child(self.item_controls(reading, detail, source, c, cx))
                 });
-            let text = if detail.body.trim().is_empty() {
-                "No description provided.".to_owned()
-            } else {
-                detail.body.clone()
-            };
             overview = overview.child(
                 col()
                     .flex_shrink_0()
@@ -648,8 +644,24 @@ impl Vetvi {
                     .border_color(rgb(c.edge))
                     .rounded(px(7.))
                     .p_4()
-                    .child(txt(format!("@{}", item.author)).font_weight(FontWeight::SEMIBOLD))
-                    .child(div().line_height(px(22.)).child(text)),
+                    .child(
+                        line()
+                            .child(
+                                txt(format!("@{}", item.author))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_1(),
+                            )
+                            .when(!detail.body.is_empty(), |v| {
+                                v.child(markdown::copy("copy-description", &detail.body, c, cx))
+                            }),
+                    )
+                    .child(if detail.body.trim().is_empty() {
+                        div()
+                            .text_color(rgb(c.muted))
+                            .child("No description provided.")
+                    } else {
+                        markdown::render(("description", item.ticket.number()), &detail.body, c, cx)
+                    }),
             );
             main = main.child(overview.child(activity::timeline(reading, c, cx)));
         }

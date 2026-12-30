@@ -377,14 +377,18 @@ pub(super) fn thread_card(
                 .when(index > 0, |v| {
                     v.border_t_1().border_color(rgb(c.edge)).pl_3()
                 })
-                .child(heading)
+                .child(heading.when(!note.body.is_empty(), |v| {
+                    v.child(markdown::copy(("copy-note", index), &note.body, c, cx))
+                }))
                 .when(!note.body.is_empty(), |v| {
-                    v.child(
+                    v.child(if note.system {
                         div()
                             .line_height(px(21.))
-                            .when(note.system, |v| v.text_color(rgb(c.muted)))
-                            .child(note.body.clone()),
-                    )
+                            .text_color(rgb(c.muted))
+                            .child(note.body.clone())
+                    } else {
+                        markdown::render(("note", index), &note.body, c, cx)
+                    })
                 }),
         );
     }

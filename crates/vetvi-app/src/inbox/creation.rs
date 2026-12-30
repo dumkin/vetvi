@@ -10,6 +10,7 @@ pub enum Compose {
     PickBranch(u64, bool),
     Branch(u64, bool, String),
     Draft(u64),
+    Preview(u64),
     Create(u64),
     Hide(u64),
     Discard(u64),
@@ -22,6 +23,7 @@ pub struct Form {
     pub source: Entity<InputState>,
     pub target: Entity<InputState>,
     pub draft: bool,
+    pub preview: bool,
     pub error: Option<String>,
     pub pending: Option<u64>,
 }
@@ -58,6 +60,7 @@ impl Vetvi {
                 return self.new_ticket(Kind::Request, Some(branch.clone()), w, cx);
             }
             Compose::Draft(id)
+            | Compose::Preview(id)
             | Compose::PickBranch(id, _)
             | Compose::Branch(id, _, _)
             | Compose::Create(id)
@@ -115,6 +118,17 @@ impl Vetvi {
                 form.error = None;
             }
             Compose::Draft(_) => form.draft = !form.draft,
+            Compose::Preview(_) => {
+                if form.body.read(cx).is_composing() {
+                    return;
+                }
+                form.preview = !form.preview;
+                if form.preview {
+                    self.focus.focus(w, cx);
+                } else {
+                    form.body.update(cx, |v, cx| v.focus(w, cx));
+                }
+            }
             Compose::Discard(_) | Compose::Hide(_) => {
                 if matches!(op, Compose::Discard(_)) || !form.has_text(cx) && form.pending.is_none()
                 {
@@ -174,6 +188,7 @@ impl Vetvi {
             source: field("Published branch", current, w, cx),
             target: field("Target branch", String::new(), w, cx),
             draft: false,
+            preview: false,
             error: None,
             pending: None,
         };

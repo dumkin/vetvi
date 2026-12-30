@@ -215,6 +215,13 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
     {
         header = header.child(mono(rev.head[..8].to_owned()).text_color(rgb(c.muted)));
     }
+    header = header.child(markdown::toggle(
+        "preview-comment",
+        editor.preview,
+        Do::Feedback(Op::Preview(id)),
+        c,
+        cx,
+    ));
     panel =
         panel
             .child(header.child(
@@ -245,7 +252,7 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
                 c,
                 action(
                     ("review-verdict", verdict as usize),
-                    Op::Decide(verdict),
+                    Op::Decide(id, verdict),
                     hint,
                     c,
                     cx,
@@ -301,7 +308,7 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
     }
     let text = editor.field.read(cx).value();
     let has_suggestion = editor.contains_suggestion(cx);
-    if editor.suggestion.is_some() && !has_suggestion {
+    if editor.suggestion.is_some() && !has_suggestion && !editor.preview {
         panel = panel.child(
             line()
                 .gap_2()
@@ -381,13 +388,17 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
             .child(label),
         );
     }
-    panel
-        .child(Textarea::new(&editor.field).h(px(if has_suggestion {
-            144.
-        } else if summary {
-            96.
-        } else {
-            84.
-        })))
-        .child(footer)
+    let height = if has_suggestion {
+        144.
+    } else if summary {
+        96.
+    } else {
+        84.
+    };
+    if editor.preview {
+        panel.child(markdown::preview(&text, height, c, cx))
+    } else {
+        panel.child(Textarea::new(&editor.field).h(px(height)))
+    }
+    .child(footer)
 }

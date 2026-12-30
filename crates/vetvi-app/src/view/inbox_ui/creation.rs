@@ -119,9 +119,23 @@ pub(super) fn editor(
                     .child("Use published branches. Local changes stay on this device."),
             );
     }
-    form = form
-        .child(Input::new(&f.title))
-        .child(Textarea::new(&f.body).h(px(168.)));
+    form = form.child(Input::new(&f.title)).child(
+        line()
+            .child(txt("Description").text_color(rgb(c.muted)))
+            .child(fill())
+            .child(markdown::toggle(
+                "preview-body",
+                f.preview,
+                Do::Compose(Op::Preview(id)),
+                c,
+                cx,
+            )),
+    );
+    form = if f.preview {
+        form.child(markdown::preview(&f.body.read(cx).value(), 168., c, cx))
+    } else {
+        form.child(Textarea::new(&f.body).h(px(168.)))
+    };
     if kind == Kind::Request {
         form = form.child(
             line().child(
