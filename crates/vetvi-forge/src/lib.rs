@@ -1,6 +1,7 @@
 //! Host identities and review operations. No working directory or checkout required.
 //! Only an explicitly chosen server can receive an account credential.
 mod checks;
+mod cli;
 mod client;
 mod discussion;
 mod files;

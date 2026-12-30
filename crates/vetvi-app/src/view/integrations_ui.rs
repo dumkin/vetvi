@@ -34,6 +34,17 @@ impl Vetvi {
         col()
             .gap_2()
             .child(
+                line().id("use-cli").role(Role::Button)
+                    .aria_label(format!("Use signed-in {} account",provider.cli()))
+                    .cursor_pointer().gap_2().px_3().py_2().rounded(px(6.))
+                    .bg(rgb(tint(c.panel,c.link,12))).text_color(rgb(c.link))
+                    .hover(move|v|v.bg(rgb(c.select)))
+                    .child(icon("terminal")).child(format!("Use signed-in {} account",provider.cli()))
+                    .on_click(cx.listener(move|s,_,w,cx|s.connect_cli(title,w,cx)))
+            )
+            .child(div().text_color(rgb(c.muted)).child(format!(
+                "Uses {} for this host when you open a matching repository. The CLI keeps your credentials.", provider.cli())))
+            .child(
                 line()
                     .id("new-token")
                     .role(Role::Link)
@@ -53,9 +64,7 @@ impl Vetvi {
                     ),
             )
             .child(div().text_color(rgb(c.muted)).child(details))
-            .child(div().child(
-                "Vetvi verifies your account and saves the token in the system credential store.",
-            ))
+            .child(div().child("Pasted tokens go to the system credential store."))
             .when(!self.accounts.status.is_empty(), |v| {
                 v.child(
                     div()
@@ -147,7 +156,16 @@ impl Vetvi {
                 .filter(|(_, a)| a.server.provider() == provider)
             {
                 let (status, color) = if a.session.is_some() {
-                    (if a.saved { "Connected" } else { "Session only" }, c.green)
+                    (
+                        if !a.saved {
+                            "Session only"
+                        } else if a.cli {
+                            provider.cli()
+                        } else {
+                            "Connected"
+                        },
+                        c.green,
+                    )
                 } else if a.failure.is_some() {
                     ("Sign-in required", c.gold)
                 } else {
@@ -241,7 +259,7 @@ impl Vetvi {
             panel = panel.child(card);
         }
         panel.child(div().text_color(rgb(c.muted)).text_size(px(12.)).child(
-            "Local drafts are optional and stored as plain text in this profile. Turning this off or disconnecting removes saved drafts and viewed files. Disconnect also removes the review token. Git uses your usual credentials."
+            "Local drafts are optional and stored as plain text in this profile. Turning this off or disconnecting removes saved drafts and viewed files. Disconnect removes pasted tokens and leaves your CLI and Git sign-ins alone."
         ))
     }
 }

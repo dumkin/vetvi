@@ -29,6 +29,8 @@ struct Saved {
     login: String,
     #[serde(default)]
     local_drafts: bool,
+    #[serde(default)]
+    cli: bool,
 }
 
 impl Saved {
@@ -48,6 +50,7 @@ pub struct Account {
     pub failure: Option<String>,
     pub saved: bool,
     pub local_drafts: bool,
+    pub cli: bool,
     checking: bool,
     generation: u64,
 }
@@ -60,6 +63,7 @@ impl Account {
             id: self.id,
             login: self.login.clone(),
             local_drafts: self.local_drafts,
+            cli: self.cli,
         }
     }
 }
@@ -84,6 +88,7 @@ impl Accounts {
             failure: None,
             saved: false,
             local_drafts: false,
+            cli: false,
             checking: false,
             generation: 0,
         });
@@ -107,6 +112,7 @@ impl Accounts {
                 failure: None,
                 saved: true,
                 local_drafts: login.local_drafts,
+                cli: login.cli,
                 checking: false,
                 generation: 0,
             });
@@ -143,7 +149,7 @@ impl Accounts {
         self.sequence
     }
 
-    fn install(&mut self, session: Session, saved: bool) {
+    fn install(&mut self, session: Session, saved: bool, cli: bool) {
         let user = session.user().expect("verified identity");
         let slot = self.index(session.server(), user.id);
         let connected = Account {
@@ -153,6 +159,7 @@ impl Accounts {
             session: Some(session),
             failure: None,
             saved,
+            cli,
             local_drafts: slot.is_some_and(|i| self.items[i].local_drafts),
             checking: false,
             generation: self.next(),
@@ -163,6 +170,14 @@ impl Accounts {
             self.items.push(connected);
         }
     }
+}
+
+fn check_identity(session: Session, id: u64) -> Result<Session> {
+    anyhow::ensure!(
+        session.user().is_some_and(|u| u.id == id),
+        "The saved identity changed. Choose the matching account and retry."
+    );
+    Ok(session)
 }
 
 fn keychain_slot(db: &Profile, server: &Server, id: u64) -> Option<String> {
@@ -228,7 +243,23 @@ impl Vetvi {
         match server.and_then(|s| Ok((s, token?))) {
             Ok((server, token)) => {
                 self.dismiss(w, cx);
-                self.connect_account(server, token, w, cx);
+                self.connect_account(server, Some(token), w, cx);
+            }
+            Err(e) => {
+                self.accounts.status = e.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn connect_cli(&mut self, title: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.accounts.busy {
+            return;
+        }
+        match self.form_server(title, cx) {
+            Ok(server) => {
+                self.dismiss(w, cx);
+                self.connect_account(server, None, w, cx);
             }
             Err(e) => {
                 self.accounts.status = e.to_string();
@@ -240,14 +271,19 @@ impl Vetvi {
     fn connect_account(
         &mut self,
         server: Server,
-        token: Token,
+        token: Option<Token>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.accounts.status = format!("Connecting to {}…", server.host());
         self.accounts.busy = true;
+        let host = server.host().to_owned();
         let task = cx.background_spawn(async move {
-            Session::connect(server, &token).map(|session| (session, token))
+            let result = match token.as_ref() {
+                Some(token) => Session::connect(server, token),
+                None => Session::from_cli(server),
+            };
+            result.map(|session| (session, token))
         });
         cx.spawn_in(w,async move |this,cx| {
             let result = task.await;
@@ -256,37 +292,66 @@ impl Vetvi {
                 Err(error) => {
                     let _ = this.update_in(cx,|s,_,cx| {
                         s.accounts.busy = false;
-                        s.accounts.status = error.to_string();
+                        s.accounts.status = format!("{host} · {error}");
+                        s.message=s.accounts.status.clone();
                         cx.notify();
                     });
                     return;
                 }
             };
             let user = session.user().expect("authenticated").clone();
-            let save = this.update_in(cx,|s,_,cx| {
-                let key = keychain_slot(&s.db,session.server(),user.id)?;
-                Some(cx.write_credentials(&key,&user.id.to_string(),token.credential()))
-            });
-            drop(token);
-            let saved = match save {
-                Ok(Some(save)) => save.await.is_ok(),
-                Ok(None) => false,
-                Err(_) => return,
+            let cli=token.is_none();
+            let saved=if let Some(token)=token {
+                let save = this.update_in(cx,|s,_,cx| {
+                    let key = keychain_slot(&s.db,session.server(),user.id)?;
+                    Some(cx.write_credentials(&key,&user.id.to_string(),token.credential()))
+                });
+                drop(token);
+                match save {
+                    Ok(Some(save)) => save.await.is_ok(),
+                    Ok(None) => false,
+                    Err(_) => return,
+                }
+            }else{
+                this.update_in(cx,|s,_,_| !s.db.temporary()).unwrap_or_default()
             };
-            let _ = this.update_in(cx,|s,w,cx| {
+            let retire = this.update_in(cx,|s,w,cx| {
                 let label = format!("@{} on {}",user.login,session.server().host());
-                s.accounts.install(session,saved);
-                s.accounts.busy = false;
+                let previous=s.accounts.index(session.server(),user.id).map(|i|&s.accounts.items[i]);
+                if !saved && previous.is_some_and(|a|a.saved) {
+                    s.accounts.status="Could not save the replacement. Your previous sign-in is unchanged.".into();
+                    s.accounts.busy=false;
+                    cx.notify();
+                    return None;
+                }
+                let old_key=if cli && previous.is_some_and(|a|a.saved && !a.cli) {
+                    keychain_slot(&s.db,session.server(),user.id)
+                }else{None};
+                s.accounts.install(session,saved,cli);
                 let written = s.accounts.persist(&s.db).is_ok();
                 s.accounts.status = if saved && written {
                     format!("Connected {label}.")
-                } else if saved {
+                } else if saved && !cli {
                     format!("Connected {label}. Couldn't save the profile. Disconnect to remove the keychain entry.")
                 } else {
-                    format!("Connected {label} for this session. The system credential store is unavailable.")
+                    format!("Connected {label} for this session only.")
                 };
+                s.message=s.accounts.status.clone();
+                let retire=old_key.filter(|_|written).map(|key|cx.delete_credentials(&key));
+                s.accounts.busy = retire.is_some();
                 s.accounts_changed(w,cx);
+                retire
             });
+            if let Ok(Some(delete))=retire {
+                let failed=delete.await.is_err();
+                let _=this.update_in(cx,|s,_,cx|{
+                    s.accounts.busy=false;
+                    if failed {
+                        s.accounts.status="Connected through the CLI. Revoke the previous personal access token on the host.".into();
+                    }
+                    cx.notify();
+                });
+            }
         }).detach();
         cx.notify();
     }
@@ -328,29 +393,36 @@ impl Vetvi {
         }
         let server = account.server.clone();
         let id = account.id;
-        let Some(slot) = keychain_slot(&self.db, &server, id) else {
-            return;
+        let read = if account.cli {
+            None
+        } else {
+            let Some(slot) = keychain_slot(&self.db, &server, id) else {
+                return;
+            };
+            Some(cx.read_credentials(&slot))
         };
         account.checking = true;
         account.failure = None;
         account.generation = generation;
-        let read = cx.read_credentials(&slot);
         cx.spawn_in(w, async move |this, cx| {
-            let token = read.await;
+            let credential = match read {
+                Some(read) => Some(read.await),
+                None => None,
+            };
             let target = server.clone();
             let result = cx
                 .background_spawn(async move {
-                    let (key, bytes) = token
-                        .ok()
-                        .flatten()
-                        .context("Unlock the system credential store or reconnect.")?;
-                    anyhow::ensure!(key == id.to_string(), "Reconnect this account.");
-                    let session = Session::connect(target, &Token::new(bytes)?)?;
-                    anyhow::ensure!(
-                        session.user().is_some_and(|u| u.id == id),
-                        "The saved identity changed. Reconnect this account."
-                    );
-                    Ok::<_, anyhow::Error>(session)
+                    let session = if let Some(token) = credential {
+                        let (key, bytes) = token
+                            .ok()
+                            .flatten()
+                            .context("Unlock the system credential store or reconnect.")?;
+                        anyhow::ensure!(key == id.to_string(), "Reconnect this account.");
+                        Session::connect(target, &Token::new(bytes)?)?
+                    } else {
+                        Session::from_cli(target)?
+                    };
+                    check_identity(session, id)
                 })
                 .await;
             let _ = this.update_in(cx, |s, w, cx| {
@@ -432,6 +504,7 @@ impl Vetvi {
             account.server.host()
         );
         if account.saved
+            && !account.cli
             && let Some(key) = keychain_slot(&self.db, &account.server, account.id)
         {
             self.accounts.busy = true;
@@ -459,6 +532,25 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Accounts, Profile, Provider, SAVED, keychain_slot};
+    #[test]
+    fn signed_in_cli_is_rechecked_against_the_original_user_id() -> anyhow::Result<()> {
+        use vetvi_forge::Session;
+        let session = Session::simulated(Provider::GitHub.cloud(), |method, url, _| {
+            assert_eq!(method, "GET");
+            assert_eq!(url.path(), "/user");
+            Ok((serde_json::json!({"id":812,"login":"ada"}), false))
+        })?;
+        assert!(super::check_identity(session.clone(), 999).is_err());
+        let db = Profile::open(None)?;
+        let mut accounts = Accounts::default();
+        accounts.install(super::check_identity(session, 812)?, true, true);
+        accounts.persist(&db)?;
+        let loaded = Accounts::load(&db);
+        assert!(loaded.items[0].cli);
+        assert!(loaded.items[0].session.is_none());
+        assert!(!db.get(SAVED).to_lowercase().contains("token"));
+        Ok(())
+    }
     #[test]
     fn only_nonsecret_account_metadata_is_saved_and_validated() {
         let dir = tempfile::tempdir().unwrap();
