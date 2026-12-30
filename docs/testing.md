@@ -171,6 +171,16 @@ The separate **Bulk** scenario starts without a staged draft. It folds and reope
 
 `clicks.csv` records the actual send time and the first observed count change for each input. A blank sample means the poll missed the expected count before the next input. In `burst.csv`, `settled_ms` includes the interval between inputs. Subtract `last_click_ms` for the delay after the final click. These are observations through UI Automation. They include polling overhead and do not measure when the monitor displayed a frame.
 
+### File list timings
+
+Use the following test to measure how quickly the inspector can move rows while a Git write is pending.
+
+```sh
+cargo test --release --locked -p vetvi-app -- projection_latency --ignored --nocapture --test-threads=1
+```
+
+The test creates 10,000 modified paths in 200 directories, skips one warm-up and prints 20 samples per view. Each `projection_us,tree,first,burst` row gives the view (`false` for Path or `true` for Tree), the time to project one Stage action and the cumulative time through the fifth action, in microseconds. It checks the next file, both file counts and the original list. Compare medians and p95 separately for each view on an idle machine. These samples exclude Git, input dispatch and painting. Use the UI burst checks above to measure the complete interaction.
+
 ### Git service timings
 
 Use a release build with no concurrent builds or GUI tests. The ignored tests create separate repositories and use only local file remotes. The workflow test covers reads, editing the index, Undo, commit and synchronization. The single-file test alternates two ways of reading a patch among 1,000 untracked files and checks that the metadata, bytes and index match. The integration test covers cloning, branching, stashes, conflicts and worktrees.
