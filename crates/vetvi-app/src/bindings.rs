@@ -403,7 +403,7 @@ impl Vetvi {
     }
     pub fn palette(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let scope = self.shortcut_scope(w, cx);
-        let items = CATALOG
+        let mut items: Vec<_> = CATALOG
             .iter()
             .filter(|item| {
                 item.scopes & scope != 0
@@ -417,6 +417,9 @@ impl Vetvi {
             })
             .map(|item| (self.binding_label(item.title), Action::Run(item.title)))
             .collect();
+        if scope & catalog::REPO != 0 {
+            items.extend(self.t.worktree_shortcuts(self.strip.previous(&self.t.path)));
+        }
         self.list("Commands", items, w, cx);
     }
     pub fn capture_binding(

@@ -1569,6 +1569,33 @@ mod tests {
     }
 
     #[test]
+    fn worktree_commands_skip_the_active_and_missing_copies_but_keep_locked_and_detached() {
+        let mut t = fixture();
+        let tree = t.worktrees[0].clone();
+        t.path = "active".into();
+        for (path, branch) in [
+            ("active", "main"),
+            ("missing", "abandoned"),
+            ("stable", "release/v2"),
+        ] {
+            t.worktrees.push(read::Worktree {
+                path: path.into(),
+                branch: Some(branch.into()),
+                prunable: path == "missing",
+                locked: path == "stable",
+                ..tree.clone()
+            });
+        }
+        let options = t.worktree_shortcuts(Some(std::path::Path::new("stable")));
+        assert_eq!(options.len(), 2);
+        assert!(options[0].0.contains("release/v2") && options[0].0.contains("Locked"));
+        assert!(
+            matches!(&options[0].1, crate::Action::Worktree(p) if p == std::path::Path::new("stable"))
+        );
+        assert!(options[1].0.contains("Detached · ab"));
+    }
+
+    #[test]
     fn linked_worktree_preview_is_specific_to_the_known_revision() {
         let mut t = fixture();
         let mut tree = t.worktrees[0].clone();

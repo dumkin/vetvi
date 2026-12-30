@@ -1839,6 +1839,13 @@ impl Vetvi {
                                                 Some(
                                                     button(("choice", n), Action::Choose(i), c, cx)
                                                         .aria_label(label.clone())
+                                                .when_some(match action {
+                                                    Action::Worktree(path) => Some(display_path(path)),
+                                                    _ => None,
+                                                }, |v, path| {
+                                                    v.tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+                                                        .child(icon("network"))
+                                                })
                                                         .aria_selected(s.pick == n)
                                                         .when(s.pick == n, |v| {
                                                             v.aria_active_descendant()

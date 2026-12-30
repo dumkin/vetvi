@@ -38,6 +38,38 @@ impl Destination {
     }
 }
 
+impl Tab {
+    pub fn worktree_shortcuts(&self, previous: Option<&Path>) -> Vec<(String, Action)> {
+        let mut rows = Vec::new();
+        for tree in &self.worktrees {
+            if tree.bare || tree.prunable || self.current_tree(tree) {
+                continue;
+            }
+            let target = tree.branch.clone().unwrap_or_else(|| {
+                format!(
+                    "Detached · {}",
+                    tree.head.as_deref().map(short).unwrap_or("—")
+                )
+            });
+            let state = self.tree_state(tree);
+            let mut label = format!("Open worktree   ·   {target}   ·   {}", name(&tree.path));
+            if state != "Unchecked" {
+                label.push_str(&format!("   ·   {state}"));
+            }
+            if tree.locked {
+                label.push_str("   ·   Locked");
+            }
+            let entry = (label, Action::Worktree(tree.path.clone()));
+            if previous.is_some_and(|p| navigation::same_path(&tree.path, p)) {
+                rows.insert(0, entry);
+            } else {
+                rows.push(entry);
+            }
+        }
+        rows
+    }
+}
+
 impl Vetvi {
     pub fn recent_destinations(&self) -> Vec<(String, Action)> {
         let paths = self.db.paths(false);

@@ -205,16 +205,19 @@ fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Ve
         hits.sort_by_cached_key(|&i| {
             let title = match &options[i].1 {
                 Action::Run(t) | Action::Bind(t) => t.to_lowercase(),
-                _ => return 3,
+                // Keep exact commands first. For a broader search offer a
+                // direct destination ahead of generic management actions.
+                Action::Worktree(_) => return 1,
+                _ => return 4,
             };
             if title == query {
                 0
             } else if title.starts_with(&query) {
-                1
-            } else if title.contains(&query) {
                 2
-            } else {
+            } else if title.contains(&query) {
                 3
+            } else {
+                4
             }
         });
     }
@@ -3028,6 +3031,24 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Action, filtered_options};
+
+    #[test]
+    fn worktree_destinations_rank_before_management_but_keep_exact_commands() {
+        let options = [
+            ("Worktrees".to_owned(), Action::Run("Worktrees")),
+            (
+                "Worktree changes".to_owned(),
+                Action::Run("Worktree changes"),
+            ),
+            (
+                "Open worktree · feature/maps · satellite".to_owned(),
+                Action::Worktree("satellite".into()),
+            ),
+        ];
+        assert_eq!(filtered_options(&options, "worktree", true), [2, 0, 1]);
+        assert_eq!(filtered_options(&options, "maps work", true), [2]);
+        assert_eq!(filtered_options(&options, "worktrees", true), [0]);
+    }
 
     #[test]
     fn ordinary_switch_uses_brief_feedback_and_keeps_all_warnings_visible() {
