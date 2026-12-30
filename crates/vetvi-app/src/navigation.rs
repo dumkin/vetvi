@@ -1,5 +1,6 @@
 use super::*;
 use explorer::Kind;
+mod reference;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BranchIntent {
@@ -1309,118 +1310,12 @@ impl Vetvi {
             }
             Kind::Ref(i) => {
                 title = "Reference actions";
-                let r = &self.t.refs[i];
-                if r.object_type == "commit" {
-                    add(&format!("Locate {}", r.name), Action::Ref(i));
-                    if r.kind == RefKind::Local && self.t.branch() != r.name {
-                        if let Some(path) = &r.worktree {
-                            add("Open linked worktree", Action::Worktree(path.clone()));
-                        } else if let Some(op) = commands::ref_operation("Switch", r) {
-                            add("Switch to branch", Action::Plan(op))
-                        }
-                    }
-                    if r.kind == RefKind::Remote
-                        && let Some((remote, branch)) = r.name.split_once('/')
-                    {
-                        add(&format!("Check out {}…", r.name), Action::Checkout(i));
-                        add(
-                            &format!("Fetch {remote}"),
-                            Action::Plan(Op::Fetch(remote.into())),
-                        );
-                        add(
-                            &format!("Edit remote {remote}…"),
-                            Action::Nav(Command::EditRemote(remote.into())),
-                        );
-                        add(
-                            &format!("Create local branch from {}…", r.name),
-                            Action::Prompt(
-                                "Create branch",
-                                vec![
-                                    ("Branch name", branch.into()),
-                                    ("Start at", r.full_name.clone()),
-                                ],
-                            ),
-                        );
-                    }
-                    if r.oid == head {
-                        if !self.t.bare() {
-                            add(
-                                "Compare HEAD → Working tree",
-                                Action::Run("All tracked changes"),
-                            );
-                        }
-                    } else if self.t.head().is_some() {
-                        add(
-                            &format!("Compare branch · merge base → {}", r.name),
-                            Action::Review(Review::Branch {
-                                base: head.clone(),
-                                tip: r.full_name.clone(),
-                                merge_base: None,
-                            }),
-                        );
-                        add(
-                            &format!("Compare trees · HEAD → {}", r.name),
-                            Action::Review(Review::Trees {
-                                from: head,
-                                to: r.full_name.clone(),
-                            }),
-                        );
-                    }
-                    add(
-                        "Pin as comparison base",
-                        Action::Nav(Command::Pin(r.oid.clone())),
-                    );
-                    add(
-                        "Add worktree here…",
-                        Action::Prompt(
-                            "Add worktree",
-                            vec![
-                                ("New folder", String::new()),
-                                ("Branch (empty for detached HEAD)", String::new()),
-                                ("Start at", r.full_name.clone()),
-                            ],
-                        ),
-                    );
-                    if r.kind == RefKind::Local && r.worktree.is_none() {
-                        add(
-                            "Check out branch in new worktree…",
-                            Action::Prompt(
-                                "Add worktree",
-                                vec![
-                                    ("New folder", String::new()),
-                                    ("Existing branch", r.name.clone()),
-                                ],
-                            ),
-                        );
-                    }
-                    for k in [
-                        "Create branch here",
-                        "Merge",
-                        "Rebase",
-                        "Interactive rebase",
-                    ] {
-                        add(k, Action::Run(k))
-                    }
+                for (label, action) in self
+                    .t
+                    .reference_options(i, !self.preview, self.prefs.groups)
+                {
+                    add(&label, action);
                 }
-                let delete = match r.kind {
-                    RefKind::Local => {
-                        for k in ["Rename branch", "Set upstream", "Remove upstream"] {
-                            add(k, Action::Run(k))
-                        }
-                        "Delete branch"
-                    }
-                    RefKind::Tag => {
-                        add("Tag details", Action::TagDetails(tags::Key::of(r)));
-                        add("Push tag…", Action::TagRemote(tags::Key::of(r)));
-                        "Delete tag"
-                    }
-                    RefKind::Remote => "Delete remote branch",
-                };
-                if let Some(op) = commands::ref_operation(delete, r) {
-                    add(&format!("{delete} {}", r.name), Action::Plan(op));
-                }
-                add("Copy name", Action::Copy(r.name.clone()));
-                add("Copy object ID", Action::Copy(r.oid.clone()));
             }
         }
         if !inside(&row.key, "Submodules") {
@@ -1692,6 +1587,64 @@ mod tests {
         tag.raw_name.push(0xff);
         assert!(ref_operation("Delete tag", tag).is_none());
     }
+    #[test]
+    fn reference_actions_follow_worktree_ownership_and_skip_self_integration() {
+        use super::Action;
+        let mut t = fixture();
+        t.repo = Some(read::Repo {
+            head: Some("aa".into()),
+            branch: Some("feature/a".into()),
+            root: "active".into(),
+            git_dir: "active/.git".into(),
+            common_dir: "active/.git".into(),
+            object_format: "sha1".into(),
+            shallow: false,
+            index: "active/.git/index".into(),
+            bare: false,
+        });
+        t.refs[1].oid = "aa".into();
+        t.refs[2].upstream = Some("origin/feature/b".into());
+        t.worktrees[0].branch = Some("feature/b".into());
+        let has = |i: usize, label: &str| {
+            t.reference_options(i, true, true)
+                .iter()
+                .any(|(s, _)| s.starts_with(label))
+        };
+        for label in [
+            "Switch",
+            "Check out",
+            "Merge",
+            "Rebase",
+            "Interactive rebase",
+            "Remove upstream",
+            "Delete",
+        ] {
+            assert!(!has(0, label), "{label}");
+        }
+        assert!(has(0, "Compare HEAD"));
+        assert!(has(1, "Switch to feature.b") && !has(1, "Merge"));
+        assert!(has(2, "Open linked") && has(2, "Open in new tab"));
+        assert!(!has(2, "Switch") && !has(2, "Delete") && !has(2, "Check out"));
+        assert!(has(2, "Remove upstream") && has(2, "Merge feature/b into feature/a"));
+        let linked = t.reference_options(2, true, false);
+        assert!(
+            !linked
+                .iter()
+                .any(|(_, a)| matches!(a, Action::OpenWorktree(..)))
+        );
+        assert!(
+            linked
+                .iter()
+                .any(|(_, a)| matches!(a, Action::Plan(Op::Rebase(name)) if name == "feature/b"))
+        );
+        t.worktrees[0].prunable = true;
+        assert!(
+            !t.reference_options(2, true, true)
+                .iter()
+                .any(|(_, a)| matches!(a, Action::Worktree(_) | Action::Plan(Op::Checkout { .. })))
+        );
+    }
+
     #[test]
     fn open_ref_menus_reject_moved_rows_tips_and_new_worktree_owners() {
         let mut t = fixture();
