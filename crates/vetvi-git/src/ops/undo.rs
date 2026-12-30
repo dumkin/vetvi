@@ -355,6 +355,12 @@ struct Step {
 }
 
 impl Evidence {
+    pub(super) fn local_tip(&self, name: &str) -> Option<&str> {
+        self.local
+            .get(&format!("refs/heads/{name}"))
+            .map(String::as_str)
+    }
+
     fn matches_other(&self, step: &Step) -> bool {
         // Older journal entries included the remote refs in this digest.
         self.other_local == step.other || self.other == step.other
@@ -696,7 +702,7 @@ fn record(git: &Git, snapshot: &Snapshot, mut step: Step) -> Result<()> {
         }
     }
     tx.execute("DELETE FROM history WHERE id IN (SELECT id FROM history ORDER BY id DESC LIMIT -1 OFFSET ?1)", [KEEP])?;
-    update(git, &script, snapshot.builtin_index)?;
+    update(git, &script, snapshot.builtin_refs)?;
     tx.commit()?;
     Ok(())
 }

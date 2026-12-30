@@ -56,6 +56,7 @@ pub(super) struct Snapshot {
     pub unmerged: bool,
     pub evidence: Option<undo::Evidence>,
     pub builtin_index: bool,
+    pub(super) builtin_refs: bool,
     pub parent_only: bool,
     pub custom_hooks: bool,
     pub native_verification: bool,
@@ -324,7 +325,6 @@ impl Snapshot {
         // verify_switch will still ask Git about every nested worktree.
         // No filter can run before rev-parse confirms the exact worktree.
         let mut native = None;
-        let mut verified_branch = None;
         let mut verified_tree = None;
         let mut index_attributes = None;
         let mut observed_at = None;
@@ -350,14 +350,10 @@ impl Snapshot {
             };
             (dirs, Some([refs, config, index]))
         } else if let Some(name) = switch {
-            let ([dirs, refs, config], oid) = command::read_pair(
+            let ([dirs, refs, config], ()) = command::read_pair(
                 || git.read_batch([Git::DIRS, REFS, CONFIG]),
-                || {
-                    git.branch_name(name)?;
-                    git.commit_oid(&format!("refs/heads/{name}"))
-                },
+                || git.branch_name(name),
             )?;
-            verified_branch = Some((name.clone(), oid));
             let dirs = git.parse_dirs(&dirs)?;
             let index = match crate::read::native::observe_parent(&git.root, &config, false) {
                 Some(observation) => {
@@ -394,12 +390,13 @@ impl Snapshot {
             unmerged: false,
             evidence: None,
             builtin_index: false,
+            builtin_refs: false,
             parent_only: false,
             custom_hooks: false,
             native_verification: false,
             index_attributes,
             verified_patch: None,
-            verified_branch,
+            verified_branch: None,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
@@ -433,7 +430,10 @@ impl Snapshot {
         if let Some([_, config, index]) = &metadata {
             let links = has_gitlinks(index);
             // Keep the launcher for hooks, gitlinks and directory selections.
-            s.builtin_index = !may_run_hook(&s.common, config, "reference-transaction")
+            // Recovery refs only invoke reference hooks. Even with gitlinks,
+            // update-ref never needs to inspect or start Git in a child.
+            s.builtin_refs = !may_run_hook(&s.common, config, "reference-transaction");
+            s.builtin_index = s.builtin_refs
                 && !may_run_hook(&s.common, config, "post-index-change")
                 && (!links || unrelated_files(&git.root, op, index));
             // Updating regular files in this index cannot modify the contents
@@ -492,16 +492,17 @@ impl Snapshot {
                 })?;
                 s.verified_patch = Some(patch);
                 raw
-            } else if s.verified_branch.is_none()
-                && let Operation::Checkout {
-                    name, track: None, ..
-                } = op
+            } else if let Operation::Checkout {
+                name, track: None, ..
+            } = op
             {
                 // Resolving a literal local branch does not touch the worktree.
                 // Check ignored files and possible overlaps after status, then
                 // verify both tips again immediately before a direct switch.
                 let (raw, oid) = command::read_pair(read_status, || {
-                    git.branch_name(name)?;
+                    if switch.is_none() {
+                        git.branch_name(name)?;
+                    }
                     git.commit_oid(&format!("refs/heads/{name}"))
                 })?;
                 s.verified_branch = Some((name.clone(), oid));
@@ -565,6 +566,15 @@ impl Snapshot {
         s.other_staged = others.map(|(_, digest)| digest.finalize().into());
         if undo::tracked(op) {
             s.evidence = undo::evidence(git, &s, &raw, &refs, &config, &index).ok();
+        }
+        if let Some(name) = switch
+            && native_status
+            && let Some(tip) = s.evidence.as_ref().and_then(|proof| proof.local_tip(name))
+        {
+            // Full ref names and object IDs come from the same Git snapshot
+            // as Undo. The final check still peels the branch as a commit,
+            // rejects ambiguous names and verifies it against the selected tip.
+            s.verified_branch = Some((name.clone(), tip.to_owned()));
         }
         if display {
             s.custom_hooks = custom_hooks(&config);
@@ -1134,18 +1144,17 @@ pub(super) fn check_index_tree(git: &Git, target: &str) -> Result<()> {
 const OTHERS: &[&str] = &["ls-files", "-o", "--exclude-standard", "-z"];
 const IGNORED: &[&str] = &["ls-files", "-oi", "--exclude-standard", "--directory", "-z"];
 
-/// A clean, local switch still needs all five checks. Inspect both kinds
-/// of untracked path while Git checks the worktree (including gitlinks).
-/// Resolve the branch again after reading the pinned tree, on the fourth
-/// worker. All readers finish before the writer can start.
+/// A clean switch rejects *any* ordinary untracked path in the explicit
+/// porcelain status. Only ignored paths need a separate list for collision
+/// checks. All readers finish before the writer can start.
 pub(super) fn clean_switch_status(
     git: &Git,
     name: &str,
     tip: &str,
     status: &[&str],
 ) -> Result<Vec<u8>> {
-    let ([raw, untracked, ignored], tree) = command::read_pair(
-        || git.read_batch([status, OTHERS, IGNORED]),
+    let ([raw, ignored], tree) = command::read_pair(
+        || git.read_batch([status, IGNORED]),
         || {
             let tree = git.read(&["ls-tree", "-r", "-z", "--name-only", tip])?;
             let target = git.commit_oid(&format!("refs/heads/{name}"))?;
@@ -1153,7 +1162,7 @@ pub(super) fn clean_switch_status(
             Ok(tree)
         },
     )?;
-    check_incoming(git, tree, untracked, ignored)?;
+    check_incoming(git, tree, Vec::new(), ignored)?;
     Ok(raw)
 }
 

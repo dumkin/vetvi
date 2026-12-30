@@ -256,13 +256,16 @@ fn checkout_reads_children_once_before_switching_and_never_carries_a_nested_edit
         &loc,
         || Ok(()),
         |_| {
-            assert_eq!(
-                activity::events(None)
-                    .iter()
-                    .filter(|e| e.command == "status")
-                    .count(),
-                1
-            );
+            let events = activity::events(None);
+            // One full status, one ignored-path check, plus the repository
+            // identity and a final check of the selected branch tip.
+            for (command, count) in [("status", 1), ("ls-files", 1), ("rev-parse", 2)] {
+                assert_eq!(
+                    events.iter().filter(|e| e.command == command).count(),
+                    count,
+                    "{command}"
+                );
+            }
             verified = true;
         },
     )?;

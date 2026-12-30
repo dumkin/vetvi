@@ -175,7 +175,7 @@ fn verify_switch(git: &Git, name: &str, tip: &str, before: &Snapshot) -> Result<
             "-z",
             "--branch",
             "--no-ahead-behind",
-            "--untracked-files=normal",
+            "--untracked-files=all",
             "--ignore-submodules=none",
         ],
     )?;
