@@ -5,9 +5,11 @@ mod discussion;
 mod files;
 mod project;
 mod queue;
+mod review;
 #[cfg(test)]
 mod tests;
 pub use queue::{Detail, Page, Query, Revision, Scope, State, Summary};
+pub use review::{Inline, Receipt, Review, Verdict};
 
 pub use client::{ApiError, Session, Token, User};
 pub use discussion::{Conversation, Location, Note, Thread, ThreadRef};

@@ -11,6 +11,7 @@ use std::{
 mod discussion;
 mod files;
 mod queue;
+mod review;
 
 #[derive(Debug)]
 struct Call {
