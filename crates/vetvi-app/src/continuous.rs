@@ -1,5 +1,5 @@
-//! One virtual list for a review. Only visible sections and a small
-//! lookahead ask Git for data. Remember row counts when evicting text so
+//! One virtual list for a review. During scrolling only visible sections and a
+//! small lookahead ask Git for data. Remember row counts when evicting text so
 //! scrolling back over a large review doesn't move the scrollbar thumb.
 use super::*;
 use sha2::{Digest, Sha256};
@@ -63,8 +63,9 @@ pub struct Page {
     pub metrics: source::Metrics,
     pub counts: Option<(usize, usize)>,
     pub note: String,
+    pub limited: bool,
     pub source: Option<String>,
-    digest: [u8; 32],
+    pub(crate) digest: [u8; 32],
     bytes: usize,
 }
 
@@ -72,6 +73,7 @@ impl Page {
     fn message(note: impl Into<String>) -> Self {
         Self {
             note: note.into(),
+            limited: true,
             ..Default::default()
         }
     }
@@ -92,6 +94,7 @@ impl Page {
         };
         if patch.binary {
             page.note = "Binary file · Open the file for a preview".into();
+            page.limited = true;
             return page;
         }
         if !patch.truncated {
@@ -137,6 +140,7 @@ impl Page {
                 line.text.shrink_to_fit();
             }
         }
+        page.limited = shortened || end < patch.text.len() || patch.truncated || patch.invalid_utf8;
         // Measure after truncation on the preview worker. Painting, resizing
         // and changing tab width should never rescan the patch on the UI thread.
         page.metrics = source::Metrics::measure(&page.diff);
@@ -209,6 +213,9 @@ pub struct List {
     pub scroll: UniformListScrollHandle,
     pub current: usize,
     pub offset: usize,
+    // Keep F3 on the next occurrence, even on the same line. Never use
+    // a search range as a text selection or an edit target.
+    pub last_match: Option<(usize, [u8; 32], source::Site)>,
     heights: Heights,
     pending: Option<usize>,
     // Direction and exclusive starting offset for a jump into a cold section.
@@ -228,7 +235,7 @@ pub struct List {
 }
 
 impl List {
-    fn new(order: Vec<usize>, file: usize) -> Option<Self> {
+    pub(crate) fn new(order: Vec<usize>, file: usize) -> Option<Self> {
         if order.is_empty() {
             return None;
         }
@@ -249,6 +256,7 @@ impl List {
             heights,
             current,
             offset: 0,
+            last_match: None,
             scroll: Default::default(),
             viewport: 0..0,
             row_height: 0.,
@@ -385,6 +393,7 @@ impl List {
     }
 
     fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
+        self.last_match = None;
         self.pending_hunk = None;
         self.restore = None;
         self.current = i;
@@ -486,22 +495,57 @@ impl List {
         next
     }
 
+    fn compatible(&self, i: usize, j: usize, files: &[FileItem]) -> bool {
+        let section = &self.sections[j];
+        let f = &files[section.file];
+        !section.individual
+            && section.page.is_none()
+            && !f.collision
+            && !f.conflict
+            && f.mode == files[self.sections[i].file].mode
+            && matches!(f.status, 'A' | 'D' | 'M')
+    }
+
+    /// Look through folded sections without unfolding them. Do not skip
+    /// over an exception, as the search cursor advances in file order.
+    pub fn search_chunk(
+        &self,
+        range: Range<usize>,
+        files: &[FileItem],
+        ignore: bool,
+    ) -> Range<usize> {
+        let i = range.start;
+        let cached = self.sections[i].page.is_some();
+        let n = range
+            .take(read::PREVIEW_BATCH)
+            .take_while(|&j| {
+                if cached {
+                    self.sections[j].page.is_some()
+                } else {
+                    !ignore && self.compatible(i, j, files)
+                }
+            })
+            .count();
+        i..i + n.max(1)
+    }
+
+    pub fn reveal_match(&mut self, i: usize, offset: usize) -> usize {
+        if self.sections[i].collapsed {
+            self.sections[i].collapsed = false;
+            self.resize(i, self.sections[i].height);
+        }
+        let file = self.go(i, offset, ScrollStrategy::Center);
+        if !self.viewport.is_empty() {
+            self.align(self.viewport.len() / 3);
+        }
+        file
+    }
+
     /// The active section is always first. Only combine unloaded neighbors
     /// that use the same Git endpoints and fit in the current viewport.
     fn group(&self, i: usize, files: &[FileItem], ignore: bool) -> Vec<usize> {
         let mut batch = vec![i];
-        let item = &files[self.sections[i].file];
-        let can_read = |j: usize| {
-            let section = &self.sections[j];
-            let f = &files[section.file];
-            !section.individual
-                && !section.collapsed
-                && section.page.is_none()
-                && !f.collision
-                && !f.conflict
-                && f.mode == item.mode
-                && matches!(f.status, 'A' | 'D' | 'M')
-        };
+        let can_read = |j: usize| !self.sections[j].collapsed && self.compatible(i, j, files);
         if !ignore && can_read(i) {
             let first = self.locate(self.viewport.start).0;
             let last = self.locate(self.viewport.end.saturating_sub(1)).0;
@@ -954,6 +998,7 @@ impl Vetvi {
                 }
             }
             s.t.reader.excerpt = None;
+            s.resume_review_match();
         });
     }
 
@@ -1237,7 +1282,14 @@ mod tests {
     #[test]
     fn text_navigation_reaches_the_reader_instead_of_the_image_handler() {
         let mut t = editing(false, Page::prepare(patch(EDIT), file(), false));
-        for title in ["Next hunk", "Previous hunk", "Toggle whitespace"] {
+        for title in [
+            "Next hunk",
+            "Previous hunk",
+            "Toggle whitespace",
+            "Find in patch",
+            "Next match",
+            "Previous match",
+        ] {
             assert_eq!(crate::view::pictures::available(&t, title), None);
         }
         assert_eq!(
@@ -1245,6 +1297,9 @@ mod tests {
             Some(false)
         );
         t.stale = true;
+        for title in ["Find in patch", "Next match", "Previous match"] {
+            assert_eq!(crate::view::pictures::available(&t, title), Some(false));
+        }
         assert_eq!(
             crate::view::pictures::available(&t, "Next hunk"),
             Some(false)
@@ -1420,6 +1475,13 @@ mod tests {
         assert_eq!(list.group(8, &files, false), [8, 7, 10, 11]);
         assert_eq!(list.group(8, &files, true), [8]);
         assert_eq!(list.group(3, &files, false), [3]);
+        assert_eq!(list.search_chunk(0..15, &files, false), 0..2);
+        assert_eq!(list.search_chunk(2..15, &files, false), 2..3);
+        assert_eq!(list.search_chunk(3..15, &files, false), 3..4);
+        assert_eq!(list.search_chunk(7..15, &files, false), 7..9);
+        assert_eq!(list.search_chunk(7..15, &files, true), 7..8);
+        assert_eq!(list.search_chunk(10..20, &files, false), 10..18);
+        assert_eq!(list.search_chunk(10..12, &files, false), 10..12);
         list.viewport = 0..40;
         assert_eq!(list.group(7, &files, false).len(), read::PREVIEW_BATCH);
     }

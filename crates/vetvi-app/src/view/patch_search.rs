@@ -3,6 +3,7 @@
 use super::*;
 use crate::source::{self, Selection, Site};
 use std::ops::Range;
+mod review;
 
 const MAX: usize = 10_000;
 const QUERY_LIMIT: usize = 1024;
@@ -78,6 +79,7 @@ fn scan(diff: &Diff, split: bool, right: bool, pattern: &regex::Regex, limit: us
 
 pub(super) struct PatchSearch {
     input: Entity<InputState>,
+    review: Option<review::Results>,
     matches: Matches,
     current: usize,
     work: Option<Task<()>>,
@@ -98,6 +100,9 @@ impl PatchSearch {
     fn label(&self, split: bool) -> String {
         if let Some(err) = self.matches.error {
             return err.into();
+        }
+        if let Some(review) = &self.review {
+            return review.status(self.work.is_some());
         }
         if self.work.is_some() {
             return "Finding…".into();
@@ -125,7 +130,7 @@ impl Vetvi {
         if !self.t.viewing {
             return;
         }
-        if self.t.patch.is_none() {
+        if self.t.patch.is_none() && self.t.reader.continuous.is_none() {
             self.message = "Wait for the file to load before searching.".into();
             return;
         }
@@ -144,6 +149,7 @@ impl Vetvi {
         });
         self.t.reader.find = Some(PatchSearch {
             input: input.clone(),
+            review: None,
             matches: Matches::default(),
             current: 0,
             work: None,
@@ -176,11 +182,17 @@ impl Vetvi {
             self.t.anchor = None;
         }
         self.t.patch_query.clone_from(&query);
+        f.review = None;
         f.work = None;
         f.current = 0;
         f.matches = Default::default();
         cx.notify();
         if query.is_empty() {
+            return;
+        }
+        if let Some(list) = &self.t.reader.continuous {
+            f.review = Some(review::Results::new(list, step));
+            self.scan_review(true, cx);
             return;
         }
         let diff = self.t.diff.clone();
@@ -272,6 +284,15 @@ impl Vetvi {
             return;
         };
         f.input.update(cx, |v, cx| v.focus(w, cx));
+        if let Some(review) = &mut f.review {
+            if review.step(reverse) {
+                self.show_review_hit();
+            } else if f.work.is_none() && review.more() {
+                self.scan_review(false, cx);
+            }
+            cx.notify();
+            return;
+        }
         let n = f.matches.hits.len();
         if n > 0 {
             f.current = (f.current + if reverse { n - 1 } else { 1 }) % n;
@@ -329,7 +350,14 @@ impl Vetvi {
         cx: &Context<Self>,
     ) -> Div {
         let full = self.t.reader.full.is_some();
-        let scope = if full { "Full file" } else { "Loaded diff" };
+        let list = self.t.reader.continuous.is_some();
+        let scope = if list {
+            "All diff previews"
+        } else if full {
+            "Full file"
+        } else {
+            "Loaded diff"
+        };
         let status = if self.t.patch_query.is_empty() {
             scope.into()
         } else {
@@ -337,24 +365,50 @@ impl Vetvi {
         };
         line()
             .h(px(40.))
+            .flex_shrink_0()
             .px_2()
             .gap_1()
             .bg(rgb(c.panel))
             .child(icon("search"))
             .child(div().flex_1().min_w_0().child(Input::new(&find.input)))
-            .child(txt(status).text_color(rgb(
-                if !self.t.patch_query.is_empty()
-                    && find.matches.hits.is_empty()
-                    && find.work.is_none()
-                {
-                    c.gold
-                } else {
-                    c.muted
-                },
-            )))
+            .child(
+                txt(status.clone())
+                    .id("find-summary")
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .text_color(rgb(
+                        if !self.t.patch_query.is_empty()
+                            && find.matches.hits.is_empty()
+                            && find.review.as_ref().is_none_or(|r| !r.has_matches())
+                            && find.work.is_none()
+                        {
+                            c.gold
+                        } else {
+                            c.muted
+                        },
+                    )),
+            )
             .child(tool("chevron-up", "", "Previous match", c, cx))
             .child(tool("chevron-down", "", "Next match", c, cx))
-            .when(!full && !self.t.collision && width > 560., |v| {
+            .when(
+                find.work.is_none() && find.review.as_ref().is_some_and(review::Results::more),
+                |v| {
+                    v.child(
+                        line()
+                            .id("review-find-more")
+                            .role(Role::Button)
+                            .aria_label("Search more diff previews")
+                            .cursor_pointer()
+                            .rounded_sm()
+                            .p_1()
+                            .text_color(rgb(c.link))
+                            .hover(move |v| v.bg(rgb(c.hover)))
+                            .child(if width > 530. { "Search more" } else { "More" })
+                            .on_click(cx.listener(|s, _, _, cx| s.scan_review(false, cx))),
+                    )
+                },
+            )
+            .when(!list && !full && !self.t.collision && width > 560., |v| {
                 v.child(btn("Search full file", "Search full file", c, cx).text_color(rgb(c.link)))
             })
             .child(

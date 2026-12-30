@@ -46,6 +46,11 @@ impl Vetvi {
                 .child(txt("Files changed").text_color(rgb(c.gold)))
                 .child(tool("refresh-cw", "Reload", "Refresh", c, cx));
         } else {
+            head = head.child(
+                tool("search", "", "Find in patch", c, cx).when(t.reader.find.is_some(), |v| {
+                    v.bg(rgb(c.select)).text_color(rgb(c.link))
+                }),
+            );
             if width > 500. {
                 head = head
                     .child(tool("chevron-up", "", "Previous file", c, cx))
@@ -106,6 +111,9 @@ impl Vetvi {
             .size_full()
             .overflow_hidden()
             .child(head)
+            .when_some(t.reader.find.as_ref(), |v, f| {
+                v.child(self.patch_find_bar(f, width, c, cx))
+            })
             .child(controls::list_viewport(
                 "review-scroll",
                 rows,
@@ -332,7 +340,30 @@ impl Vetvi {
         };
         let mut rendered = source::DisplayLine::new(raw, self.t.pan, self.prefs.tab);
         let text = StyledText::new(std::mem::take(&mut rendered.text));
-        let text = if let Some(changes) = page.and_then(|p| p.metrics.changes.get(&(offset - 1))) {
+        let hits = self
+            .t
+            .reader
+            .find
+            .as_ref()
+            .zip(page)
+            .map(|(f, p)| f.review_marks(i, offset - 1, p))
+            .unwrap_or_default();
+        let text = if !hits.is_empty() {
+            let marks = c.patch_marks(background, color);
+            text.with_highlights(hits.into_iter().filter_map(|(range, current)| {
+                let shown = rendered.display(range.start)..rendered.display(range.end);
+                (!shown.is_empty()).then_some((
+                    shown,
+                    HighlightStyle {
+                        background_color: Some(
+                            rgb(if current { marks.selected } else { marks.found }).into(),
+                        ),
+                        font_weight: current.then_some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                ))
+            }))
+        } else if let Some(changes) = page.and_then(|p| p.metrics.changes.get(&(offset - 1))) {
             let style = HighlightStyle {
                 background_color: Some(rgb(c.patch_marks(background, color).word).into()),
                 ..Default::default()
