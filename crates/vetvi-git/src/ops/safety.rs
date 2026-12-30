@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::Component;
 use unicode_normalization::UnicodeNormalization;
+mod checkout;
 
 pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -66,6 +67,7 @@ pub(super) struct Snapshot {
     pub verified_patch: Option<index::VerifiedPatch>,
     pub verified_branch: Option<(String, String)>,
     switch_paths: Option<crate::read::native::SwitchPaths>,
+    pub(super) checkout_builtin: Option<checkout::Builtin>,
     digest: [u8; 32],
 }
 
@@ -355,10 +357,8 @@ impl Snapshot {
             };
             (dirs, Some([refs, config, index]))
         } else if let Some((name, carry)) = switch {
-            let ([dirs, refs, config], ()) = command::read_pair(
-                || git.read_batch([Git::DIRS, REFS, CONFIG]),
-                || git.branch_name(name),
-            )?;
+            Git::existing_branch(name)?;
+            let [dirs, refs, config] = git.read_batch([Git::DIRS, REFS, CONFIG])?;
             let dirs = git.parse_dirs(&dirs)?;
             let index = match crate::read::native::observe_checkout(&git.root, &config, carry) {
                 Some(observation) => {
@@ -400,6 +400,7 @@ impl Snapshot {
             verified_patch: None,
             verified_branch: None,
             switch_paths: None,
+            checkout_builtin: None,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
@@ -587,8 +588,16 @@ impl Snapshot {
                     &config,
                     head,
                     tip,
-                    !s.dirty.is_empty() || !s.staged.is_empty(),
+                    crate::local_git() != crate::git_path()
+                        || !s.dirty.is_empty()
+                        || !s.staged.is_empty(),
                 );
+                if crate::local_git() != crate::git_path()
+                    && let Some(paths) = &s.switch_paths
+                {
+                    s.checkout_builtin =
+                        checkout::Builtin::prepare(&s.common, &config, &index, paths);
+                }
             }
             s.verified_branch = Some((name.clone(), tip.to_owned()));
         }

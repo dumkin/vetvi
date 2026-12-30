@@ -100,7 +100,7 @@ impl Direct {
         let inspection = safety::Inspection::Immediate {
             carry: self.observed.unstaged_proof,
         };
-        let plan = build_plan(&location.root, self.op, inspection)?;
+        let mut plan = build_plan(&location.root, self.op, inspection)?;
         let before = plan.before.as_ref().context("Missing working tree.")?;
         ensure!(
             before.git_dir == location.git_dir && before.common == location.common_dir,
@@ -130,6 +130,14 @@ impl Direct {
         } = &plan.op
         {
             verify_switch(&plan.git, name, tip, before)?;
+            if let (Some(builtin), [cmd]) = (
+                &before.checkout_builtin,
+                plan.prepared.commands.as_mut_slice(),
+            ) && cmd.program() == "switch"
+                && builtin.still_valid(&location.root, &before.common)
+            {
+                *cmd = cmd.clone().builtin_if(true);
+            }
         }
         ensure!(
             &crate::read::locate(&location.root)? == location
@@ -281,6 +289,32 @@ fn fingerprint(location: &Location, branch: Option<&str>, op: &Operation) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_branch_names_are_literal_local_heads() {
+        for name in ["main", "feature/ui", "fix/v1.2", "branch-2"] {
+            assert!(Git::existing_branch(name).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "HEAD",
+            "-f",
+            "@{-1}",
+            "a/b..c",
+            "a/../b",
+            "release.lock",
+            "a//b",
+            "v^2",
+            "x~",
+            "a b",
+            "main\n",
+            "main\0",
+            "x:y",
+            ".hidden",
+        ] {
+            assert!(Git::existing_branch(name).is_err(), "{name:?}");
+        }
+    }
 
     #[test]
     fn progress_requires_both_the_checkout_and_its_current_tip() -> Result<()> {

@@ -39,15 +39,9 @@ fn switch(r: &Fixture) -> Result<()> {
             assert!(
                 !events
                     .iter()
-                    .any(|e| matches!(e.command, "ls-tree" | "diff"))
+                    .any(|e| matches!(e.command, "ls-tree" | "diff" | "check-ref-format"))
             );
-            for command in [
-                "switch",
-                "status",
-                "for-each-ref",
-                "check-ref-format",
-                "config",
-            ] {
+            for command in ["switch", "status", "for-each-ref", "config"] {
                 assert_eq!(
                     events.iter().filter(|e| e.command == command).count(),
                     1,

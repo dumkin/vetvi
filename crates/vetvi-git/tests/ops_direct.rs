@@ -195,13 +195,13 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
             .iter()
             .any(|e| e.command == "ls-tree")
     );
-    for command in ["check-ref-format", "switch"] {
+    for (command, count) in [("check-ref-format", 0), ("switch", 1)] {
         assert_eq!(
             activity::events(None)
                 .iter()
                 .filter(|e| e.command == command)
                 .count(),
-            1,
+            count,
             "{command}"
         );
     }

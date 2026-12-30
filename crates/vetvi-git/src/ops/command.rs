@@ -99,7 +99,7 @@ impl Cmd {
         self.online = true;
         self
     }
-    /// Only for local index plumbing with no external driver, hook or
+    /// Only for local commands with no external driver, hook or
     /// submodule work. Custom installations still use their own launcher.
     pub fn builtin_if(mut self, safe: bool) -> Self {
         self.builtin = safe;
@@ -376,12 +376,21 @@ impl Git {
         );
         text(result.stdout)
     }
-    pub fn branch_name(&self, name: &str) -> Result<()> {
+    fn branch_ref(name: &str) -> Result<String> {
         ensure!(
             !name.is_empty() && !name.starts_with('-') && !name.contains("@{") && name != "HEAD",
             "Invalid branch name."
         );
-        self.read(&["check-ref-format", &format!("refs/heads/{name}")])?;
+        Ok(format!("refs/heads/{name}"))
+    }
+    pub fn branch_name(&self, name: &str) -> Result<()> {
+        self.read(&["check-ref-format", &Self::branch_ref(name)?])?;
+        Ok(())
+    }
+    /// Existing checkouts must also match Git's exact local ref and resolve
+    /// unambiguously to the selected commit. Keep Git for creating new names.
+    pub fn existing_branch(name: &str) -> Result<()> {
+        gix::refs::FullName::try_from(Self::branch_ref(name)?).context("Invalid branch name.")?;
         Ok(())
     }
     pub(super) const DIRS: &[&str] = &[
