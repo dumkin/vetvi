@@ -1,0 +1,269 @@
+//! Independent loading state per section. Navigation never blocks on optional
+//! data and a late response cannot paint another request's timeline.
+use super::*;
+use vetvi_forge::{Checks, Commit as HostCommit, Conversation, Page, Server};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Overview,
+    Commits,
+    Checks,
+}
+
+pub(super) enum Client {
+    Account(Session),
+    Public(Server, Arc<std::sync::OnceLock<Session>>),
+}
+
+impl Client {
+    pub(super) fn session(self) -> Result<Session> {
+        match self {
+            Self::Account(session) => Ok(session),
+            Self::Public(server, cache) => {
+                if let Some(session) = cache.get() {
+                    return Ok(session.clone());
+                }
+                // Construction can load system certificates. Only run this on
+                // a worker. Reuse the connection pool for the project's pages.
+                let session = Session::anonymous(server)?;
+                Ok(cache.get_or_init(|| session).clone())
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Load {
+    pending: Option<u64>,
+    pub error: Option<String>,
+    pub page: u32,
+    pub more: bool,
+    pub total: Option<usize>,
+}
+
+impl Load {
+    fn start(&mut self, id: u64, manual: bool) -> Option<u32> {
+        if self.pending.is_some()
+            || self.page > 0 && (!manual || !self.more)
+            || self.error.is_some() && !manual
+        {
+            return None;
+        }
+        self.pending = Some(id);
+        self.error = None;
+        Some(self.page + 1)
+    }
+    pub fn loading(&self) -> bool {
+        self.pending.is_some()
+    }
+    fn finish<T>(&mut self, id: u64, result: Result<T>) -> Option<T> {
+        if self.pending != Some(id) {
+            return None;
+        }
+        self.pending = None;
+        match result {
+            Ok(value) => {
+                self.page += 1;
+                Some(value)
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                None
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Feed<T> {
+    pub load: Load,
+    pub data: T,
+    pub scroll: ScrollHandle,
+}
+
+pub struct Reading {
+    pub ticket: Ticket,
+    pub pending: Option<u64>,
+    pub detail: Option<Detail>,
+    pub error: Option<String>,
+    pub section: Section,
+    pub scroll: ScrollHandle,
+    pub system: bool,
+    pub only_open: bool,
+    pub limit: usize,
+    pub discussion: Feed<Conversation>,
+    pub checks: Feed<Checks>,
+    pub commits: Feed<Vec<HostCommit>>,
+}
+
+impl Reading {
+    pub(super) fn new(ticket: Ticket) -> Self {
+        Self {
+            ticket,
+            pending: None,
+            detail: None,
+            error: None,
+            section: Section::Overview,
+            scroll: ScrollHandle::new(),
+            system: false,
+            only_open: false,
+            limit: 30,
+            discussion: Default::default(),
+            checks: Default::default(),
+            commits: Default::default(),
+        }
+    }
+
+    pub(super) fn received(&mut self, detail: Detail) {
+        if self.detail.as_ref().and_then(|d| d.revision.as_ref()) != detail.revision.as_ref() {
+            self.commits = Default::default();
+        }
+        if detail.revision.is_none() {
+            self.section = Section::Overview;
+        }
+        self.checks = Default::default();
+        self.discussion.load = Default::default();
+        self.detail = Some(detail);
+    }
+
+    fn load_mut(&mut self, tab: Section) -> &mut Load {
+        match tab {
+            Section::Overview => &mut self.discussion.load,
+            Section::Checks => &mut self.checks.load,
+            Section::Commits => &mut self.commits.load,
+        }
+    }
+}
+
+enum Data {
+    Conversation(Conversation),
+    Checks(Checks),
+    Commits(Page<HostCommit>),
+}
+
+impl Vetvi {
+    pub fn hosted_item(&self) -> Option<&Reading> {
+        let kind = self.inbox_kind()?;
+        self.desk()?
+            .reading
+            .as_ref()
+            .filter(|r| r.ticket.kind() == kind)
+    }
+
+    pub fn hosted_item_mut(&mut self) -> Option<&mut Reading> {
+        let space = self.active_source()?.space.clone();
+        let kind = self.hub.shown?;
+        self.hub
+            .desks
+            .get_mut(&space)?
+            .reading
+            .as_mut()
+            .filter(|r| r.ticket.kind() == kind)
+    }
+
+    pub(super) fn read_client(&self, space: &Space) -> Option<Client> {
+        if space.account.is_some() {
+            return self.connection(space).map(Client::Account);
+        }
+        let cache = self.hub.desks.get(space)?.public_client.clone();
+        Some(Client::Public(space.project.server().clone(), cache))
+    }
+
+    pub(super) fn show_section(&mut self, tab: Section, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.hosted_item_mut() else {
+            return;
+        };
+        if tab != Section::Overview && r.detail.as_ref().is_none_or(|d| d.revision.is_none()) {
+            return;
+        }
+        r.section = tab;
+        self.focus.focus(w, cx);
+        self.fetch_section(tab, false, w, cx);
+    }
+
+    pub(super) fn fetch_section(
+        &mut self,
+        tab: Section,
+        manual: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.active_source().map(|source| source.space.clone()) else {
+            return;
+        };
+        let Some(client) = self.read_client(&space) else {
+            return;
+        };
+        let nonce = self.hub.stamp();
+        let Some(r) = self.hosted_item_mut() else {
+            return;
+        };
+        let Some(detail) = r.detail.clone() else {
+            return;
+        };
+        let Some(page) = r.load_mut(tab).start(nonce, manual) else {
+            return;
+        };
+        self.host_worker(
+            w,
+            cx,
+            move || {
+                let client = client.session()?;
+                let ticket = &detail.summary.ticket;
+                let revision = || {
+                    detail
+                        .revision
+                        .as_ref()
+                        .context("This revision is not available.")
+                };
+                Ok(match tab {
+                    Section::Overview => Data::Conversation(client.conversation(ticket)?),
+                    Section::Commits => Data::Commits(client.commits(ticket, revision()?, page)?),
+                    Section::Checks => Data::Checks(client.checks(&detail)?),
+                })
+            },
+            move |s, res, _, _| {
+                let Some(r) = s.hub.desks.get_mut(&space).and_then(|d| d.reading.as_mut()) else {
+                    return;
+                };
+                let Some(data) = r.load_mut(tab).finish(nonce, res) else {
+                    return;
+                };
+                match data {
+                    Data::Conversation(data) => r.discussion.data = data,
+                    Data::Checks(data) => r.checks.data = data,
+                    Data::Commits(page) => {
+                        r.commits.load.more = page.more;
+                        r.commits.load.total = page.total;
+                        r.commits.data.extend(page.items);
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Load;
+    #[test]
+    fn superseded_and_failed_pages_never_replace_the_new_selection() {
+        let mut load = Load::default();
+        assert_eq!(load.start(1, false), Some(1));
+        assert!(load.start(2, false).is_none());
+        assert!(
+            load.finish(1, Err::<(), _>(anyhow::anyhow!("offline")))
+                .is_none()
+        );
+        assert_eq!(load.page, 0);
+        assert_eq!(load.start(3, true), Some(1));
+        assert!(load.finish(1, Ok(5)).is_none());
+        assert!(load.loading());
+        assert_eq!(load.finish(3, Ok(7)), Some(7));
+        assert_eq!(load.page, 1);
+        assert!(load.start(4, true).is_none());
+        load.more = true;
+        assert_eq!(load.start(5, true), Some(2));
+    }
+}

@@ -449,11 +449,14 @@ impl Vetvi {
                         }),
                     ),
             )
-            .when(!self.t.key.is_empty() && self.settings.is_none(), |v| {
-                // The sidebar also offers Find branch. Keep toolbar controls in
-                // their own GPUI element scope, including for screen readers.
-                v.child(bar.id("repository-toolbar"))
-            })
+            .when(
+                !self.t.key.is_empty() && self.settings.is_none() && self.inbox_kind().is_none(),
+                |v| {
+                    // The sidebar also offers Find branch. Keep toolbar controls in
+                    // their own GPUI element scope, including for screen readers.
+                    v.child(bar.id("repository-toolbar"))
+                },
+            )
     }
     fn inspector(&self, c: Paint, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let t = &self.t;

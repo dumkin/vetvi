@@ -1,6 +1,8 @@
 use super::*;
+use crate::inbox::Section;
 use crate::inbox::{Action as Do, Desk, Queue, Reading, Source};
 use vetvi_forge::{Kind, Provider, Scope, State, Summary};
+mod activity;
 
 fn control(
     id: impl Into<ElementId>,
@@ -438,7 +440,7 @@ impl Vetvi {
         source: &Source,
         desk: &Desk,
         kind: Kind,
-        _width: f32,
+        width: f32,
         c: Paint,
         cx: &Context<Self>,
     ) -> Div {
@@ -477,6 +479,14 @@ impl Vetvi {
                 .child(control("retry-detail", Do::Refresh, "Retry", c, cx).child("Retry"));
         }
         if let Some(detail) = &reading.detail {
+            if kind == Kind::Request {
+                main = main.child(activity::tabs(reading, detail, width, c, cx));
+            }
+            match reading.section {
+                Section::Overview => {}
+                Section::Commits => return main.child(activity::commits(reading, c, cx)),
+                Section::Checks => return main.child(activity::checks(reading, c, cx)),
+            }
             let item = &detail.summary;
             let mut overview = col()
                 .id("reading-overview")
@@ -530,7 +540,7 @@ impl Vetvi {
                     .child(txt(format!("@{}", item.author)).font_weight(FontWeight::SEMIBOLD))
                     .child(div().line_height(px(22.)).child(text)),
             );
-            main = main.child(overview);
+            main = main.child(overview.child(activity::timeline(reading, c, cx)));
         }
         main
     }

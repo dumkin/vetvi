@@ -3,6 +3,8 @@
 use super::*;
 use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
+mod reader;
+pub use reader::{Load, Reading, Section};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Space {
@@ -205,27 +207,8 @@ impl Queue {
     }
 }
 
-pub struct Reading {
-    pub ticket: Ticket,
-    pub pending: Option<u64>,
-    pub detail: Option<Detail>,
-    pub error: Option<String>,
-    pub scroll: ScrollHandle,
-}
-
-impl Reading {
-    fn new(ticket: Ticket) -> Self {
-        Self {
-            ticket,
-            pending: None,
-            detail: None,
-            error: None,
-            scroll: ScrollHandle::new(),
-        }
-    }
-}
-
 pub struct Desk {
+    public_client: Arc<std::sync::OnceLock<Session>>,
     requests: Queue,
     issues: Queue,
     pub reading: Option<Reading>,
@@ -235,6 +218,7 @@ pub struct Desk {
 impl Default for Desk {
     fn default() -> Self {
         Self {
+            public_client: Default::default(),
             requests: Queue::new(Kind::Request),
             issues: Queue::new(Kind::Issue),
             reading: None,
@@ -271,6 +255,13 @@ pub enum Action {
     Refresh,
     Close,
     Browser(Ticket),
+    Show(Section),
+    NextSectionPage,
+    ToggleSystem,
+    ToggleOpen,
+    MoreThreads,
+    ExternalCheck(usize),
+    CommitPage(usize),
 }
 
 impl Vetvi {
@@ -443,10 +434,9 @@ impl Vetvi {
             return;
         };
         let space = source.space;
-        let session = self.connection(&space);
-        if space.account.is_some() && session.is_none() {
+        let Some(client) = self.read_client(&space) else {
             return;
-        }
+        };
         let kind = query.kind;
         let nonce = self.hub.stamp();
         let Some(desk) = self.hub.desks.get_mut(&space) else {
@@ -458,13 +448,7 @@ impl Vetvi {
         self.host_worker(
             w,
             cx,
-            move || {
-                let client = match session {
-                    Some(session) => session,
-                    None => Session::anonymous(project.server().clone())?,
-                };
-                client.queue(&project, &request)
-            },
+            move || client.session()?.queue(&project, &request),
             move |s, result, w, cx| {
                 let visible = s.active_source().is_some_and(|src| src.space == space)
                     && s.hub.shown == Some(kind);
@@ -519,10 +503,9 @@ impl Vetvi {
         if &space.project != ticket.project() {
             return;
         }
-        let session = self.connection(&space);
-        if space.account.is_some() && session.is_none() {
+        let Some(client) = self.read_client(&space) else {
             return;
-        }
+        };
         let nonce = self.hub.stamp();
         let Some(desk) = self.hub.desks.get_mut(&space) else {
             return;
@@ -533,7 +516,14 @@ impl Vetvi {
             .get_or_insert_with(|| Reading::new(ticket.clone()));
         if reading.ticket != ticket {
             *reading = Reading::new(ticket.clone());
-        } else if reading.pending.is_some() || !refresh && reading.detail.is_some() {
+        } else if reading.pending.is_some() {
+            return;
+        } else if !refresh && reading.detail.is_some() {
+            let tab = reading.section;
+            self.fetch_section(Section::Overview, false, w, cx);
+            if tab != Section::Overview {
+                self.fetch_section(tab, false, w, cx);
+            }
             return;
         }
         reading.pending = Some(nonce);
@@ -541,14 +531,8 @@ impl Vetvi {
         self.host_worker(
             w,
             cx,
-            move || {
-                let client = match session {
-                    Some(session) => session,
-                    None => Session::anonymous(ticket.project().server().clone())?,
-                };
-                client.detail(&ticket)
-            },
-            move |s, result, _, _| {
+            move || client.session()?.detail(&ticket),
+            move |s, result, w, cx| {
                 let Some(desk) = s.hub.desks.get_mut(&space) else {
                     return;
                 };
@@ -560,7 +544,8 @@ impl Vetvi {
                 match result {
                     Ok(detail) => {
                         let summary = detail.summary.clone();
-                        reading.detail = Some(detail);
+                        reading.received(detail);
+                        let section = reading.section;
                         if let Some(row) = desk
                             .list_mut(summary.ticket.kind())
                             .items
@@ -568,6 +553,15 @@ impl Vetvi {
                             .find(|i| i.ticket == summary.ticket)
                         {
                             *row = summary;
+                        }
+                        if s.active_source()
+                            .is_some_and(|source| source.space == space)
+                            && s.inbox_kind().is_some()
+                        {
+                            s.fetch_section(Section::Overview, false, w, cx);
+                            if section != Section::Overview {
+                                s.fetch_section(section, false, w, cx);
+                            }
                         }
                     }
                     Err(error) => reading.error = Some(error.to_string()),
@@ -650,6 +644,45 @@ impl Vetvi {
     pub fn inbox_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Open(kind) => self.open_inbox(kind, w, cx),
+            Action::Show(tab) => self.show_section(tab, w, cx),
+            Action::NextSectionPage => {
+                if let Some(tab) = self.hosted_item().map(|r| r.section) {
+                    self.fetch_section(tab, true, w, cx);
+                }
+            }
+            Action::ToggleSystem => {
+                if let Some(r) = self.hosted_item_mut() {
+                    r.system = !r.system;
+                }
+            }
+            Action::ToggleOpen => {
+                if let Some(r) = self.hosted_item_mut() {
+                    r.only_open = !r.only_open;
+                    r.limit = 30;
+                    r.scroll.set_offset(point(px(0.), px(0.)));
+                }
+            }
+            Action::MoreThreads => {
+                if let Some(r) = self.hosted_item_mut() {
+                    r.limit += 30;
+                }
+            }
+            Action::ExternalCheck(i) => {
+                if let Some(link) = self
+                    .hosted_item()
+                    .and_then(|r| r.checks.data.items.get(i)?.link.as_deref())
+                {
+                    cx.open_url(link);
+                }
+            }
+            Action::CommitPage(i) => {
+                if let Some(link) = self
+                    .hosted_item()
+                    .and_then(|r| r.ticket.project().commit_link(&r.commits.data.get(i)?.sha))
+                {
+                    cx.open_url(&link);
+                }
+            }
             Action::Close => {
                 self.hub.shown = None;
                 self.hub.search = None;
