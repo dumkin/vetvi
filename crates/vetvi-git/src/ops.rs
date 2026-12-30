@@ -635,12 +635,12 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
 }
 
 pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
-    let plan = build_plan(root, op)?;
+    let plan = build_plan(root, op, safety::Inspection::Full)?;
     plan.check_preview()?;
     Ok(plan)
 }
 
-fn build_plan(root: &Path, op: Operation) -> Result<Plan> {
+fn build_plan(root: &Path, op: Operation, inspection: safety::Inspection<'_>) -> Result<Plan> {
     let creating = matches!(op, Operation::Init { .. } | Operation::Clone { .. });
     let (git, before, prepared, key) = if creating {
         let (git, key) = Git::destination(root)?;
@@ -648,7 +648,7 @@ fn build_plan(root: &Path, op: Operation) -> Result<Plan> {
         (git, None, p, key)
     } else {
         let git = Git::new(root)?;
-        let s = Snapshot::read(&git, &op)?;
+        let (s, _) = Snapshot::capture(&git, &op, inspection)?;
         let key = s.common.clone();
         let p = prepare(&git, &op, &s)?;
         (git, Some(s), p, key)
@@ -875,8 +875,10 @@ fn apply_checked(
             let (now, status) = Snapshot::capture(
                 git,
                 observed,
-                Some(before),
-                display.then_some(&mut start),
+                safety::Inspection::After {
+                    before,
+                    journal: display.then_some(&mut start),
+                },
             )
             .with_context(|| {
                 format!(

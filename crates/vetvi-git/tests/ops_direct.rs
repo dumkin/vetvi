@@ -209,6 +209,73 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
 }
 
 #[test]
+fn checkout_reads_children_once_before_switching_and_never_carries_a_nested_edit() -> Result<()> {
+    if !isolated(Some(
+        "checkout_reads_children_once_before_switching_and_never_carries_a_nested_edit",
+    )) {
+        return Ok(());
+    }
+    let child = Fixture::new();
+    child.commit("token", "old\n", "base");
+    let r = Fixture::new();
+    r.git(&["submodule", "add", child.root().to_str().unwrap(), "module"]);
+    r.git(&["-C", "module", "switch", "--detach"]);
+    r.commit("tracked", "one", "base");
+    r.git(&["branch", "topic"]);
+    r.commit("tracked", "two", "current");
+    let loc = read::locate(r.root())?;
+    let op = Checkout {
+        name: "topic".into(),
+        tip: r.git(&["rev-parse", "topic"]),
+        track: None,
+    };
+    let nested = r.root().join("module/new-file");
+    let original = r.root().join("module/token");
+    for path in [&nested, &original] {
+        let direct = request(&r, op.clone())?;
+        activity::clear(None);
+        let result = direct.run(&loc, || {
+            fs::write(path, b"work in progress")?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(activity::events(None).iter().all(|e| e.command != "switch"));
+        assert_eq!(fs::read(path)?, b"work in progress");
+        assert_eq!(r.git(&["branch", "--show-current"]), "main");
+        assert_eq!(fs::read(r.root().join("tracked"))?, b"two");
+        if path == &nested {
+            fs::remove_file(path)?;
+        } else {
+            fs::write(path, b"old\n")?;
+        }
+    }
+    let direct = request(&r, op)?;
+    activity::clear(None);
+    let mut verified = false;
+    let done = direct.run_reporting(
+        &loc,
+        || Ok(()),
+        |_| {
+            assert_eq!(
+                activity::events(None)
+                    .iter()
+                    .filter(|e| e.command == "status")
+                    .count(),
+                1
+            );
+            verified = true;
+        },
+    )?;
+    assert!(verified);
+    assert!(matches!(done, Attempt::Applied(_, None)));
+    ops::execute(ops::plan(r.root(), Undo)?)?;
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    ops::execute(ops::plan(r.root(), Redo)?)?;
+    assert_eq!(r.git(&["branch", "--show-current"]), "topic");
+    Ok(())
+}
+
+#[test]
 fn regular_stage_and_unstage_do_not_launch_status_or_list_the_index() -> Result<()> {
     if !isolated(Some(
         "regular_stage_and_unstage_do_not_launch_status_or_list_the_index",

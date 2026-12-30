@@ -92,13 +92,18 @@ impl Direct {
         let _writer = undo::writer(&location.common_dir)?;
         let branch = self.observed.branch.as_deref();
         let initial = fingerprint(location, branch, &self.op)?;
-        let plan = build_plan(&location.root, self.op)?;
+        let plan = build_plan(&location.root, self.op, safety::Inspection::Immediate)?;
         let before = plan.before.as_ref().context("Missing working tree.")?;
         ensure!(
             before.git_dir == location.git_dir && before.common == location.common_dir,
             "Repository changed. Reopen the working tree."
         );
         if !plan.direct_for(&self.observed)? {
+            if before.native_verification && matches!(plan.op, Operation::Checkout { .. }) {
+                // A parent-only observation must never escape as a reviewable plan.
+                let full = super::plan(&location.root, plan.op)?;
+                return Ok(Attempt::Review(Box::new(full)));
+            }
             plan.check_preview()?;
             return Ok(Attempt::Review(Box::new(plan)));
         }

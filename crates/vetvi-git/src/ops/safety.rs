@@ -195,6 +195,15 @@ pub(super) fn paths(op: &Operation) -> Vec<&Path> {
         _ => vec![],
     }
 }
+pub(super) enum Inspection<'a> {
+    Full,
+    Immediate,
+    After {
+        before: &'a Snapshot,
+        journal: Option<&'a mut undo::Start>,
+    },
+}
+
 impl Snapshot {
     /// Some worktree-only writes (including reverse apply) never acquire
     /// Git's index lock themselves. Respect another writer's existing lock
@@ -257,7 +266,7 @@ impl Snapshot {
     }
 
     pub fn read(git: &Git, op: &Operation) -> Result<Self> {
-        Self::capture(git, op, None, None).map(|(snapshot, _)| snapshot)
+        Self::capture(git, op, Inspection::Full).map(|(snapshot, _)| snapshot)
     }
 
     /// Pinning Undo objects can invoke a reference hook after verification.
@@ -285,9 +294,21 @@ impl Snapshot {
     pub(super) fn capture(
         git: &Git,
         op: &Operation,
-        before: Option<&Snapshot>,
-        journal: Option<&mut undo::Start>,
+        inspection: Inspection<'_>,
     ) -> Result<(Self, Option<DisplayStatus>)> {
+        let switch = match (&inspection, op) {
+            (
+                Inspection::Immediate,
+                Operation::Checkout {
+                    name, track: None, ..
+                },
+            ) => Some(name),
+            _ => None,
+        };
+        let (before, journal) = match inspection {
+            Inspection::After { before, journal } => (Some(before), journal),
+            _ => (None, None),
+        };
         let after = before.zip(journal);
         let display = after.is_some();
         const REFS: &[&str] = &[
@@ -299,9 +320,11 @@ impl Snapshot {
         const INDEX: &[&str] = &["ls-files", "--stage", "-v", "-z"];
         let fetch = matches!(op, Operation::Fetch(_) | Operation::FetchAll);
         // Keep Git authoritative for the root, effective config, hooks and
-        // references. Only use the native status for index-only operations.
+        // references. A direct checkout uses a native first pass only if
+        // verify_switch will still ask Git about every nested worktree.
         // No filter can run before rev-parse confirms the exact worktree.
         let mut native = None;
+        let mut verified_branch = None;
         let mut verified_tree = None;
         let mut index_attributes = None;
         let mut observed_at = None;
@@ -324,6 +347,29 @@ impl Snapshot {
                 result.index
             } else {
                 git.read(INDEX)?
+            };
+            (dirs, Some([refs, config, index]))
+        } else if let Some(name) = switch {
+            let ([dirs, refs, config], oid) = command::read_pair(
+                || git.read_batch([Git::DIRS, REFS, CONFIG]),
+                || {
+                    git.branch_name(name)?;
+                    git.commit_oid(&format!("refs/heads/{name}"))
+                },
+            )?;
+            verified_branch = Some((name.clone(), oid));
+            let dirs = git.parse_dirs(&dirs)?;
+            let index = match crate::read::native::observe_parent(&git.root, &config, false) {
+                Some(observation) => {
+                    // A dirty first pass might become an editable preview.
+                    // Always obtain the full porcelain output for that path.
+                    native = observation.raw.filter(|raw| {
+                        raw.split(|&c| c == 0)
+                            .all(|row| row.is_empty() || row.starts_with(b"# "))
+                    });
+                    observation.index
+                }
+                None => git.read(INDEX)?,
             };
             (dirs, Some([refs, config, index]))
         } else if !fetch && crate::local_git() != crate::git_path() {
@@ -353,7 +399,7 @@ impl Snapshot {
             native_verification: false,
             index_attributes,
             verified_patch: None,
-            verified_branch: None,
+            verified_branch,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
@@ -395,7 +441,7 @@ impl Snapshot {
             // and the checked-out child commit. Record this exact scope for
             // recovery instead of tying Undo to unselected child edits.
             s.parent_only = links && s.builtin_index && op.index_only();
-            if links && !s.parent_only {
+            if links && !s.parent_only && switch.is_none() {
                 native = None;
             }
             local = s.builtin_index && !has_filters(config) && (!links || s.parent_only);
@@ -428,6 +474,7 @@ impl Snapshot {
             },
         ];
         let native_status = native.is_some();
+        s.native_verification = native_status;
         let [raw, refs, config, index] = if let Some([refs, config, index]) = metadata {
             let read_status = || git.read_cmd(&Cmd::new(status).builtin_if(local));
             let raw = if let Some(raw) = native {
@@ -445,9 +492,10 @@ impl Snapshot {
                 })?;
                 s.verified_patch = Some(patch);
                 raw
-            } else if let Operation::Checkout {
-                name, track: None, ..
-            } = op
+            } else if s.verified_branch.is_none()
+                && let Operation::Checkout {
+                    name, track: None, ..
+                } = op
             {
                 // Resolving a literal local branch does not touch the worktree.
                 // Check ignored files and possible overlaps after status, then
@@ -520,7 +568,6 @@ impl Snapshot {
         }
         if display {
             s.custom_hooks = custom_hooks(&config);
-            s.native_verification = native_status;
             // A post-write observation only feeds the journal and file list.
             // It can never serve as a new plan or authorize another write.
             debug_assert!(op.index_only());
