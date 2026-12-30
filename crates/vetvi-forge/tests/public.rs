@@ -10,6 +10,13 @@ fn read_project(provider: Provider, path: &str) -> Result<()> {
         ensure!(!page.items.is_empty(), "Expected some open items in {path}");
         let detail = session.detail(&page.items[0].ticket)?;
         ensure!(detail.summary.ticket == page.items[0].ticket);
+        let conversation = session.conversation(&detail.summary.ticket)?;
+        eprintln!(
+            "{} notes · {} threads · {} notices",
+            conversation.comments(),
+            conversation.threads.len(),
+            conversation.warnings.len()
+        );
         if let Some(expected) = detail.revision.as_ref() {
             let diff = session.files(&detail.summary.ticket, expected, 1)?;
             eprintln!(

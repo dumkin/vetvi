@@ -78,8 +78,8 @@ impl Anchor {
 #[derive(Debug, PartialEq, Eq)]
 pub struct File {
     pub id: [u8; 32],
-    old_path: String,
-    new_path: String,
+    pub(crate) old_path: String,
+    pub(crate) new_path: String,
     pub path: String,
     pub previous: Option<String>,
     pub change: Change,

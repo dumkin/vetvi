@@ -1,6 +1,7 @@
 //! Host identities and review operations. No working directory or checkout required.
 //! Only an explicitly chosen server can receive an account credential.
 mod client;
+mod discussion;
 mod files;
 mod project;
 mod queue;
@@ -9,5 +10,6 @@ mod tests;
 pub use queue::{Detail, Page, Query, Revision, Scope, State, Summary};
 
 pub use client::{ApiError, Session, Token, User};
+pub use discussion::{Conversation, Location, Note, Thread, ThreadRef};
 pub use files::{Anchor, Change, File, Line};
 pub use project::{Kind, Project, Provider, Remote, Server, Ticket};

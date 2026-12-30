@@ -4,10 +4,11 @@ use anyhow::Result;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
+mod discussion;
 mod files;
 mod queue;
 
@@ -30,6 +31,7 @@ impl Call {
 #[derive(Default)]
 struct Script {
     replies: Mutex<VecDeque<Result<Reply>>>,
+    endpoints: Mutex<HashMap<String, Result<Reply>>>,
     calls: Mutex<Vec<Call>>,
 }
 
@@ -58,7 +60,15 @@ impl Script {
             .push_back(Ok(Reply { json, next: false }));
     }
 
+    fn route(&self, path: &str, response: Result<Value>) {
+        self.endpoints.lock().unwrap().insert(
+            path.into(),
+            response.map(|json| Reply { json, next: false }),
+        );
+    }
+
     fn take(&self) -> Vec<Call> {
+        assert!(self.endpoints.lock().unwrap().is_empty());
         assert!(self.replies.lock().unwrap().is_empty());
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
@@ -67,8 +77,12 @@ impl Script {
 impl Transport for Script {
     fn send(&self, method: Method, url: Url, body: Option<Value>) -> Result<Reply> {
         let mut replies = self.replies.lock().unwrap();
-        let reply = replies
-            .pop_front()
+        let reply = self
+            .endpoints
+            .lock()
+            .unwrap()
+            .remove(url.path())
+            .or_else(|| replies.pop_front())
             .unwrap_or_else(|| panic!("Unexpected {method} {url}"));
         self.calls.lock().unwrap().push(Call {
             method,
