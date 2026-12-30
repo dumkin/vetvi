@@ -175,6 +175,9 @@ pub struct List {
     pub offset: usize,
     heights: Heights,
     pending: Option<usize>,
+    // A jump near the end can be clamped while pages are placeholders.
+    // Keep its requested screen row until the list fills or the user scrolls.
+    jump_slot: Option<usize>,
     lru: VecDeque<usize>,
     bytes: usize,
     pub viewport: Range<usize>,
@@ -207,6 +210,7 @@ impl List {
             viewport: 0..0,
             row_height: 0.,
             pending: None,
+            jump_slot: None,
             lru: VecDeque::new(),
             bytes: 0,
         })
@@ -252,11 +256,13 @@ impl List {
             self.current = j;
             self.offset = if distance == 0 { old.offset } else { 0 };
         }
-        self.scroll.scroll_to_item_strict_with_offset(
-            self.cursor(),
-            ScrollStrategy::Top,
-            old.visible_slot().unwrap_or(0),
-        );
+        self.align(old.visible_slot().unwrap_or(0));
+    }
+
+    fn align(&mut self, slot: usize) {
+        self.jump_slot = Some(slot);
+        self.scroll
+            .scroll_to_item_strict_with_offset(self.cursor(), ScrollStrategy::Top, slot);
     }
 
     fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
@@ -267,8 +273,9 @@ impl List {
             offset.min(self.sections[i].height - 1)
         };
         if matches!(strategy, ScrollStrategy::Top) {
-            self.scroll.scroll_to_item_strict(self.cursor(), strategy);
+            self.align(0);
         } else {
+            self.jump_slot = None;
             self.scroll.scroll_to_item(self.cursor(), strategy);
         }
         self.sections[i].file
@@ -282,6 +289,14 @@ impl List {
     }
 
     fn request(&mut self, range: Range<usize>) -> Option<usize> {
+        if range.end < self.len()
+            || !range.contains(&self.cursor())
+            || self
+                .jump_slot
+                .is_some_and(|slot| range.start >= self.cursor().saturating_sub(slot))
+        {
+            self.jump_slot = None;
+        }
         self.viewport = range.clone();
         if self.pending.is_some() {
             return None;
@@ -368,12 +383,20 @@ impl List {
         let size = page.bytes;
         let height = page.rows();
         let item = &mut self.sections[i];
+        let resized = !item.collapsed && item.height != height;
         item.page = Some(Arc::new(page));
         item.height = height;
         if !item.collapsed {
             self.resize(i, height);
         }
-        if i < self.current && !self.viewport.is_empty() && self.cursor() >= self.viewport.end {
+        if let Some(slot) = self.jump_slot {
+            if resized {
+                self.align(slot);
+            }
+        } else if i < self.current
+            && !self.viewport.is_empty()
+            && self.cursor() >= self.viewport.end
+        {
             self.scroll
                 .scroll_to_item(self.cursor(), ScrollStrategy::Top);
         }
@@ -570,6 +593,7 @@ impl Vetvi {
         list.row_height = height;
         if !range.contains(&list.cursor()) {
             let (i, offset) = list.locate(range.start);
+            list.jump_slot = None;
             list.current = i;
             list.offset = offset;
             let file = list.sections[i].file;
@@ -738,8 +762,7 @@ impl Vetvi {
             list.go(i, offset, ScrollStrategy::Nearest)
         };
         if let Some(slot) = slot {
-            list.scroll
-                .scroll_to_item_strict_with_offset(list.cursor(), ScrollStrategy::Top, slot);
+            list.align(slot);
         }
         self.t.show_file(self.tree);
     }
@@ -801,6 +824,7 @@ impl Vetvi {
         });
         list.current = i;
         list.offset = offset;
+        list.jump_slot = None;
         let list = self.t.reader.continuous.take();
         self.open_file(file, w, cx);
         if self.t.viewing {
@@ -812,7 +836,9 @@ impl Vetvi {
 
 #[cfg(test)]
 mod tests {
-    use super::{CACHE_BYTES, Focus, Heights, Link, List, Mode, Op, Page, Scope, Tab, read};
+    use super::{
+        CACHE_BYTES, Focus, Heights, Link, List, Mode, Op, Page, Scope, ScrollStrategy, Tab, read,
+    };
     use vetvi_git::ops::ChangeKind;
 
     #[test]
@@ -1033,6 +1059,56 @@ mod tests {
             "Stage file"
         );
         assert!(t.review_command("Stage hunk", false).is_none());
+    }
+
+    #[test]
+    fn a_jump_to_a_short_placeholder_tracks_the_selected_file_as_the_list_grows() {
+        let mut list = List::new((0..14).collect(), 0).unwrap();
+        list.go(12, 0, ScrollStrategy::Top);
+        // The first layout can only put the header four rows from the bottom.
+        assert_eq!(list.request(8..28), Some(12));
+        list.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+        let changes = || {
+            Page::prepare(
+                patch("@@ -1,3 +1,3 @@\n-a\n-b\n-c\n+x\n+y\n+z\n"),
+                file(),
+                false,
+            )
+        };
+        list.install(12, changes());
+        list.install(11, changes());
+        list.install(13, changes());
+        let target = list
+            .scroll
+            .0
+            .borrow_mut()
+            .deferred_scroll_to_item
+            .take()
+            .unwrap();
+        assert!(target.scroll_strict);
+        assert_eq!((target.item_index, target.offset), (list.cursor(), 0));
+        let header = list.cursor();
+        list.request(header..list.len());
+        assert_eq!(list.jump_slot, None);
+    }
+
+    #[test]
+    fn manual_scrolling_and_line_navigation_release_a_clamped_jump() {
+        let mut list = List::new((0..14).collect(), 0).unwrap();
+        list.go(12, 0, ScrollStrategy::Top);
+        list.request(8..28);
+        assert_eq!(list.jump_slot, Some(0));
+        list.request(7..27);
+        assert_eq!(list.jump_slot, None);
+        list.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+        list.install(
+            12,
+            Page::prepare(patch("@@ -1 +1 @@\n-a\n+b\n"), file(), false),
+        );
+        assert!(list.scroll.0.borrow().deferred_scroll_to_item.is_none());
+        list.go(13, 0, ScrollStrategy::Top);
+        list.go(13, 1, ScrollStrategy::Nearest);
+        assert_eq!(list.jump_slot, None);
     }
 
     #[test]
