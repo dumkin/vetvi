@@ -1023,6 +1023,23 @@ mod tests {
     }
 
     #[test]
+    fn text_navigation_reaches_the_reader_instead_of_the_image_handler() {
+        let mut t = editing(false, Page::prepare(patch(EDIT), file(), false));
+        for title in ["Next hunk", "Previous hunk", "Toggle whitespace"] {
+            assert_eq!(crate::view::pictures::available(&t, title), None);
+        }
+        assert_eq!(
+            crate::view::pictures::available(&t, "Toggle split"),
+            Some(false)
+        );
+        t.stale = true;
+        assert_eq!(
+            crate::view::pictures::available(&t, "Next hunk"),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn hunk_steps_cross_sections_and_defer_only_the_current_jump() {
         let mut list = List::new(vec![5, 3, 1, 9], 5).unwrap();
         list.sections[1].collapsed = true;

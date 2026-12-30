@@ -38,13 +38,15 @@ const MODES: [(Display, &str, &str, &str); 4] = [
     ),
 ];
 
+/// Some(true) dispatches an image command, Some(false) blocks the action.
+/// Text commands that the reader handles itself must return None.
 pub(crate) fn available(t: &Tab, title: &str) -> Option<bool> {
     let image = t.reader.summary.image.as_deref().filter(|_| t.viewing);
     if MODES.iter().any(|m| m.3 == title) {
         return Some(image.is_some_and(|i| i.difference.is_some()));
     }
     match title {
-        "Next hunk" | "Previous hunk" if t.reader.continuous.is_some() => Some(!t.stale),
+        "Next hunk" | "Previous hunk" if t.reader.continuous.is_some() => t.stale.then_some(false),
         "Fit image" | "Actual pixels" | "Zoom image in" | "Zoom image out" | "Image options"
         | "Pixel grid" => Some(image.is_some()),
         "Center slider" => Some(
