@@ -29,6 +29,55 @@ pub struct Inline {
     pub body: String,
 }
 
+impl Inline {
+    fn github(&self) -> Value {
+        let a = &self.anchor;
+        let mut note = json!({
+            "path": a.new_path, "body": self.body, "line": a.new.or(a.old),
+            "side": if a.new.is_some() { "RIGHT" } else { "LEFT" }
+        });
+        if let Some(span) = &a.span {
+            note["start_line"] = json!(span.first);
+            note["start_side"] = json!("RIGHT");
+        }
+        note
+    }
+
+    fn gitlab(&self, revision: &Revision) -> Value {
+        let a = &self.anchor;
+        let mut position = json!({
+            "position_type": "text", "base_sha": revision.base,
+            "start_sha": revision.start, "head_sha": revision.head,
+            "old_path": a.old_path, "new_path": a.new_path,
+        });
+        if let Some(line) = a.old {
+            position["old_line"] = json!(line);
+        }
+        if let Some(line) = a.new {
+            position["new_line"] = json!(line);
+            if let Some(span) = &a.span {
+                // The Discussions API requires a SHA-1 path identifier for
+                // both ends, including the old cursor on inserted lines.
+                let id = sha1_smol::Sha1::from(&a.new_path).digest();
+                let endpoint = |pos: u32, old: Option<u32>, new: u32| {
+                    let mut row = json!({"line_code":format!("{id}_{pos}_{new}"), "new_line":new});
+                    if let Some(n) = old {
+                        row["old_line"] = json!(n);
+                    } else {
+                        row["type"] = json!("new");
+                    }
+                    row
+                };
+                position["line_range"] = json!({
+                    "start": endpoint(span.first_pos, span.first_old, span.first),
+                    "end": endpoint(span.last_pos, a.old, line),
+                });
+            }
+        }
+        json!({"body":self.body,"position":position})
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Review {
     pub verdict: Verdict,
@@ -211,10 +260,10 @@ impl Session {
         // summary or accidentally submitting a pending review.
         if review.verdict == Verdict::Comment
             && review.body.trim().is_empty()
-            && let [Inline { anchor, body }] = review.comments.as_slice()
+            && let [note] = review.comments.as_slice()
         {
-            let data = json!({"commit_id":expected.head,"body":body,"path":anchor.new_path,
-                "line":anchor.new.or(anchor.old),"side":if anchor.new.is_some(){"RIGHT"}else{"LEFT"}});
+            let mut data = note.github();
+            data["commit_id"] = json!(expected.head);
             self.request(
                 Method::POST,
                 &format!("{}/comments", ticket.api()),
@@ -233,14 +282,7 @@ impl Session {
             data["body"] = json!(review.body);
         }
         if !review.comments.is_empty() {
-            let comments = review
-                .comments
-                .iter()
-                .map(|Inline { anchor, body }| {
-                    json!({"path":anchor.new_path,"line":anchor.new.or(anchor.old),
-                    "side":if anchor.new.is_some(){"RIGHT"}else{"LEFT"},"body":body})
-                })
-                .collect();
+            let comments = review.comments.iter().map(Inline::github).collect();
             data["comments"] = Value::Array(comments);
         }
         let url = format!("{}/reviews", ticket.api());
@@ -258,18 +300,8 @@ impl Session {
         receipt: &mut Receipt,
     ) -> Result<()> {
         let api = ticket.api();
-        for Inline { anchor, body } in &review.comments {
-            let mut position = json!({
-                "position_type":"text","base_sha":expected.base,"start_sha":expected.start,"head_sha":expected.head,
-                "old_path":anchor.old_path,"new_path":anchor.new_path,
-            });
-            if let Some(line) = anchor.old {
-                position["old_line"] = json!(line);
-            }
-            if let Some(line) = anchor.new {
-                position["new_line"] = json!(line);
-            }
-            let data = json!({"body":body,"position":position});
+        for note in &review.comments {
+            let data = note.gitlab(expected);
             self.request(Method::POST, &format!("{api}/discussions"), Some(data))?;
             receipt.inline_sent += 1;
         }

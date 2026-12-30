@@ -97,6 +97,7 @@ fn review() -> Review {
             new_path: "after\nname".into(),
             old,
             new,
+            span: None,
         },
     };
     Review {

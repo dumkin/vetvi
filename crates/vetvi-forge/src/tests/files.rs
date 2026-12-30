@@ -48,7 +48,62 @@ fn preserves_real_paths_and_coordinates_across_hunks_and_renames() -> Result<()>
                 })
         );
         assert_eq!(calls[1].url.as_str(), ticket.api());
+        assert!(f.range_anchor(1..5).is_none());
+        assert!(f.range_anchor(4..7).is_none());
+        assert!(f.range_anchor(0..0).is_none());
+        let anchor = f.range_anchor(3..5).unwrap();
+        assert_eq!(anchor.line_count(), 2);
+        assert_eq!(f.suggestion_source(&anchor).as_deref(), Some("new\nmore"));
+        let draft = Review {
+            comments: vec![Inline {
+                anchor,
+                body: "Review both".into(),
+            }],
+            ..Review::default()
+        };
+        script.reply(detail(provider));
+        script.reply(json!({"id":31}));
+        let receipt = session.submit(&ticket, &revision(provider), &draft);
+        assert_eq!(receipt.inline_sent, 1);
+        let calls = script.take();
+        let note = &calls[1].body;
+        match provider {
+            Provider::GitHub => {
+                assert_eq!(note["start_side"], "RIGHT");
+                assert_eq!(note["start_line"], 6);
+                assert_eq!(note["line"], 7);
+                assert_eq!(note["path"], "new\nfile");
+            }
+            Provider::GitLab => {
+                let range = &note["position"]["line_range"];
+                assert_eq!(
+                    range["start"],
+                    json!({"line_code":"29e759a4913487a9c7d9ef8571ad9d2d1dca6308_7_6","type":"new","new_line":6})
+                );
+                assert_eq!(
+                    range["end"],
+                    json!({"line_code":"29e759a4913487a9c7d9ef8571ad9d2d1dca6308_7_7","type":"new","new_line":7})
+                );
+                assert_eq!(note["position"]["old_path"], "old");
+            }
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn sanitized_display_text_is_never_offered_as_a_replacement() -> Result<()> {
+    let p = Provider::GitHub;
+    let (script, session, project) = Script::session(p);
+    let ticket = project.ticket(Kind::Request, 17).unwrap();
+    script.reply(
+        json!([{"filename":"demo","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b\u{2068}c"}]),
+    );
+    script.reply(detail(p));
+    let page = session.files(&ticket, &revision(p), 1)?;
+    let f = &page.items[0];
+    assert!(f.suggestion_source(&f.anchor(2).unwrap()).is_none());
+    assert!(f.suggestion_source(&f.anchor(1).unwrap()).is_none());
     Ok(())
 }
 

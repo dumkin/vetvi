@@ -38,6 +38,18 @@ pub struct Line {
     pub new: Option<u32>,
     pub sign: char,
     pub text: String,
+    // The old cursor advances on context and deletions, but stays put on
+    // additions. GitLab uses both cursors to identify a range endpoint.
+    old_pos: u32,
+    original: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Span {
+    pub first: u32,
+    pub first_old: Option<u32>,
+    pub first_pos: u32,
+    pub last_pos: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -46,6 +58,8 @@ pub struct Anchor {
     pub(crate) new_path: String,
     pub(crate) old: Option<u32>,
     pub(crate) new: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) span: Option<Span>,
 }
 
 impl Anchor {
@@ -56,6 +70,15 @@ impl Anchor {
             && (self.old.is_some() || self.new.is_some())
             && self.old != Some(0)
             && self.new != Some(0)
+            && self.span.as_ref().is_none_or(|s| {
+                s.first != 0
+                    && self
+                        .new
+                        .is_some_and(|last| s.first < last && last - s.first <= 100)
+                    && s.first_old.is_none_or(|n| n != 0 && n == s.first_pos)
+                    && self.old.is_none_or(|n| n == s.last_pos)
+                    && s.first_pos <= s.last_pos
+            })
     }
 
     pub fn old(&self) -> Option<u32> {
@@ -68,6 +91,14 @@ impl Anchor {
         display_path(&self.new_path)
     }
     pub fn label(&self) -> String {
+        if let Some(span) = &self.span {
+            return format!(
+                "{}:{}–{}",
+                self.path(),
+                span.first,
+                self.new.unwrap_or_default()
+            );
+        }
         let sign = if self.new.is_some() { "" } else { "−" };
         format!(
             "{}:{sign}{}",
@@ -81,6 +112,13 @@ impl Anchor {
             && self.old_path == file.old_path
             && self.new == line.new
             && self.old == line.old
+    }
+
+    pub fn line_count(&self) -> usize {
+        match (&self.span, self.new) {
+            (Some(s), Some(end)) => end.saturating_sub(s.first) as usize + 1,
+            _ => 1,
+        }
     }
 }
 
@@ -107,7 +145,66 @@ impl File {
             new_path: self.new_path.clone(),
             old: line.old,
             new: line.new,
+            span: None,
         })
+    }
+
+    /// Never infer an address through a hunk boundary. Both hosts accept
+    /// ranges on the new side. Removed lines still accept individual notes.
+    pub fn range_anchor(&self, rows: std::ops::Range<usize>) -> Option<Anchor> {
+        let lines = self.lines.get(rows.clone())?;
+        let first = lines.first()?;
+        let last = lines.last()?;
+        let mut anchor = self.anchor(rows.end - 1)?;
+        if lines.len() > 1 {
+            let start = first.new?;
+            if lines.len() > 101
+                || lines
+                    .iter()
+                    .enumerate()
+                    .any(|(i, l)| l.new != start.checked_add(i as u32))
+            {
+                return None;
+            }
+            anchor.span = Some(Span {
+                first: start,
+                first_old: first.old,
+                first_pos: first.old_pos,
+                last_pos: last.old_pos,
+            });
+        }
+        Some(anchor)
+    }
+
+    /// Omit suggestions if display sanitization or truncation changed the
+    /// source. A server must never apply our visual replacement characters.
+    pub fn suggestion_source(&self, anchor: &Anchor) -> Option<String> {
+        if !anchor.valid()
+            || anchor.new.is_none()
+            || self.new_path != anchor.new_path
+            || self.notice.is_some()
+        {
+            return None;
+        }
+        let end = self
+            .lines
+            .iter()
+            .position(|line| anchor.matches(self, line))?
+            + 1;
+        let rows = end.checked_sub(anchor.line_count())?..end;
+        if &self.range_anchor(rows.clone())? != anchor {
+            return None;
+        }
+        let lines = &self.lines[rows];
+        if lines.iter().any(|line| !line.original) {
+            return None;
+        }
+        let code = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (code.len() < 65_500).then_some(code)
     }
 }
 
@@ -328,6 +425,8 @@ fn parse_patch(patch: &str, lines: &mut Vec<Line>, limit: usize) -> bool {
         complete &= content.len() <= 8192;
         let text = crate::client::clean(content, 8192);
         lines.push(Line {
+            old_pos: old.unwrap_or(ranges.old.start),
+            original: content == text,
             old,
             new,
             sign,
