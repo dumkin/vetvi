@@ -18,6 +18,7 @@ pub enum Action {
     Open(PathBuf),
     Close(PathBuf),
     Ref(usize),
+    TagDetails(tags::Key),
     FindBranch(navigation::BranchChoice),
     LocateBranch(usize),
     Checkout(usize),
@@ -1425,6 +1426,7 @@ impl Vetvi {
         }
         match a {
             Action::Visit(pick) => self.travel(pick, w, cx),
+            Action::TagDetails(key) => self.tag_details(key, true, w, cx),
             Action::InspectTree(path) => self.inspect_tree(path, w, cx),
             Action::Stash(index, oid, verb) => self.stash_action(index, oid, verb, w, cx),
             Action::Resume(value) => {
@@ -1536,6 +1538,10 @@ impl Vetvi {
                             .scroll_to_item(pos, ScrollStrategy::Nearest);
                     }
                     if r.object_type != "commit" {
+                        if r.kind == RefKind::Tag {
+                            self.tag_details(tags::Key::of(r), true, w, cx);
+                            return;
+                        }
                         self.message = format!("{} points to a {} object.", r.name, r.object_type);
                         return;
                     }
@@ -1551,6 +1557,7 @@ impl Vetvi {
                         self.t.history.reference = Some(i);
                     } else if self.t.oid() == oid {
                         self.t.selected_ref = Some(i);
+                        self.inspect_selected_tag(w, cx);
                     }
                 }
             }

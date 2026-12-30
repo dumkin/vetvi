@@ -1380,6 +1380,7 @@ impl Vetvi {
                         "Delete branch"
                     }
                     RefKind::Tag => {
+                        add("Tag details", Action::TagDetails(tags::Key::of(r)));
                         add("Push tag…", Action::Run("Push tag"));
                         "Delete tag"
                     }

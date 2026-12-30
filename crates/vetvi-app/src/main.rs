@@ -33,6 +33,7 @@ mod source;
 mod stash;
 mod sync;
 mod syntax;
+mod tags;
 mod view;
 mod visits;
 mod warm;
@@ -96,6 +97,7 @@ struct Tab {
     refs: Vec<Reference>,
     labels: HashMap<String, Vec<usize>>,
     selected_ref: Option<usize>,
+    tag: Option<Box<tags::Annotation>>,
     status: Option<read::Status>,
     worktrees: Vec<read::Worktree>,
     work: HashMap<PathBuf, wip::Work>,

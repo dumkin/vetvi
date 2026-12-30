@@ -1065,6 +1065,7 @@ impl Vetvi {
                     self.select_centered(i, true, w, cx);
                     self.t.selected_ref = reference
                         .filter(|&index| self.t.refs.get(index).is_some_and(|r| r.oid == id));
+                    self.inspect_selected_tag(w, cx);
                 } else if self.t.resume.is_some() {
                     self.t.row = i;
                     self.t.scroll_commit(i, ScrollStrategy::Center);

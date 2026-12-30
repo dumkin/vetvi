@@ -179,6 +179,12 @@ impl Vetvi {
                     }
                 }
                 if r.kind == RefKind::Tag {
+                    if r.object_oid != r.oid {
+                        metric.push_str("Annotated");
+                        details.push_str("   Annotated tag");
+                    } else {
+                        details.push_str("   Lightweight tag");
+                    }
                     "tag"
                 } else if r.kind == RefKind::Remote && !self.t.explorer.ref_query.is_empty() {
                     "cloud"

@@ -616,6 +616,44 @@ impl Vetvi {
                         ),
                     );
             } else if let Some(d) = &t.detail {
+                if let Some(tag) = t
+                    .selected()
+                    .filter(|r| r.kind == RefKind::Tag && r.oid == d.commit.oid)
+                {
+                    let key = tags::Key::of(tag);
+                    let mut card = col()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(rgb(c.edge))
+                        .pb_2()
+                        .child(
+                            line()
+                                .gap_2()
+                                .text_color(rgb(c.accent))
+                                .child(icon("tag"))
+                                .child(
+                                    txt(tag.name.clone())
+                                        .flex_1()
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    button("tag-details", Action::TagDetails(key.clone()), c, cx)
+                                        .aria_label(format!("Show tag details for {}", tag.name))
+                                        .child("Tag details"),
+                                ),
+                        );
+                    if let Some(a) = t.tag.as_deref().filter(|a| a.key == key) {
+                        if let Some(subject) = a.details.message.lines().next() {
+                            card = card.child(txt(subject.to_owned()));
+                        }
+                        card = card.child(
+                            txt(a.caption(&self.format_date(&a.details.date)))
+                                .text_size(px(12.))
+                                .text_color(rgb(c.muted)),
+                        );
+                    }
+                    details = details.child(card);
+                }
                 if let Some(index) = t.current_stash()
                     && let Some(stash) = t.stashes.get(index).filter(|v| v.oid == d.commit.oid)
                 {

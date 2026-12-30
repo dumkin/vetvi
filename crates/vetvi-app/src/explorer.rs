@@ -307,7 +307,11 @@ impl Tab {
                         }));
                     }
                     // Compare components, so a/b, a.b and a/c produce a single a folder.
-                    leaves.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
+                    if kind == Some(RefKind::Tag) {
+                        leaves.sort_by(|a, b| tags::by_version(&a.0, &b.0));
+                    } else {
+                        leaves.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
+                    }
                 }
             }
             for (key, label, kind) in leaves {
@@ -416,13 +420,22 @@ impl Tab {
                 });
             }
         }
-        rows.sort_by_key(|row| match row.kind {
+        let group = |row: &Entry| match row.kind {
             Kind::Ref(i) => match self.refs[i].kind {
                 RefKind::Local => 0,
                 RefKind::Remote => 1,
                 RefKind::Tag => 2,
             },
             _ => unreachable!(),
+        };
+        rows.sort_by(|a, b| {
+            group(a).cmp(&group(b)).then_with(|| {
+                if group(a) == 2 {
+                    tags::by_version(&a.label, &b.label)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
         });
         self.explorer.row = rows
             .iter()
