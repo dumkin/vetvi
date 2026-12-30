@@ -77,6 +77,14 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                     Cmd::switch(&["--track=direct", "-c", name, remote]),
                 ));
             }
+            // A clean checkout has no local edits to print. The non-quiet
+            // command asks submodules for status again just to populate that
+            // list. Verification and post-checkout hooks must still run.
+            let cmd = if s.clean().is_ok() && s.untracked.is_empty() {
+                Cmd::switch(&["--quiet", "--no-guess", "--", name])
+            } else {
+                Cmd::switch(&["--no-guess", "--", name])
+            };
             Prepared::new(
                 format!(
                     "Switch to {name} ({oid}). Carry compatible changes: {} staged, {} unstaged, {} untracked.",
@@ -84,7 +92,7 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                     s.dirty.len(),
                     s.untracked.len()
                 ),
-                Cmd::switch(&["--no-guess", "--", name]),
+                cmd,
             )
         }
         RenameBranch { old, new } => {
