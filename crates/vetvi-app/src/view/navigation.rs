@@ -171,10 +171,11 @@ impl Vetvi {
                 let was_current = self.t.switched.is_some()
                     && r.kind == RefKind::Local
                     && Some(r.name.as_str()) == self.t.branch_name();
-                if let Some(tree) = &r.worktree
-                    && !ref_active
-                    && !was_current
-                {
+                let other = self
+                    .t
+                    .other_checkout(r)
+                    .filter(|_| !ref_active && !was_current);
+                if let Some(tree) = other {
                     details.push_str(&format!("   {}", tree.display()));
                 }
                 if pending {
@@ -201,7 +202,7 @@ impl Vetvi {
                     "tag"
                 } else if r.kind == RefKind::Remote && !self.t.explorer.ref_query.is_empty() {
                     "cloud"
-                } else if !ref_active && !was_current && r.worktree.is_some() {
+                } else if other.is_some() {
                     "network"
                 } else {
                     "git-branch"

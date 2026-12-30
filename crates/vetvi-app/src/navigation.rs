@@ -531,6 +531,11 @@ impl Tab {
     pub fn current_tree(&self, tree: &read::Worktree) -> bool {
         same_path(&self.path, &tree.path)
     }
+    /// The branch name can refresh before the ref snapshot. Our own
+    /// checkout never means that a branch is occupied by another tree.
+    pub(crate) fn other_checkout<'a>(&self, r: &'a Reference) -> Option<&'a Path> {
+        r.worktree.as_deref().filter(|p| !same_path(&self.path, p))
+    }
     pub fn preview_tree(&self, tree: &read::Worktree) -> Option<Action> {
         if self.current_tree(tree) || tree.prunable || tree.bare {
             return None;
@@ -1389,6 +1394,18 @@ mod tests {
             .object_oid = "replaced".into();
         assert!(t.tag_destinations(&key).is_err());
     }
+    #[test]
+    fn stale_ref_after_a_switch_does_not_advertise_our_own_checkout() {
+        let mut tab = fixture();
+        tab.path = "agent/a".into();
+        let mut old = reference("previous", RefKind::Local, "aa");
+        old.worktree = Some(tab.path.clone());
+        tab.switched = None;
+        assert_eq!(tab.other_checkout(&old), None);
+        old.worktree = Some("agent/b".into());
+        assert_eq!(tab.other_checkout(&old), old.worktree.as_deref());
+    }
+
     fn fixture() -> Tab {
         let mut t = Tab {
             refs: vec![
