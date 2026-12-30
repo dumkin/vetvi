@@ -199,6 +199,7 @@ pub enum Operation {
     },
     RemoveRemote(String),
     Merge(String),
+    FastForward(String),
     Rebase(String),
     InteractiveRebase {
         base: String,
@@ -323,6 +324,7 @@ impl Operation {
             SetRemoteUrl { .. } => "Change remote URL",
             RemoveRemote(_) => "Remove remote",
             Merge(_) => "Merge",
+            FastForward(_) => "Fast-forward",
             Rebase(_) => "Rebase",
             InteractiveRebase { .. } => "Interactive rebase",
             CherryPick(_) => "Cherry-pick",
@@ -469,6 +471,7 @@ impl Plan {
                 | Operation::RenameBranch { .. }
                 | Operation::Integrate { .. }
                 | Operation::Merge(_)
+                | Operation::FastForward(_)
                 | Operation::Rebase(_)
                 | Operation::InteractiveRebase { .. }
                 | Operation::Unstage(_)
@@ -595,6 +598,7 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         | SetIdentity { .. } => index::prepare(git, op, s),
         Integrate { .. }
         | Merge(_)
+        | FastForward(_)
         | Rebase(_)
         | InteractiveRebase { .. }
         | CherryPick(_)

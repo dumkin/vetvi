@@ -1169,6 +1169,7 @@ impl Vetvi {
                             | Op::PullRebase(_)
                             | Op::PullMerge(_)
                             | Op::Merge(_)
+                            | Op::FastForward(_)
                             | Op::Rebase(_)
                             | Op::InteractiveRebase { .. }
                             | Op::DropStash(_)

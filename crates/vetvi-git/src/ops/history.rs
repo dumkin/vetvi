@@ -292,14 +292,29 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             }
             plan
         }
-        Merge(name) => {
+        Merge(name) | FastForward(name) => {
             let oid = git.commit_oid(name)?;
+            let fast_forward = matches!(op, FastForward(_));
+            if fast_forward {
+                let head = s.oid()?;
+                ensure!(head != oid, "The current branch is already at this commit.");
+                ensure!(
+                    git.optional(&["merge-base", "--is-ancestor", head, &oid])?
+                        .is_some(),
+                    "Cannot fast-forward {} to {name}. Merge or rebase instead.",
+                    s.branch()?
+                );
+            }
             safety::incoming(git, &oid)?;
             Prepared::new(
-                format!("Merge {name} ({oid}) into {}.", s.branch()?),
+                if fast_forward {
+                    format!("Fast-forward {} to {name} ({oid}).", s.branch()?)
+                } else {
+                    format!("Merge {name} ({oid}) into {}.", s.branch()?)
+                },
                 Cmd::new(&[
                     "merge",
-                    "--ff",
+                    if fast_forward { "--ff-only" } else { "--ff" },
                     "--no-squash",
                     "--no-autostash",
                     "--no-overwrite-ignore",

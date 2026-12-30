@@ -255,6 +255,7 @@ fn mode(op: &Operation) -> Option<Mode> {
             Mode::Switch
         }
         Merge(_)
+        | FastForward(_)
         | Rebase(_)
         | InteractiveRebase { .. }
         | CherryPick(_)

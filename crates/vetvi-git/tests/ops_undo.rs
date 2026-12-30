@@ -338,7 +338,11 @@ fn clean_history_and_mixed_reset_roundtrip() -> Result<()> {
     r.commit("file", "new", "change");
     r.git(&["switch", "main"]);
     let main = r.git(&["rev-parse", "HEAD"]);
-    for op in [Merge("topic".into()), CherryPick("topic".into())] {
+    for op in [
+        FastForward("topic".into()),
+        Merge("topic".into()),
+        CherryPick("topic".into()),
+    ] {
         run(&r, op)?;
         let tip = r.git(&["rev-parse", "HEAD"]);
         run(&r, Undo)?;
@@ -366,6 +370,41 @@ fn clean_history_and_mixed_reset_roundtrip() -> Result<()> {
     run(&r, Revert("HEAD".into()))?;
     run(&r, Undo)?;
     assert_eq!(fs::read_to_string(r.root().join("file"))?, "new");
+    Ok(())
+}
+
+#[test]
+fn fast_forward_rejects_divergence_dirty_files_and_retargeted_branches() -> Result<()> {
+    if !isolated(Some(
+        "fast_forward_rejects_divergence_dirty_files_and_retargeted_branches",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("file", "base", "base");
+    r.git(&["switch", "-c", "topic"]);
+    r.commit("file", "theirs", "change");
+    r.git(&["switch", "main"]);
+    let advance = || FastForward("refs/heads/topic".into());
+    let planned = plan(r.root(), advance())?;
+    r.git(&["branch", "-f", "topic", "main"]);
+    assert!(execute(planned).is_err());
+    assert_eq!(fs::read_to_string(r.root().join("file"))?, "base");
+    r.git(&["switch", "topic"]);
+    r.commit("file", "other", "new change");
+    r.git(&["switch", "main"]);
+    fs::write(r.root().join("file"), "local edits")?;
+    assert!(run(&r, advance()).is_err());
+    assert_eq!(fs::read_to_string(r.root().join("file"))?, "local edits");
+    r.commit("file", "ours", "local changes");
+    let original = r.git(&["rev-parse", "HEAD"]);
+    let error = run(&r, advance()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Cannot fast-forward"),
+        "{error:#}"
+    );
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), original);
+    assert_eq!(r.git(&["status", "--porcelain"]), "");
     Ok(())
 }
 

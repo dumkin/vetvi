@@ -81,7 +81,7 @@ fn action(op: &Op) -> Action {
         | RenameRemote { .. }
         | SetRemoteUrl { .. }
         | RemoveRemote(_) => Action::Remote,
-        Merge(_) | Integrate { rebase: false, .. } => Action::Merge,
+        Merge(_) | FastForward(_) | Integrate { rebase: false, .. } => Action::Merge,
         Rebase(_) | InteractiveRebase { .. } | Integrate { rebase: true, .. } => Action::Rebase,
         CherryPick(_) | CherryPickSeries(_) | CherryPickMerge { .. } => Action::CherryPick,
         Revert(_) | RevertMerge { .. } => Action::Revert,

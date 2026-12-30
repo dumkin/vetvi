@@ -219,6 +219,7 @@ impl Snapshot {
                 | Checkout { .. }
                 | Integrate { .. }
                 | Merge(_)
+                | FastForward(_)
                 | Rebase(_)
                 | InteractiveRebase { .. }
                 | Pull(_)
@@ -564,6 +565,7 @@ impl Snapshot {
                 | Operation::Checkout { .. }
                 | Operation::Integrate { .. }
                 | Operation::Merge(_)
+                | Operation::FastForward(_)
                 | Operation::Pull(_)
                 | Operation::PullRebase(_)
                 | Operation::PullMerge(_)

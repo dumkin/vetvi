@@ -118,6 +118,10 @@ impl Tab {
                 && let Some(current) = self.branch_name()
             {
                 add(
+                    &format!("Fast-forward {current} to {}", r.name),
+                    Action::Plan(Op::FastForward(r.full_name.clone())),
+                );
+                add(
                     &format!("Merge {} into {current}…", r.name),
                     Action::Plan(Op::Merge(r.full_name.clone())),
                 );
