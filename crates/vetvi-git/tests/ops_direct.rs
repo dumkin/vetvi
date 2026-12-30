@@ -180,6 +180,15 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
             .is_err()
     );
     r.git(&["branch", "-f", "topic", &tip]);
+    // A tag can make even the full local branch spelling ambiguous.
+    // It need not modify HEAD, either branch or the index.
+    let collision = run().run(&loc, || {
+        r.git(&["tag", "refs/heads/topic"]);
+        Ok(())
+    });
+    assert!(collision.is_err_and(|e| e.to_string().contains("Ambiguous revision")));
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    r.git(&["tag", "-d", "refs/heads/topic"]);
     assert!(
         run()
             .run(&loc, || {
@@ -254,6 +263,39 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
 }
 
 #[test]
+fn direct_checkout_verifies_a_linked_worktree_without_touching_the_primary() -> Result<()> {
+    if !isolated(Some(
+        "direct_checkout_verifies_a_linked_worktree_without_touching_the_primary",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("file", "one", "first");
+    r.git(&["branch", "target"]);
+    r.commit("file", "two", "second");
+    let parent = tempfile::tempdir()?;
+    let linked = parent.path().join("linked checkout");
+    r.git(&["worktree", "add", "-b", "side", linked.to_str().unwrap()]);
+    let loc = read::locate(&linked)?;
+    assert_ne!(loc.git_dir, loc.common_dir);
+    let op = Checkout {
+        name: "target".into(),
+        tip: r.git(&["rev-parse", "target"]),
+        track: None,
+    };
+    let direct = Direct::new(&op, &read::status(&linked)?).unwrap();
+    assert!(matches!(
+        direct.run(&loc, || Ok(()))?,
+        Attempt::Applied(_, None)
+    ));
+    assert_eq!(read::status(&linked)?.branch.as_deref(), Some("target"));
+    assert_eq!(fs::read(linked.join("file"))?, b"one");
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    assert_eq!(fs::read(r.root().join("file"))?, b"two");
+    Ok(())
+}
+
+#[test]
 fn checkout_checks_children_once_with_git_and_rejects_late_nested_edits() -> Result<()> {
     if !isolated(Some(
         "checkout_checks_children_once_with_git_and_rejects_late_nested_edits",
@@ -302,9 +344,9 @@ fn checkout_checks_children_once_with_git_and_rejects_late_nested_edits() -> Res
         || Ok(()),
         |_| {
             let events = activity::events(None);
-            // One full status, one ignored-path check, plus the repository
-            // identity and a final check of the selected branch tip.
-            for (command, count) in [("status", 1), ("ls-files", 0), ("rev-parse", 2)] {
+            // One full status including ignored paths. Repository identity
+            // and the final branch tip are resolved together.
+            for (command, count) in [("status", 1), ("ls-files", 0), ("rev-parse", 1)] {
                 assert_eq!(
                     events.iter().filter(|e| e.command == command).count(),
                     count,

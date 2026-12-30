@@ -361,27 +361,41 @@ impl Snapshot {
             if let Some(name) = switch {
                 Git::existing_branch(name)?;
             }
-            let [dirs, refs, config] = git.read_batch([Git::DIRS, REFS, CONFIG])?;
-            let dirs = git.parse_dirs(&dirs)?;
+            // Direct already checked the location under the writer lock.
+            // The isolated reader accepts only a regular .git directory
+            // with no worktree redirect. Git confirms both directories
+            // with the target commit again immediately before the write.
+            let [refs, config] = git.read_batch([REFS, CONFIG])?;
+            let location = crate::read::locate(&git.root)?;
+            let dot = git.root.join(".git");
+            let plain = location.root == git.root
+                && location.git_dir == dot
+                && location.common_dir == dot
+                && !location.bare;
+            // A direct, hook-free switch already compared the native scan
+            // with a full Git status. Read the new index and worktree afresh.
+            // Undo only records matching edits, and checks them with Git
+            // again before any restore. Never carry a pre-switch index over.
+            let (dirs, index) = if plain
+                && switched.is_none_or(|guard| guard.can_verify(&git.root, &dot, &config))
+                && let Some(observation) = crate::read::native::observe_checkout(&git.root, &config)
+            {
+                native = observation.raw;
+                let dirs = if native.is_some() {
+                    (location.git_dir, location.common_dir)
+                } else {
+                    git.git_dirs()?
+                };
+                (dirs, observation.index)
+            } else {
+                command::read_pair(|| git.git_dirs(), || git.read(INDEX))?
+            };
             if let Some(old) = before {
                 ensure!(
                     old.git_dir == dirs.0 && old.common == dirs.1,
                     "Repository changed during checkout. Reopen the working tree."
                 );
             }
-            // A direct, hook-free switch already compared the native scan
-            // with a full Git status. Read the new index and worktree afresh.
-            // Undo only records matching edits, and checks them with Git
-            // again before any restore. Never carry a pre-switch index over.
-            let index = if switched
-                .is_none_or(|guard| guard.can_verify(&git.root, &dirs.1, &config))
-                && let Some(observation) = crate::read::native::observe_checkout(&git.root, &config)
-            {
-                native = observation.raw;
-                observation.index
-            } else {
-                git.read(INDEX)?
-            };
             (dirs, Some([refs, config, index]))
         } else if !fetch && crate::local_git() != crate::git_path() {
             let [dirs, refs, config, index] = git.read_batch([Git::DIRS, REFS, CONFIG, INDEX])?;
@@ -1242,11 +1256,7 @@ pub(super) fn switch_status(
     tip: &str,
     before: &Snapshot,
 ) -> Result<Vec<u8>> {
-    let verify = || {
-        let target = git.commit_oid(&format!("refs/heads/{name}"))?;
-        ensure!(target == tip, "Branch moved. Refresh before switching.");
-        Ok(())
-    };
+    let verify = || git.verify_checkout(before, name, tip);
     let (raw, tree) = command::read_pair(
         || {
             let builtin = before

@@ -355,16 +355,42 @@ impl Git {
         Ok(out.stdout)
     }
     pub fn commit_oid(&self, name: &str) -> Result<String> {
+        text(self.resolve_commit(&["rev-parse"], name)?)
+    }
+
+    /// Verify the worktree and the exact commit with one Git process.
+    /// Parse paths as native bytes. Only the final object ID is text.
+    pub(super) fn verify_checkout(&self, before: &Snapshot, name: &str, tip: &str) -> Result<()> {
+        let data = self.resolve_commit(Self::DIRS, &Self::branch_ref(name)?)?;
+        let data = data
+            .strip_suffix(b"\n")
+            .context("Missing checkout commit.")?;
+        let split = data
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .context("Missing checkout paths.")?;
+        let (paths, oid) = data.split_at(split + 1);
+        let (dir, common) = self.parse_dirs(paths)?;
+        ensure!(
+            dir == before.git_dir && common == before.common,
+            "Repository changed. Reopen the working tree."
+        );
+        ensure!(
+            oid == tip.as_bytes(),
+            "Branch moved. Refresh before switching."
+        );
+        Ok(())
+    }
+
+    fn resolve_commit(&self, prefix: &[&str], name: &str) -> Result<Vec<u8>> {
         ensure!(
             !name.is_empty() && !name.starts_with('-') && !name.contains(['\n', '\r', '\0']),
             "Choose a valid commit or reference."
         );
-        let cmd = Cmd::new(&[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{name}^{{commit}}"),
-        ]);
+        let revision = format!("{name}^{{commit}}");
+        let mut args = prefix.to_vec();
+        args.extend(["--verify", "--end-of-options", &revision]);
+        let cmd = Cmd::new(&args);
         let result = self.run(&cmd, true)?;
         ensure!(
             !String::from_utf8_lossy(&result.stderr).contains("ambiguous"),
@@ -374,7 +400,7 @@ impl Git {
             result.status.success(),
             "This commit could not be resolved. Refresh the available references."
         );
-        text(result.stdout)
+        Ok(result.stdout)
     }
     fn branch_ref(name: &str) -> Result<String> {
         ensure!(
