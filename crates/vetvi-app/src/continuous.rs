@@ -22,6 +22,19 @@ impl Heights {
         Self((1..=count).map(|i| 2 * i.isolate_lowest_one()).collect())
     }
 
+    // Rebuild the prefix sums in one pass for a bulk fold or a new filter.
+    fn rebuild(&mut self, sections: &[Section]) {
+        debug_assert_eq!(self.0.len(), sections.len());
+        self.0.fill(0);
+        for (i, section) in sections.iter().enumerate() {
+            self.0[i] += if section.collapsed { 1 } else { section.height };
+            let parent = i | (i + 1);
+            if parent < self.0.len() {
+                self.0[parent] += self.0[i];
+            }
+        }
+    }
+
     fn start(&self, mut i: usize) -> usize {
         let mut total = 0;
         while i > 0 {
@@ -288,6 +301,22 @@ impl List {
         self.heights.start(self.sections.len())
     }
 
+    pub fn folded(&self) -> bool {
+        // Even a placeholder has a heading and at least one body row.
+        self.len() == self.sections.len()
+    }
+
+    fn fold_all(&mut self, collapse: bool) -> usize {
+        let slot = self.visible_slot().unwrap_or(0);
+        for section in &mut self.sections {
+            section.collapsed = collapse;
+        }
+        self.heights.rebuild(&self.sections);
+        let file = self.go(self.current, self.offset, ScrollStrategy::Top);
+        self.align(slot);
+        file
+    }
+
     pub fn locate(&self, row: usize) -> (usize, usize) {
         self.heights.at(row.min(self.len() - 1))
     }
@@ -505,9 +534,8 @@ impl List {
             item.collapsed = section.collapsed;
             item.page.clone_from(&section.page);
             self.bytes += item.page.as_ref().map_or(0, |p| p.bytes);
-            self.heights
-                .resize(i, if item.collapsed { 1 } else { item.height });
         }
+        self.heights.rebuild(&self.sections);
         self.lru = old
             .lru
             .iter()
@@ -1081,6 +1109,17 @@ impl Vetvi {
         });
     }
 
+    pub fn fold_review(&mut self, collapse: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = &mut self.t.reader.continuous {
+            self.t.file = list.fold_all(collapse);
+            self.t.pan = 0;
+            self.t.focus = Focus::Diff;
+            self.t.show_file(self.tree);
+            self.focus.focus(w, cx);
+            cx.notify();
+        }
+    }
+
     pub fn toggle_section(&mut self, section: usize, seq: u64, cx: &mut Context<Self>) {
         if self.patch_seq != seq {
             return;
@@ -1320,6 +1359,27 @@ mod tests {
             "1".repeat(64)
         );
         assert_eq!(limits(patch(&pointer), file(), false), "LFS pointer only");
+    }
+
+    #[test]
+    fn folding_all_files_keeps_the_current_header_and_does_not_load_hidden_text() {
+        let mut list = List::new((0..10_001).collect(), 7_237).unwrap();
+        list.install(0, Page::prepare(patch(EDIT), file(), false));
+        list.install(7_237, Page::prepare(patch(EDIT), file(), false));
+        list.go(7_237, 3, ScrollStrategy::Top);
+        let full = list.len();
+        assert_eq!(list.fold_all(true), 7_237);
+        assert_eq!((list.cursor(), list.len()), (7_237, 10_001));
+        assert!(list.folded());
+        assert_eq!(list.request(7_237..7_279), None);
+        list.install(7_240, Page::message("late result"));
+        assert_eq!(list.len(), 10_001);
+        assert_eq!(list.fold_all(false), 7_237);
+        assert!(!list.folded());
+        assert_eq!(list.locate(list.cursor()), (7_237, 0));
+        assert_eq!(list.len(), full);
+        assert_eq!(list.locate(full - 1), (10_000, 1));
+        assert!(list.sections[7_237].page.is_some());
     }
 
     #[test]

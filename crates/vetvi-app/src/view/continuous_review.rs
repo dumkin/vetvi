@@ -53,6 +53,13 @@ impl Vetvi {
             );
             if width > 500. {
                 head = head
+                    .when(count > 1, |v| {
+                        v.child(if list.folded() {
+                            tool("chevrons-up-down", "", "Expand all diffs", c, cx)
+                        } else {
+                            tool("chevrons-down-up", "", "Collapse all diffs", c, cx)
+                        })
+                    })
                     .child(tool("chevron-up", "", "Previous file", c, cx))
                     .child(tool("chevron-down", "", "Next file", c, cx))
                     .when(width > 760., |v| {

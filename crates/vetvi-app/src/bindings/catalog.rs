@@ -456,6 +456,8 @@ pub const CATALOG: &[Command] = &[
     command("review.mark", "Mark reviewed", REVIEW, "space"),
     command("review.filter", "Filter review", REVIEW, "alt+v"),
     command("review.continuous", "Continuous review", REPO, "alt+a"),
+    command("review.fold_all", "Collapse all diffs", PATCH, "alt+shift+up"),
+    command("review.unfold_all", "Expand all diffs", PATCH, "alt+shift+down"),
     command("review.all", "All review files", REVIEW, ""),
     command("review.new", "Unreviewed", REVIEW, ""),
     command("review.changed", "Changed since review", REVIEW, ""),

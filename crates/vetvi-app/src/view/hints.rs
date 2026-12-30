@@ -266,6 +266,9 @@ impl Vetvi {
                 ("Previous file", "Previous file"),
                 ("Next hunk", "Next hunk"),
                 ("Previous hunk", "Previous hunk"),
+                ("Collapse all diffs", "Collapse all"),
+                ("Expand all diffs", "Expand all"),
+                ("Mark reviewed", "Reviewed"),
                 ("Continuous review", "Open file"),
                 ("Back to graph", "Close"),
             ]

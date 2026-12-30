@@ -2310,6 +2310,9 @@ impl Vetvi {
                     self.t.fold_folders(k == "Collapse all folders");
                 }
             }
+            "Collapse all diffs" | "Expand all diffs" => {
+                self.fold_review(k == "Collapse all diffs", w, cx)
+            }
             "Toggle whitespace" => {
                 self.ignore = !self.ignore;
                 if self.t.viewing {

@@ -6,6 +6,7 @@ impl Vetvi {
     pub(crate) fn offers_action(&self, title: &str) -> bool {
         match title {
             "Continuous review" => self.t.can_read_list(),
+            "Collapse all diffs" | "Expand all diffs" => self.t.reader.continuous.is_some(),
             "Expand all folders" | "Collapse all folders" => {
                 self.tree && self.t.explorer.has_folders
             }
