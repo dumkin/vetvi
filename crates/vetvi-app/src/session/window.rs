@@ -51,17 +51,19 @@ impl Tab {
             return None;
         }
         let commit = self.commits.get(self.row)?;
+        Some((commit.oid.clone(), self.graph_slot()?))
+    }
+    pub(crate) fn graph_slot(&self) -> Option<usize> {
         let list = self.list.0.borrow();
         let last = list.last_item_size?;
         let work = self.work_rows();
-        let slot = visible_slot(
+        visible_slot(
             work.visual(self.row),
             self.commits.len() + work.0.len() + usize::from(self.more),
             last.contents.height.into(),
             last.item.height.into(),
             list.base_handle.offset().y.into(),
-        )?;
-        Some((commit.oid.clone(), slot))
+        )
     }
     pub(crate) fn review_parent(&self, commit: &str) -> usize {
         match &self.request {

@@ -1,4 +1,5 @@
 use super::*;
+mod paging;
 impl Vetvi {
     pub fn cycle_tabs(&mut self, reverse: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.writes.keep_open() || self.strip.groups.is_empty() {
@@ -465,6 +466,7 @@ impl Vetvi {
             }
         }
         match action {
+            Page { down, extend } => self.navigate_page(down, extend, w, cx),
             Rows { delta, .. } if matches!(self.menu, Some(Menu::Notice(..))) => {
                 self.scroll_dialog(delta)
             }

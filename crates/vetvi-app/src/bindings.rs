@@ -488,6 +488,7 @@ impl Vetvi {
         if !e.is_held || cmd.repeatable() {
             match cmd.navigation {
                 Some(Navigation::Rows { delta, .. }) => self.move_panel_row(delta, cx),
+                Some(Navigation::Page { down, .. }) => self.move_panel_page(down, cx),
                 Some(Navigation::Horizontal { right, .. }) => self.move_option(right, cx),
                 Some(Navigation::Activate) => self.apply_option(w, cx),
                 Some(Navigation::Cancel) => {

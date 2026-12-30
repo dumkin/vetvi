@@ -31,6 +31,7 @@ pub const MAIN: Scope = HOME | REPO;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Navigation {
     Rows { delta: isize, extend: bool },
+    Page { down: bool, extend: bool },
     Horizontal { right: bool, pan: bool },
     Activate,
     Cancel,
@@ -136,7 +137,7 @@ impl Command {
     pub fn repeatable(&self) -> bool {
         matches!(
             self.navigation,
-            Some(Navigation::Rows { .. } | Navigation::Horizontal { .. })
+            Some(Navigation::Rows { .. } | Navigation::Page { .. } | Navigation::Horizontal { .. })
         ) || matches!(
             self.title,
             "Pan left"
@@ -188,6 +189,10 @@ const fn rows(delta: isize, extend: bool) -> Navigation {
     Navigation::Rows { delta, extend }
 }
 
+const fn page(down: bool, extend: bool) -> Navigation {
+    Navigation::Page { down, extend }
+}
+
 const fn horizontal(right: bool, pan: bool) -> Navigation {
     Navigation::Horizontal { right, pan }
 }
@@ -199,14 +204,14 @@ pub const CATALOG: &[Command] = &[
     nav("navigation.back", "Leave current view", MAIN & !PATCH, "escape", Navigation::Cancel),
     nav("navigation.up", "Move up", MAIN, "up k", rows(-1, false)),
     nav("navigation.down", "Move down", MAIN, "down j", rows(1, false)),
-    nav("navigation.page_up", "Page up", MAIN, "pageup", rows(-18, false)),
-    nav("navigation.page_down", "Page down", MAIN, "pagedown", rows(18, false)),
+    nav("navigation.page_up", "Page up", MAIN, "pageup", page(false, false)),
+    nav("navigation.page_down", "Page down", MAIN, "pagedown", page(true, false)),
     nav("navigation.first", "First row", MAIN, "home", rows(isize::MIN, false)),
     nav("navigation.last", "Last loaded row", MAIN, "end", rows(isize::MAX, false)),
     nav("navigation.extend_up", "Extend selection up", REPO, "shift+up shift+k", rows(-1, true)),
     nav("navigation.extend_down", "Extend selection down", REPO, "shift+down shift+j", rows(1, true)),
-    nav("navigation.extend_page_up", "Select page up", REPO, "shift+pageup", rows(-18, true)),
-    nav("navigation.extend_page_down", "Select page down", REPO, "shift+pagedown", rows(18, true)),
+    nav("navigation.extend_page_up", "Select page up", REPO, "shift+pageup", page(false, true)),
+    nav("navigation.extend_page_down", "Select page down", REPO, "shift+pagedown", page(true, true)),
     nav("navigation.extend_first", "Select to first row", REPO, "shift+home", rows(isize::MIN, true)),
     nav("navigation.extend_last", "Select to last row", REPO, "shift+end", rows(isize::MAX, true)),
     nav("navigation.parent", "First parent", GRAPH, "left", horizontal(false, false)),
@@ -228,8 +233,8 @@ pub const CATALOG: &[Command] = &[
     nav("panel.close", "Close panel", PANEL, "escape", Navigation::Cancel),
     nav("panel.up", "Previous item", SCROLLABLE, "up", rows(-1, false)),
     nav("panel.down", "Next item", SCROLLABLE, "down", rows(1, false)),
-    nav("panel.page_up", "Previous page", SCROLLABLE, "pageup", rows(-18, false)),
-    nav("panel.page_down", "Next page", SCROLLABLE, "pagedown", rows(18, false)),
+    nav("panel.page_up", "Previous page", SCROLLABLE, "pageup", page(false, false)),
+    nav("panel.page_down", "Next page", SCROLLABLE, "pagedown", page(true, false)),
     nav("panel.first", "First item", SCROLLABLE, "home", rows(isize::MIN, false)),
     nav("panel.last", "Last item", SCROLLABLE, "end", rows(isize::MAX, false)),
     nav("panel.previous_option", "Previous option", SETTINGS, "left", horizontal(false, false)),

@@ -230,6 +230,16 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn page_steps(&self) -> usize {
+        self.layout[0]
+            .get()
+            .map_or(1, |l| {
+                (f32::from(l.viewport.size.height) / 48.).floor() as usize
+            })
+            .saturating_sub(1)
+            .max(1)
+    }
+
     pub(crate) fn vertical(&mut self, delta: isize) {
         self.pan(0., -(delta as f32) * 48.);
     }
