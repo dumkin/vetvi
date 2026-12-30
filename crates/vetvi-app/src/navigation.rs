@@ -1271,18 +1271,7 @@ impl Vetvi {
             }
             Kind::Stash(i) => {
                 title = "Stash actions";
-                let stash = &self.t.stashes[i];
-                use stash::Verb;
-                add(
-                    &format!("Inspect {}", stash.name),
-                    Verb::Inspect.on(i, stash),
-                );
-                add("Apply stash", Verb::Apply.on(i, stash));
-                add("Restore file from stash", Verb::RestoreFile.on(i, stash));
-                add("Apply with staged changes", Verb::RestoreIndex.on(i, stash));
-                add("Pop stash", Verb::Pop.on(i, stash));
-                add("Drop stash", Verb::Drop.on(i, stash));
-                add("Copy stash ID", Action::Copy(stash.oid.clone()));
+                options.extend(self.t.stash_options(i, true));
             }
             Kind::Module(i) => {
                 title = "Submodule actions";
@@ -1318,31 +1307,33 @@ impl Vetvi {
                 }
             }
         }
-        if !inside(&row.key, "Submodules") {
-            let visible = self.t.nav_visible(&row.key);
-            add(
-                if visible {
-                    "Hide in graph"
-                } else {
-                    "Show in graph"
-                },
-                Action::Nav(Command::Toggle(row.key.clone())),
-            );
-            add(
-                if self.t.solo.as_ref() == Some(&row.key) {
-                    "Stop solo"
-                } else {
-                    "Solo in graph"
-                },
-                Action::Nav(Command::Solo(row.key)),
-            );
-            if !self.t.hidden.is_empty() || self.t.solo.is_some() {
-                add("Show all", Action::Run("Show all"))
-            }
-        }
+        self.t.add_visibility_options(row.key, &mut options);
         self.context_menu(title, options, w, cx);
         if self.context.is_some() {
             self.ref_target = self.t.ref_target(!self.preview);
+        }
+    }
+}
+
+impl Tab {
+    pub fn add_visibility_options(&self, key: String, options: &mut Vec<(String, Action)>) {
+        if inside(&key, "Submodules") {
+            return;
+        }
+        let toggle = if self.nav_visible(&key) {
+            "Hide in graph"
+        } else {
+            "Show in graph"
+        };
+        let solo = if self.solo.as_ref() == Some(&key) {
+            "Stop solo"
+        } else {
+            "Solo in graph"
+        };
+        options.push((toggle.into(), Action::Nav(Command::Toggle(key.clone()))));
+        options.push((solo.into(), Action::Nav(Command::Solo(key))));
+        if !self.hidden.is_empty() || self.solo.is_some() {
+            options.push(("Show all".into(), Action::Run("Show all")));
         }
     }
 }

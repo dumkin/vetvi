@@ -81,6 +81,15 @@ pub(crate) fn arrange(title: &str, items: &mut [(String, Action)]) -> usize {
 
 fn group(action: &Action) -> usize {
     match action {
+        Action::Stash(
+            _,
+            _,
+            stash::Verb::Inspect
+            | stash::Verb::Apply
+            | stash::Verb::RestoreFile
+            | stash::Verb::RestoreIndex
+            | stash::Verb::Pop,
+        ) => 0,
         Action::Run(
             "Stage"
             | "Unstage"
@@ -154,6 +163,9 @@ fn row_style(label: &str, c: Paint) -> (&'static str, u32) {
         "Stage" => "check",
         "Unstage" => "minus",
         "Open" => "folder-open",
+        "Inspect" => "search",
+        "Apply" | "Pop" => "archive",
+        "Restore" => "undo-2",
         "File" => "file-clock",
         "Blame" => "git-commit-horizontal",
         "Commands" => "keyboard",

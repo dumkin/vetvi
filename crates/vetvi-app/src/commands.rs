@@ -2106,6 +2106,12 @@ impl Vetvi {
                 cx,
             ),
             "Actions" if self.t.focus == Focus::Refs => self.nav_menu(self.t.explorer.row, w, cx),
+            "Actions" if let Some(i) = self.t.current_stash() => {
+                let mut entries = self.t.stash_options(i, false);
+                let key = format!("Stashes/{}", self.t.stashes[i].oid);
+                self.t.add_visibility_options(key, &mut entries);
+                self.context_menu("Stash actions", entries, w, cx)
+            }
             "Rebase selection" | "Squash selection" | "Fixup selection" => {
                 self.rebase_selection(k, w, cx)
             }

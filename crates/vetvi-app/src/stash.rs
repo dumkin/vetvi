@@ -84,6 +84,37 @@ impl Vetvi {
 }
 
 impl Tab {
+    /// A graph row already inspects its stash. Keep the same identity-bound
+    /// mutations as the explorer, even when that folder has been collapsed.
+    pub fn stash_options(&self, index: usize, inspect: bool) -> Vec<(String, Action)> {
+        let stash = &self.stashes[index];
+        let mut items = Vec::new();
+        if inspect {
+            items.push((
+                format!("Inspect {}", stash.name),
+                Verb::Inspect.on(index, stash),
+            ));
+        }
+        items.extend([
+            (
+                format!("Apply {}", stash.name),
+                Verb::Apply.on(index, stash),
+            ),
+            (
+                "Restore file from stash".into(),
+                Verb::RestoreFile.on(index, stash),
+            ),
+            (
+                "Apply with staged changes".into(),
+                Verb::RestoreIndex.on(index, stash),
+            ),
+            (format!("Pop {}", stash.name), Verb::Pop.on(index, stash)),
+            (format!("Drop {}", stash.name), Verb::Drop.on(index, stash)),
+            ("Copy stash ID".into(), Action::Copy(stash.oid.clone())),
+        ]);
+        items
+    }
+
     fn matches_stash(&self, index: usize, oid: &str) -> bool {
         self.stashes.get(index).is_some_and(|e| e.oid == oid)
     }
@@ -190,6 +221,39 @@ mod tests {
             name: format!("stash@{{{index}}}"),
             oid: id.into(),
             subject: "same message".into(),
+        }
+    }
+
+    #[test]
+    fn graph_and_explorer_use_the_same_addressed_stash_actions() {
+        let tab = Tab {
+            stashes: vec![item(0, "a"), item(1, "b")],
+            ..Default::default()
+        };
+        for inspect in [true, false] {
+            let options = tab.stash_options(1, inspect);
+            assert_eq!(options.len(), 6 + usize::from(inspect));
+            for verb in [
+                Verb::Apply,
+                Verb::RestoreFile,
+                Verb::RestoreIndex,
+                Verb::Pop,
+                Verb::Drop,
+                Verb::Inspect,
+            ] {
+                let count = options
+                    .iter()
+                    .filter(
+                        |(_, a)| matches!(a, Action::Stash(1, oid, v) if oid == "b" && *v==verb),
+                    )
+                    .count();
+                assert_eq!(count, usize::from(verb != Verb::Inspect || inspect));
+            }
+            assert!(
+                options
+                    .iter()
+                    .any(|(_, a)| matches!(a, Action::Copy(oid) if oid=="b"))
+            );
         }
     }
 
