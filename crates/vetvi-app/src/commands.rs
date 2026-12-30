@@ -154,7 +154,21 @@ pub(super) fn ref_operation(command: &str, r: &Reference, remotes: &[String]) ->
 // Only replace known, unqualified success messages. A warning about a
 // concurrent checkout, incomplete refresh or journal failure must stay visible.
 fn branch_success(op: &Op, output: &str) -> Option<String> {
-    let target = match (op, output.trim()) {
+    // A verified write ends with the full HEAD. Accept exactly this trailer,
+    // never a prefix of a warning or a different tip than the one requested.
+    let mut lines = output.trim().lines();
+    let message = lines.next()?;
+    if let Some(trailer) = lines.next() {
+        let head = trailer.strip_prefix("HEAD ")?;
+        if lines.next().is_some()
+            || !matches!(head.len(), 40 | 64)
+            || !head.bytes().all(|b| b.is_ascii_hexdigit())
+            || matches!(op, Op::Checkout { tip, .. } if tip != head)
+        {
+            return None;
+        }
+    }
+    let target = match (op, message) {
         (
             Op::Switch(name)
             | Op::Checkout {
@@ -3112,6 +3126,35 @@ mod tests {
             tip: "abc".into(),
         };
         assert!(super::branch_success(&tracking, done).is_none());
+    }
+
+    #[test]
+    fn verified_checkout_notice_accepts_only_the_requested_full_head() {
+        for tip in ["a".repeat(40), "b".repeat(64)] {
+            let op = super::Op::Checkout {
+                name: "feature/week".into(),
+                tip: tip.clone(),
+                track: None,
+            };
+            let report = format!("switch completed\nHEAD {tip}");
+            assert_eq!(
+                super::branch_success(&op, &report).as_deref(),
+                Some("Switched to feature/week")
+            );
+            for output in [
+                format!("{report}\nUndo unavailable"),
+                format!("{report}\nRefresh failed"),
+                format!("switch completed\nHEAD {}", "c".repeat(tip.len())),
+                "switch completed\nHEAD unknown".into(),
+            ] {
+                assert!(super::branch_success(&op, &output).is_none());
+            }
+        }
+        let switch = super::Op::Switch("stable".into());
+        for invalid in ["12345678".into(), "Z".repeat(40), "f".repeat(65)] {
+            let report = format!("switch completed\nHEAD {invalid}");
+            assert!(super::branch_success(&switch, &report).is_none());
+        }
     }
 
     #[test]
