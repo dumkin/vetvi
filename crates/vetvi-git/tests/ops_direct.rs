@@ -148,7 +148,7 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
             })
             .is_err()
     );
-    assert!(Direct::new(&op, &read::status(root)?).is_none());
+    assert!(Direct::new(&op, &read::status(root)?).is_some());
     assert!(matches!(
         run().run_reporting(
             &loc,

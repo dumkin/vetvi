@@ -641,6 +641,10 @@ pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
 }
 
 fn build_plan(root: &Path, op: Operation, inspection: safety::Inspection<'_>) -> Result<Plan> {
+    let carry = match inspection {
+        safety::Inspection::Immediate { carry } => carry,
+        _ => None,
+    };
     let creating = matches!(op, Operation::Init { .. } | Operation::Clone { .. });
     let (git, before, prepared, key) = if creating {
         let (git, key) = Git::destination(root)?;
@@ -666,7 +670,12 @@ fn build_plan(root: &Path, op: Operation, inspection: safety::Inspection<'_>) ->
                 prepared.index_recovery == Some(IndexRecovery::Restore)
             }
             Operation::Partial { chunk, .. } => chunk.kind != ChangeKind::Discard,
-            Operation::Checkout { track: None, .. } => s.clean().is_ok() && s.untracked.is_empty(),
+            // Direct binds visible edits and checks all paths under the
+            // writer lock. Saved plans cannot use that shortcut.
+            Operation::Checkout { track: None, .. } => match carry {
+                Some(proof) => s.unstaged_proof == Some(proof),
+                None => s.clean().is_ok() && s.untracked.is_empty(),
+            },
             Operation::CreateBranch { start, switch, .. } => {
                 exact_target(start) && (!switch || s.clean().is_ok() && s.untracked.is_empty())
             }

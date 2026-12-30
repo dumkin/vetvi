@@ -49,6 +49,8 @@ pub(super) struct Snapshot {
     pub upstream: Option<String>,
     pub staged: Vec<PathBuf>,
     pub staged_proof: Option<[u8; 32]>,
+    pub unstaged_proof: Option<[u8; 32]>,
+    pub carried: Option<[u8; 32]>,
     pub verified_tree: Option<String>,
     pub other_staged: Option<[u8; 32]>,
     pub dirty: Vec<PathBuf>,
@@ -198,7 +200,9 @@ pub(super) fn paths(op: &Operation) -> Vec<&Path> {
 }
 pub(super) enum Inspection<'a> {
     Full,
-    Immediate,
+    Immediate {
+        carry: Option<[u8; 32]>,
+    },
     After {
         before: &'a Snapshot,
         journal: Option<&'a mut undo::Start>,
@@ -299,7 +303,7 @@ impl Snapshot {
     ) -> Result<(Self, Option<DisplayStatus>)> {
         let switch = match (&inspection, op) {
             (
-                Inspection::Immediate,
+                Inspection::Immediate { .. },
                 Operation::Checkout {
                     name, track: None, ..
                 },
@@ -357,11 +361,13 @@ impl Snapshot {
             let dirs = git.parse_dirs(&dirs)?;
             let index = match crate::read::native::observe_parent(&git.root, &config, false) {
                 Some(observation) => {
-                    // A dirty first pass might become an editable preview.
-                    // Always obtain the full porcelain output for that path.
+                    // With local edits we also need to bind the status of
+                    // each nested worktree before the final comparison.
                     native = observation.raw.filter(|raw| {
-                        raw.split(|&c| c == 0)
-                            .all(|row| row.is_empty() || row.starts_with(b"# "))
+                        !has_gitlinks(&observation.index)
+                            || raw
+                                .split(|&c| c == 0)
+                                .all(|row| row.is_empty() || row.starts_with(b"# "))
                     });
                     observation.index
                 }
@@ -383,6 +389,8 @@ impl Snapshot {
             upstream: None,
             staged: Vec::new(),
             staged_proof: None,
+            unstaged_proof: None,
+            carried: None,
             verified_tree,
             other_staged: None,
             dirty: Vec::new(),
@@ -515,7 +523,7 @@ impl Snapshot {
             git.read_batch([status, REFS, CONFIG, INDEX])?
         };
         feed(&mut h, &raw);
-        s.staged_proof = crate::read::staged_proof(&raw);
+        (s.staged_proof, s.unstaged_proof) = crate::read::status_proofs(&raw).unzip();
         let selected = paths(op);
         // A hook or another client can stage unrelated files alongside us.
         // Never offer an index-wide Undo for their changes.
@@ -590,6 +598,11 @@ impl Snapshot {
             let status = display_status(&git.root, &raw, &config, &index, native_status).ok();
             return Ok((s, observed_at.zip(status)));
         }
+        if matches!(op, Operation::Checkout { track: None, .. })
+            || before.is_some_and(|old| old.carried.is_some())
+        {
+            s.carried = Some(s.checkout_changes(git, &raw)?);
+        }
         drop(raw);
         for bytes in [refs, config] {
             feed(&mut h, &bytes);
@@ -638,7 +651,9 @@ impl Snapshot {
                 | Operation::RevertMerge { .. }
                 | Operation::CherryPickSeries(_)
         );
-        if touches_files {
+        if let Some(carried) = s.carried {
+            feed(&mut h, &carried);
+        } else if touches_files {
             for path in s.dirty.iter().chain(&s.staged) {
                 validate_path(&git.root, path)?;
                 hash_file(&mut h, &git.root.join(path))?;
@@ -672,6 +687,26 @@ impl Snapshot {
         s.digest = h.finalize().into();
         Ok((s, None))
     }
+    // This proof is independent of the branch and clean index entries.
+    // Compare it immediately before writing and before offering Undo.
+    pub(super) fn checkout_changes(&self, git: &Git, raw: &[u8]) -> Result<[u8; 32]> {
+        let mut hash = Sha256::new();
+        for row in raw
+            .split(|&b| b == 0)
+            .filter(|r| !r.is_empty() && !r.starts_with(b"# "))
+        {
+            feed(&mut hash, row);
+        }
+        let paths: BTreeSet<_> = self
+            .dirty
+            .iter()
+            .chain(&self.staged)
+            .map(PathBuf::as_path)
+            .collect();
+        hash_selection(&mut hash, &git.root, &paths.into_iter().collect::<Vec<_>>())?;
+        Ok(hash.finalize().into())
+    }
+
     pub fn clean(&self) -> Result<()> {
         ensure!(
             self.dirty.is_empty() && self.staged.is_empty() && !self.unmerged,
@@ -900,6 +935,10 @@ fn name_key(path: &Path) -> Cow<'_, str> {
 // (including by selecting a parent folder) still warrants review. Use the
 // same conservative spelling rules as the collision checks.
 pub(super) fn independent_of_moves(op: &Operation, status: &crate::read::Status) -> bool {
+    if matches!(op, Operation::Checkout { track: None, .. }) {
+        // Both endpoints of an exact move appear in the overlap check.
+        return status.staged_proof.is_some();
+    }
     let mut moves = status
         .files
         .iter()
@@ -1144,25 +1183,31 @@ pub(super) fn check_index_tree(git: &Git, target: &str) -> Result<()> {
 const OTHERS: &[&str] = &["ls-files", "-o", "--exclude-standard", "-z"];
 const IGNORED: &[&str] = &["ls-files", "-oi", "--exclude-standard", "--directory", "-z"];
 
-/// A clean switch rejects *any* ordinary untracked path in the explicit
-/// porcelain status. Only ignored paths need a separate list for collision
-/// checks. All readers finish before the writer can start.
-pub(super) fn clean_switch_status(
+/// The final status must match the original list of untracked paths.
+/// Only ignored paths need a separate scan. Compare both commit trees
+/// concurrently with the slower nested worktree read.
+pub(super) fn switch_status(
     git: &Git,
     name: &str,
     tip: &str,
+    before: &Snapshot,
     status: &[&str],
 ) -> Result<Vec<u8>> {
-    let ([raw, ignored], tree) = command::read_pair(
+    let ([raw, ignored], (tree, ())) = command::read_pair(
         || git.read_batch([status, IGNORED]),
         || {
-            let tree = git.read(&["ls-tree", "-r", "-z", "--name-only", tip])?;
-            let target = git.commit_oid(&format!("refs/heads/{name}"))?;
-            ensure!(target == tip, "Branch moved. Refresh before switching.");
-            Ok(tree)
+            command::read_pair(
+                || {
+                    let tree = git.read(&["ls-tree", "-r", "-z", "--name-only", tip])?;
+                    let target = git.commit_oid(&format!("refs/heads/{name}"))?;
+                    ensure!(target == tip, "Branch moved. Refresh before switching.");
+                    Ok(tree)
+                },
+                || check_local_changes(git, before, tip),
+            )
         },
     )?;
-    check_incoming(git, tree, Vec::new(), ignored)?;
+    check_incoming(git, tree, before.untracked.clone(), ignored)?;
     Ok(raw)
 }
 
@@ -1172,14 +1217,18 @@ pub(super) fn incoming(git: &Git, target: &str) -> Result<()> {
         OTHERS,
         IGNORED,
     ])?;
-    check_incoming(git, tree, untracked, ignored)
+    check_incoming(git, tree, list_paths(&untracked)?, ignored)
 }
 
-fn check_incoming(git: &Git, tree: Vec<u8>, untracked: Vec<u8>, ignored: Vec<u8>) -> Result<()> {
+fn check_incoming(
+    git: &Git,
+    tree: Vec<u8>,
+    mut local: Vec<PathBuf>,
+    ignored: Vec<u8>,
+) -> Result<()> {
     let files = list_paths(&tree)?;
     drop(tree);
     check_names(&git.root, &files, &[])?;
-    let mut local = list_paths(&untracked)?;
     local.extend(list_paths(&ignored)?);
     if local.is_empty() {
         return Ok(());
@@ -1206,29 +1255,45 @@ fn check_incoming(git: &Git, tree: Vec<u8>, untracked: Vec<u8>, ignored: Vec<u8>
 
 pub(super) fn switching(git: &Git, s: &Snapshot, target: &str) -> Result<()> {
     incoming(git, target)?;
+    check_local_changes(git, s, target)
+}
+
+fn check_local_changes(git: &Git, s: &Snapshot, target: &str) -> Result<()> {
     if s.dirty.is_empty() && s.staged.is_empty() {
         return Ok(());
     }
-    let diff = git.read(&[
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--name-only",
-        "--no-renames",
-        "-z",
-        s.oid()?,
-        target,
-        "--",
-    ])?;
+    let diff = git.read_cmd(
+        &Cmd::new(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            s.oid()?,
+            target,
+            "--",
+        ])
+        .builtin_if(true),
+    )?;
     let local: HashSet<_> = s
         .dirty
         .iter()
         .chain(&s.staged)
         .map(PathBuf::as_path)
         .collect();
-    let changed = list_paths(&diff)?
+    let incoming = list_paths(&diff)?;
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut candidates = incoming.clone();
+        candidates.extend(local.iter().map(|p| p.to_path_buf()));
+        check_names(&git.root, &candidates, &[])?;
+    }
+    let parents: HashSet<_> = local.iter().flat_map(|p| p.ancestors().skip(1)).collect();
+    let changed = incoming
         .into_iter()
-        .filter(|p| local.contains(p.as_path()))
+        .filter(|p| parents.contains(p.as_path()) || p.ancestors().any(|a| local.contains(a)))
         .map(|p| p.display().to_string())
         .take(12)
         .collect::<Vec<_>>();

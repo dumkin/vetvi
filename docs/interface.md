@@ -40,7 +40,7 @@ Hover over a file to replace its line counts with **Stage** or **Unstage**. Keep
 
 If a file has both staged and unstaged edits, keep it in both lists and mark the source row while Git checks it. Save the previous index for Undo before replacing a separate staged draft. If saving fails, stop the write. If the repository cannot support Undo, ask once in the toolbar before replacing the draft. Show the action, target and consequence, with the complete plan under **Show details**. Keep **Cancel** selected by default.
 
-Submitting a local branch or lightweight tag form is enough when its target is an exact commit and the operation can be reversed. The same applies to renaming the current branch or switching to a known local tip with a clean worktree. Keep a preview for unresolved or abbreviated targets and operations that publish changes, discard work or rewrite history.
+Submitting a local branch or lightweight tag form is enough when its target is an exact commit and the operation can be reversed. The same applies to renaming the current branch or switching to a known local tip. For a local switch, verify the displayed edits, both paths of an exact rename and all incoming paths before carrying changes. Keep a preview for unresolved or abbreviated targets and operations that publish changes, discard work or rewrite history.
 
 After a pause, request separate staged and unstaged counts for ordinary tracked files. A partially staged file can have different counts on each side. Skip counts for conflicts, collisions, renames, untracked paths and lists over 256 entries or 12 KiB of path data. Never run a command per row. A failed or canceled count must leave the status icons and actions usable.
 

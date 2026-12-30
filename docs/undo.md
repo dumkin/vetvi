@@ -8,7 +8,8 @@ Use **Undo** or **Redo** to restore a staging change in one step. Vetvi checks t
 | Stage or unstage files, hunks or lines | Restore the recorded index tree. Working files stay in place. |
 | Discard one regular file or a hunk | Restore the saved bytes if both versions exist and each fits within 8 MiB. |
 | Local branch or tag creation and deletion, branch rename | Restore the original object IDs and supported branch tracking settings. An annotated tag retains its original object and signature. |
-| Switch or create and switch | Return to the prior named branch. Both working trees must be clean. |
+| Switch between existing local branches | Return to the prior branch. Staged and unstaged changes stay in place. Undo checks both branch tips, the recorded edits and incoming paths again. |
+| Create and switch | Return to the prior named branch. Tracked files must be clean. |
 | Completed merge, rebase, interactive rebase, cherry-pick, revert or pull | Restore the previous local tip and clean tracked files. Fetched objects and remote-tracking refs remain in place. |
 | Reset | Soft restores the tip. Mixed also restores staging. Hard requires clean tracked files on both sides. |
 

@@ -31,12 +31,12 @@ pub struct Direct {
 
 impl Direct {
     pub fn new(op: &Operation, status: &Status) -> Option<Self> {
-        // A clean local checkout has no editable inputs. Tracking a remote
-        // or carrying local changes still goes through the full preview.
+        // A local checkout has no editable inputs. Carry only the changes
+        // that were already visible when the user selected the branch.
         let local_checkout = matches!(op, Operation::Checkout { track: None, .. })
             && status.head.is_some()
             && status.branch.is_some()
-            && status.files.is_empty();
+            && status.unstaged_proof.is_some();
         if !(op.index_only()
             || local_checkout
             || matches!(
@@ -60,6 +60,11 @@ impl Direct {
                 head: status.head.clone(),
                 branch: status.branch.clone(),
                 staged_proof: Some(status.staged_proof?),
+                unstaged_proof: if local_checkout && !status.files.is_empty() {
+                    status.unstaged_proof
+                } else {
+                    None
+                },
                 ..Status::default()
             },
         })
@@ -92,15 +97,18 @@ impl Direct {
         let _writer = undo::writer(&location.common_dir)?;
         let branch = self.observed.branch.as_deref();
         let initial = fingerprint(location, branch, &self.op)?;
-        let plan = build_plan(&location.root, self.op, safety::Inspection::Immediate)?;
+        let inspection = safety::Inspection::Immediate {
+            carry: self.observed.unstaged_proof,
+        };
+        let plan = build_plan(&location.root, self.op, inspection)?;
         let before = plan.before.as_ref().context("Missing working tree.")?;
         ensure!(
             before.git_dir == location.git_dir && before.common == location.common_dir,
             "Repository changed. Reopen the working tree."
         );
         if !plan.direct_for(&self.observed)? {
-            if before.native_verification && matches!(plan.op, Operation::Checkout { .. }) {
-                // A parent-only observation must never escape as a reviewable plan.
+            if matches!(plan.op, Operation::Checkout { .. }) {
+                // A direct observation must never escape as a reviewable plan.
                 let full = super::plan(&location.root, plan.op)?;
                 return Ok(Attempt::Review(Box::new(full)));
             }
@@ -160,18 +168,20 @@ fn head_matches(dir: &std::path::Path, name: &str) -> bool {
         && bytes == expected.as_bytes()
 }
 
-/// Recheck the exact tip and a clean worktree after preparation. In
-/// particular, do not silently carry an unrelated edit across branches.
+/// Recheck the exact tip and the worktree after preparation. In
+/// particular, do not silently carry a new edit across branches.
 /// Git still enforces checkout exclusions, worktree occupancy and
 /// --no-overwrite-ignore at the actual switch.
 fn verify_switch(git: &Git, name: &str, tip: &str, before: &Snapshot) -> Result<()> {
-    let status = safety::clean_switch_status(
+    let status = safety::switch_status(
         git,
         name,
         tip,
+        before,
         &[
             "status",
             "--porcelain=v2",
+            "--no-renames",
             "-z",
             "--branch",
             "--no-ahead-behind",
@@ -184,8 +194,8 @@ fn verify_switch(git: &Git, name: &str, tip: &str, before: &Snapshot) -> Result<
     let mut records = status.split(|&b| b == 0).filter(|r| !r.is_empty());
     ensure!(
         records.clone().any(|r| r == oid.as_bytes())
-            && records.clone().any(|r| r == branch.as_bytes())
-            && records.all(|r| r.starts_with(b"# ")),
+            && records.any(|r| r == branch.as_bytes())
+            && before.carried == Some(before.checkout_changes(git, &status)?),
         "Working tree changed. Refresh before switching."
     );
     Ok(())

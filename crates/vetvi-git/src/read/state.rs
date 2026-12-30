@@ -478,6 +478,7 @@ fn query_refs(root: &Path, upstream: &str) -> Result<Vec<Reference>> {
 #[derive(Debug, Clone, Default)]
 pub struct Status {
     pub(crate) staged_proof: Option<[u8; 32]>,
+    pub(crate) unstaged_proof: Option<[u8; 32]>,
     /// Configured author for a new commit. Amend can retain a different author.
     pub author: Option<CommitAuthor>,
     pub branch: Option<String>,
@@ -655,10 +656,11 @@ fn exact_move(row: &[u8], old: &[u8]) -> Option<[Vec<u8>; 2]> {
 
 // The same staged paths can acquire new object IDs while the editor is open.
 // Compare full NUL-delimited records, including both sides of an exact move.
-pub(crate) fn staged_proof(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn status_proofs(bytes: &[u8]) -> Option<([u8; 32], [u8; 32])> {
     use sha2::{Digest, Sha256};
     use std::borrow::Cow;
     let mut records = Vec::new();
+    let mut pending = Vec::new();
     let mut fields = bytes.split(|&c| c == 0);
     while let Some(field) = fields.next() {
         match field {
@@ -669,6 +671,11 @@ pub(crate) fn staged_proof(bytes: &[u8]) -> Option<[u8; 32]> {
                 records.extend(exact_move(field, fields.next()?)?.map(Cow::Owned));
             }
             [b'u', ..] => return None,
+            // The parent file list uses --ignore-submodules=dirty. A
+            // checkout separately binds the full nested status, including
+            // edits in children whose checked-out commit has not moved.
+            _ if field.starts_with(b"1 .M S.") => {}
+            [b'1' | b'?', ..] => pending.push(field),
             _ => {}
         }
     }
@@ -678,12 +685,20 @@ pub(crate) fn staged_proof(bytes: &[u8]) -> Option<[u8; 32]> {
         hash.update(record);
         hash.update([0]);
     }
-    Some(hash.finalize().into())
+    pending.sort_unstable();
+    let mut unstaged = Sha256::new();
+    for record in pending {
+        unstaged.update(record);
+        unstaged.update([0]);
+    }
+    Some((hash.finalize().into(), unstaged.finalize().into()))
 }
 
 pub(crate) fn parse_status(bytes: &[u8]) -> Result<Status> {
+    let (staged_proof, unstaged_proof) = status_proofs(bytes).unzip();
     let mut status = Status {
-        staged_proof: staged_proof(bytes),
+        staged_proof,
+        unstaged_proof,
         ..Default::default()
     };
     let mut fields = bytes.split(|&b| b == 0);

@@ -117,7 +117,7 @@ Hold **Ctrl** or **⌘** to reveal shortcut badges beside available actions. Pre
 
 Use **Undo** and **Redo** for [supported local operations](docs/undo.md). Undoing or redoing a verified staging change restores the index directly. Review other changes before confirming. Undo can retain previously uncommitted contents in the Git directory. Review mirror and backup rules before sharing it.
 
-Selecting a label changes the inspected commit. Double-click a local branch or choose **Switch to branch** to switch a clean checkout directly.
+Selecting a label changes the inspected commit. Double-click a local branch or choose **Switch to branch** to switch directly. Vetvi carries compatible edits and keeps staged changes staged. If the destination would overwrite your work, Vetvi stops and identifies the blocking paths. You can commit, stash or open a separate worktree.
 
 Press **W** to open the working tree. Drag the divider between **Unstaged** and **Staged** to give either list more room. Double-click it to split the space evenly. Hover over a filename to see **Stage** or **Unstage** in place of its line counts. Use **S** or **U** for the selection.
 

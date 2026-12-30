@@ -302,7 +302,9 @@ pub(super) fn warning(git: &Git, op: &Operation, s: &Snapshot) -> Option<&'stati
         || history::detect(&s.git_dir).ok().flatten().is_some()
         || (matches!(kind, Mode::Index | Mode::Checkout | Mode::Switch) && !proof.plain_index)
         || (matches!(kind, Mode::Checkout | Mode::Switch)
-            && (s.clean().is_err() || s.branch.is_none() || s.head.is_none()))
+            && ((s.carried.is_none() && s.clean().is_err())
+                || s.branch.is_none()
+                || s.head.is_none()))
         || (matches!(op, Operation::Commit { .. }) && s.branch.is_none())
     {
         return unavailable;
@@ -404,7 +406,9 @@ fn endpoint(
     }
     let saved = match kind {
         Mode::Checkout | Mode::Switch => {
-            s.clean()?;
+            if s.carried.is_none() {
+                s.clean()?;
+            }
             s.branch()?;
             s.oid()?;
             None
@@ -757,6 +761,20 @@ pub(super) fn finish(
     let a = proof(old)?;
     let b = proof(now)?;
     let kind = start.kind;
+    if let Operation::Checkout {
+        name,
+        tip,
+        track: None,
+    } = op
+    {
+        ensure!(
+            now.branch()? == name
+                && now.oid()? == tip
+                && old.carried.is_some()
+                && old.carried == now.carried,
+            "Local changes or the destination changed during checkout."
+        );
+    }
     if let Some(index) = start.index_read {
         ensure!(
             old.parent_only == now.parent_only
@@ -1030,18 +1048,33 @@ pub(super) fn preview(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             plan.commands.push(Cmd::new(&["branch", "-m", old, new]));
         }
         Mode::Switch => {
-            s.clean()?;
             let branch = to.branch.as_deref().context("Missing target branch.")?;
             validate_name(branch)?;
-            safety::incoming(git, to.head.as_deref().context("Missing branch tip.")?)?;
+            let target = to.head.as_deref().context("Missing branch tip.")?;
+            if added.is_some() || removed.is_some() {
+                s.clean()?;
+            } else {
+                ensure!(
+                    data.local_tip(branch) == Some(target),
+                    "Destination branch moved."
+                );
+            }
+            // The journal binds the exact carried edits. A normal switch
+            // in either direction must still pass all collision checks.
+            safety::switching(git, s, target)?;
             plan.description.push_str(&format!(
                 "\nSwitch to {branch}. Update the index and working tree."
             ));
             if added.is_some() {
                 plan.commands.push(ref_command());
             }
-            plan.commands
-                .push(Cmd::switch(&["--no-guess", "--", branch]));
+            plan.commands.push(Cmd::switch(&[
+                "--quiet",
+                "--no-recurse-submodules",
+                "--no-guess",
+                "--",
+                branch,
+            ]));
             if removed.is_some() {
                 plan.commands.push(ref_command());
             }
