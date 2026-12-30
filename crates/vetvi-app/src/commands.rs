@@ -972,6 +972,7 @@ impl Vetvi {
                         },
                         |branch| {
                             if let Some(tx) = progress {
+                                trace_load("checkout_tip");
                                 let _ = tx.try_send(branch.to_owned());
                             }
                         },

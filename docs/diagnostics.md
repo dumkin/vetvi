@@ -19,6 +19,7 @@ Suppose five files move into Staged. The first operation might show `Stage ×1` 
 | `[ERROR]` | The write reported an error. For example, `IndexLocked` means the index was busy. Wait for other Git processes and refresh before retrying. |
 | Input | The initiating control or queue, path or tree view, open diff and whether Vetvi previewed the moves. |
 | Timing | Times with a plus sign start at write dispatch. `pending render` marks the start of the first pending render, which can precede display on screen. `Git finished` marks a successful index command. `follow-up` covers verification, Undo bookkeeping and delivery of the result. |
+| Switch timing | Filter by `Switch`. For a successful `git switch`, compare preparation before the command, the command itself and the follow-up through delivery of the write result. The numbers exclude the double-click interval and subsequent repository refresh. |
 | Index | Counts before the write and at verification. A file can have both staged and unstaged edits. `refresh required` means the writer could not supply a verified list. |
 | Verification | `reread after Undo` means Vetvi checked status again after saving recovery data. Custom hook settings alone can require this check, even with an empty hooks folder. |
 | Queue | The decision on pending files and up to 16 accepted click times relative to the start of the batch. If any inputs were ignored, the next line gives the most recent reason. |

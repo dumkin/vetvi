@@ -180,6 +180,8 @@ impl Vetvi {
         let ui = self.ui_seq;
         if operation.index_only() {
             trace_load("index_started");
+        } else if matches!(operation, Op::Checkout { .. }) {
+            trace_load("checkout_started");
         }
         let mut trace = diagnostics::Trace::begin(
             &operation,
@@ -262,6 +264,12 @@ impl Vetvi {
                     Ok(ops::Attempt::Applied(..)) => "index_applied",
                     Ok(ops::Attempt::Review(_)) => "index_review",
                     Err(_) => "index_failed",
+                });
+            } else if matches!(operation, Op::Checkout { .. }) {
+                trace_load(match &result {
+                    Ok(ops::Attempt::Applied(..)) => "checkout_applied",
+                    Ok(ops::Attempt::Review(_)) => "checkout_review",
+                    Err(_) => "checkout_failed",
                 });
             }
             let _ = this.update_in(cx, |s, w, cx| {

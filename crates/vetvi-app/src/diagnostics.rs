@@ -528,6 +528,20 @@ impl Record {
                 self.origin
             ));
         }
+        // Only the switch process is on a known boundary. Earlier scans
+        // can overlap, as can the checks and Undo work after it exits.
+        if matches!(self.action, Action::Switch)
+            && let Some(cmd) = self.commands.iter().find(|c| c.verb == "switch")
+            && cmd.code == Some(0)
+            && let Some(start) = cmd.start_ms
+            && let Some(end) = start.checked_add(cmd.ms)
+            && let Some(follow_up) = self.elapsed_ms.checked_sub(end)
+        {
+            rows.push(format!(
+                "{tag}  Timing  preparation {start} ms · git switch {} ms · follow-up {follow_up} ms",
+                cmd.ms
+            ));
+        }
         if let Some(before) = &self.before {
             let mut phases = Vec::new();
             if let Some(render) = self.pending_render_ms {
@@ -618,6 +632,45 @@ impl Record {
 mod tests {
     use super::*;
     use anyhow::anyhow;
+
+    #[test]
+    fn checkout_timing_uses_the_write_boundary_and_omits_private_arguments() {
+        let op = Op::Checkout {
+            name: "private/topic".into(),
+            tip: "private-tip".into(),
+            track: None,
+        };
+        let mut record = Trace::begin(&op, None, false).record;
+        record.elapsed_ms = 284;
+        record.commands = vec![
+            Command {
+                verb: "status".into(),
+                start_ms: Some(0),
+                ms: 103,
+                code: Some(0),
+            },
+            Command {
+                verb: "rev-parse".into(),
+                start_ms: Some(0),
+                ms: 23,
+                code: Some(0),
+            },
+            Command {
+                verb: "switch".into(),
+                start_ms: Some(124),
+                ms: 31,
+                code: Some(0),
+            },
+        ];
+        let report = record.lines("UTC").join("\n");
+        assert!(report.contains("preparation 124 ms · git switch 31 ms · follow-up 129 ms"));
+        assert!(!report.contains("private"));
+        for (start, code) in [(Some(100), 1), (None, 0), (Some(u64::MAX), 0)] {
+            record.commands[2].start_ms = start;
+            record.commands[2].code = Some(code);
+            assert!(!record.lines("UTC").join("\n").contains("Timing"));
+        }
+    }
 
     #[test]
     fn one_click_and_four_queued_clicks_are_accounted_for_without_names() {
