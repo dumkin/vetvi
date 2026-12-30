@@ -107,6 +107,7 @@ pub struct Hub {
     pub search: Option<Entity<InputState>>,
     pub forms: HashMap<(Space, Kind), Form>,
     active_form: Option<u64>,
+    patches: files::RecentPatches,
     poll: Option<Task<()>>,
     marks: HashMap<Edition, HashSet<[u8; 32]>>,
     papers: HashMap<Edition, Paper>,
@@ -121,6 +122,7 @@ impl Hub {
     }
 
     fn remove_disconnected(&mut self, accounts: &integrations::Accounts) {
+        self.patches.retain_accounts(accounts);
         self.forms.retain(|(space, _), _| {
             accounts
                 .items
@@ -657,7 +659,8 @@ impl Vetvi {
             .reading
             .get_or_insert_with(|| Reading::new(ticket.clone()));
         if reading.ticket != ticket {
-            *reading = Reading::new(ticket.clone());
+            let previous = std::mem::replace(reading, Reading::new(ticket.clone()));
+            self.hub.patches.store(space.account, previous);
         } else if reading.pending.is_some() && !reading.probing {
             return;
         } else if reload == Reload::Select && reading.detail.is_some() {
@@ -698,7 +701,11 @@ impl Vetvi {
                             account: space.account,
                             revision: detail.revision.clone(),
                         };
+                        let first = reading.detail.is_none();
                         reading.received(detail);
+                        if first {
+                            s.hub.patches.reopen(&edition, &mut reading.files);
+                        }
                         let section = reading.section;
                         if let Some(row) = desk
                             .list_mut(summary.ticket.kind())
@@ -795,8 +802,10 @@ impl Vetvi {
             return;
         };
         let mut query = desk.list(kind).query.clone();
-        if value != query.text {
-            desk.reading = None;
+        if value != query.text
+            && let Some(previous) = desk.reading.take()
+        {
+            self.hub.patches.store(source.space.account, previous);
         }
         query.text = value;
         query.page = 1;
@@ -969,8 +978,10 @@ impl Vetvi {
                 let Some(desk) = self.hub.desks.get_mut(&source.space) else {
                     return;
                 };
-                if scope != desk.list(kind).query.scope {
-                    desk.reading = None;
+                if scope != desk.list(kind).query.scope
+                    && let Some(previous) = desk.reading.take()
+                {
+                    self.hub.patches.store(source.space.account, previous);
                 }
                 self.load_queue(
                     Query {

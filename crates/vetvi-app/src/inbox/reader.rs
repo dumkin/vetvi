@@ -52,6 +52,11 @@ pub struct Load {
 }
 
 impl Load {
+    pub(super) fn park(&mut self) {
+        self.pending = None;
+        self.error = None;
+    }
+
     fn start(&mut self, id: u64, manual: bool) -> Option<u32> {
         if self.pending.is_some()
             || self.page > 0 && (!manual || !self.more)

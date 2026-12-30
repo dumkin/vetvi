@@ -420,6 +420,38 @@ impl Screen {
 }
 
 #[gpui::test]
+fn reopening_a_review_reuses_the_exact_diff_and_position_only_for_its_account(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Screen::new(cx, 1280.);
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.click("split-review");
+    ui.click("pick-path-1");
+    let old = ui.read(|s| s.hosted_item().unwrap().files.items[1].clone());
+    ui.click("back-to-review");
+    ui.click("review-tab-1");
+    ui.click("review-tab-0");
+    ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert!(std::sync::Arc::ptr_eq(&old, &f.items[1]));
+        assert!(f.filter.is_none() && f.rows.is_empty());
+    });
+    ui.click("review-section-1");
+    ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert!(f.split);
+        assert_eq!(f.active(), 1);
+    });
+    ui.click("back-to-review");
+    ui.click("review-tab-1");
+    let other = ui.read(|s| s.hub.sources[1].clone());
+    ui.action(Action::Source(other));
+    ui.click("review-tab-0");
+    ui.read(|s| assert!(s.hosted_item().unwrap().files.items.is_empty()));
+}
+
+#[gpui::test]
 fn close_reopen_and_merge_use_one_confirmation_bound_to_the_current_revision(
     cx: &mut TestAppContext,
 ) {

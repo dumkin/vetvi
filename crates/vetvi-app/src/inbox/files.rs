@@ -4,6 +4,8 @@ use super::*;
 use vetvi_forge::{Conversation, File, Page};
 
 mod find;
+mod recent;
+pub(super) use recent::RecentPatches;
 mod navigation;
 mod panes;
 pub use find::Find;
@@ -89,6 +91,7 @@ pub struct Files {
     layout: Option<(usize, usize, bool)>,
     headers: Vec<usize>,
     loaded_lines: usize,
+    resume: Option<(FileRow, FileRow)>,
 }
 
 impl Files {
@@ -214,6 +217,12 @@ impl Files {
         if let Some(key) = top {
             self.code
                 .scroll_to_item_strict(self.restore(key), ScrollStrategy::Top);
+        }
+        if let Some((cursor, top)) = self.resume.take() {
+            self.selection = self.restore(cursor);
+            self.code
+                .scroll_to_item_strict(self.restore(top), ScrollStrategy::Top);
+            self.reveal_file();
         }
         if let Some(index) = self.seek {
             if let Some(row) = self
