@@ -313,6 +313,31 @@ pub fn review(root: &Path, request: &Review) -> Result<Comparison> {
     review_with_details(root, request).1
 }
 
+/// A complete, Git-applicable patch from the first parent to a frozen commit.
+/// Resolve the same boundary as a one-commit selection (including real roots
+/// and shallow clones), without materializing the file list or consulting WIP.
+pub fn commit_patch(root: &Path, id: &str) -> Result<Vec<u8>> {
+    ensure!(oid(id), "Select a specific commit to save a patch");
+    let pair = compare(
+        root,
+        &Review::Selection {
+            oldest: id.into(),
+            newest: id.into(),
+        },
+        None,
+        Some(Vec::new()),
+    )?;
+    let (mut cmd, _) = diff_command(root, &pair, Some('R'), false, 3)?;
+    cmd.args(["--binary", "--submodule=short", "--no-relative", "--"]);
+    let result = super::process::capture(&mut cmd, None, 64 * 1024 * 1024, &[0])?;
+    ensure!(!result.truncated, "Patch exceeds the 64 MiB export limit");
+    ensure!(
+        !result.bytes.is_empty(),
+        "This commit has no changes from its first parent"
+    );
+    Ok(result.bytes)
+}
+
 /// Return the commit metadata alongside the review, including when a shallow
 /// boundary or missing parent prevents listing changes.
 pub fn review_with_details(root: &Path, request: &Review) -> (Option<Details>, Result<Comparison>) {

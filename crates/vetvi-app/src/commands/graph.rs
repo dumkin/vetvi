@@ -286,6 +286,12 @@ impl Vetvi {
                         }),
                     ));
                 }
+                if !self.preview {
+                    entries.push((
+                        "Save commit patch…".into(),
+                        Action::ExportPatch(oid.to_owned()),
+                    ));
+                }
                 entries.extend(self.hosted_links(None, oid));
             }
             self.context_menu(title, entries, w, cx);

@@ -56,6 +56,38 @@ fn first_patch(root: &Path, selected: &Comparison) -> Patch {
     patch(root, selected, &selected.files[0], false).unwrap()
 }
 #[test]
+fn export_commit_patch_applies_root_renames_and_binary_content_without_worktree_edits() {
+    let source = repo();
+    let root = source.path();
+    save(root, "old name", "initial\n");
+    let first = run(root, &["rev-parse", "HEAD"]);
+    run(root, &["mv", "old name", "new name"]);
+    fs::write(root.join("photo"), [0, 0xff, 1, 0x80]).unwrap();
+    run(root, &["add", "photo"]);
+    run(root, &["commit", "-m", "rename and add image"]);
+    let second = run(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("photo"), "private edit").unwrap();
+    fs::write(root.join("new name"), "staged edit").unwrap();
+    run(root, &["add", "new name"]);
+    assert!(commit_patch(root, "HEAD").is_err());
+    let dest = repo();
+    for oid in [&first, &second] {
+        let bytes = commit_patch(root, oid).unwrap();
+        if oid == &second {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("rename from old name"));
+            assert!(text.contains("GIT binary patch"));
+        }
+        fs::write(dest.path().join("change.patch"), bytes).unwrap();
+        run(dest.path(), &["apply", "--index", "change.patch"]);
+        assert_eq!(
+            run(dest.path(), &["write-tree"]),
+            run(root, &["rev-parse", &format!("{oid}^{{tree}}")])
+        );
+    }
+}
+
+#[test]
 fn selected_commit_to_working_tree_uses_the_original_base_and_never_rewrites_the_index() {
     let dir = repo();
     let root = dir.path();

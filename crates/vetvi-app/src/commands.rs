@@ -3,6 +3,7 @@ use diagnostics::Queue;
 use ops::{ChangeKind, ResetMode as Reset, Resolution as Side};
 mod files;
 mod graph;
+mod patch_export;
 pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
 pub(crate) use graph::GraphTarget;
 
@@ -65,6 +66,7 @@ pub enum Action {
     MoveBlock(isize),
     PickSource(usize, usize),
     Copy(String),
+    ExportPatch(String),
     RevealGap,
     Prompt(&'static str, Vec<(&'static str, String)>),
     Reorder(isize),
@@ -1660,6 +1662,7 @@ impl Vetvi {
             }
             Action::Forget(p) => self.dialog(Menu::Forget(p), w, cx),
             Action::Close(p) => self.close_tab(p, w, cx),
+            Action::ExportPatch(oid) => self.export_commit_patch(oid, w, cx),
             Action::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 // A clipboard acknowledgment should not move the content under the pointer.

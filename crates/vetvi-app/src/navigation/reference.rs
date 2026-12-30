@@ -87,6 +87,9 @@ impl Tab {
                 let (label, action) = self.tag_menu(&r.oid);
                 add(&label, action);
             }
+            if verified {
+                add("Save commit patch…", Action::ExportPatch(r.oid.clone()));
+            }
             if head.as_ref() == Some(&r.oid) {
                 if !self.bare() {
                     add(
