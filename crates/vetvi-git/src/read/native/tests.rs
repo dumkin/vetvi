@@ -94,6 +94,49 @@ fn checkout_paths_match_git_for_both_directions_and_warm_trees() {
 }
 
 #[test]
+fn checkout_launcher_checks_nested_settings_and_attributes_at_use_time() {
+    if !isolated(Some(
+        "read::native::tests::checkout_launcher_checks_nested_settings_and_attributes_at_use_time",
+    )) {
+        return;
+    }
+    let child = Fixture::new();
+    fs::create_dir(child.root().join("nested")).unwrap();
+    child.commit("nested/inside", "base", "base");
+    let fx = Fixture::new();
+    let root = fx.root().canonicalize().unwrap();
+    let name = "vendor/live";
+    fx.git(&["submodule", "add", child.root().to_str().unwrap(), name]);
+    fx.git(&["-C", name, "switch", "--detach"]);
+    let plain = || plain_module(&root, name).is_some();
+    assert!(plain());
+    let config = root.join(".git/modules/vendor/live/config");
+    let original = fs::read(&config).unwrap();
+    for (key, value) in [
+        ("core.attributesfile", "elsewhere"),
+        ("include.path", "other"),
+        ("core.worktree", "../../elsewhere"),
+        ("filter.custom.clean", "false"),
+        ("core.hooksPath", "custom"),
+    ] {
+        fx.git(&["-C", name, "config", key, value]);
+        assert!(!plain(), "{key}");
+        fs::write(&config, &original).unwrap();
+    }
+    assert!(plain());
+    let attrs = root.join(name).join("nested/.gitattributes");
+    fs::write(&attrs, "* filter=custom\n").unwrap();
+    assert!(!plain());
+    fx.git(&["-C", name, "add", "nested/.gitattributes"]);
+    fs::remove_file(&attrs).unwrap();
+    assert!(!plain(), "the index can also supply attributes");
+    fx.git(&["submodule", "deinit", "-f", "--", name]);
+    assert!(plain(), "empty modules do not start programs");
+    fs::write(root.join(name).join("unexpected"), "late").unwrap();
+    assert!(!plain());
+}
+
+#[test]
 fn parent_status_matches_git_for_detached_and_empty_submodules() {
     if !isolated(Some(
         "read::native::tests::parent_status_matches_git_for_detached_and_empty_submodules",

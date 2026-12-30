@@ -1,6 +1,6 @@
 //! Git for Windows normally starts a launcher, which sets up an environment
-//! for external tools. Only a quiet local switch without child programs can
-//! run the same installation's Git binary directly.
+//! for external tools. A quiet switch and its status check can use the same
+//! installation's binary when only Git itself can run.
 use super::*;
 use crate::read::native::SwitchPaths;
 
@@ -14,7 +14,7 @@ const HOOKS: [&str; 3] = [
 pub(in crate::ops) struct Builtin {
     directories: BTreeSet<PathBuf>,
     config: [u8; 32],
-    gitlinks: bool,
+    modules: Option<Vec<String>>,
 }
 
 impl Builtin {
@@ -63,14 +63,19 @@ impl Builtin {
         Some(Self {
             directories,
             config: Sha256::digest(config).into(),
-            gitlinks: has_gitlinks(index),
+            modules: status_modules(index, config),
         })
     }
 
     // Unlike switch --no-recurse-submodules, a full status can start
     // another Git with a child repository's own configuration.
     pub(super) fn can_read_status(&self, root: &Path, common: &Path) -> bool {
-        !self.gitlinks && self.still_valid(root, common)
+        self.still_valid(root, common)
+            && self.modules.as_ref().is_some_and(|names| {
+                names
+                    .iter()
+                    .all(|name| crate::read::native::plain_module(root, name).is_some())
+            })
     }
 
     // A conditional include can change the active settings just by
@@ -90,6 +95,30 @@ impl Builtin {
                     && matches!(fs::symlink_metadata(root.join(path)), Err(e) if e.kind() == ErrorKind::NotFound)
             })
     }
+}
+
+// A conditional include can select an entirely different set of drivers
+// for a child. Do not try to evaluate Git's include rules ourselves.
+fn status_modules(index: &[u8], config: &[u8]) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for row in index
+        .split(|&b| b == 0)
+        .filter(|r| r.get(2..9) == Some(b"160000 "))
+    {
+        if names.len() == 8 {
+            return None;
+        }
+        let path = row.splitn(2, |&b| b == b'\t').nth(1)?;
+        names.push(std::str::from_utf8(path).ok()?.to_owned());
+    }
+    if !names.is_empty()
+        && config
+            .split(|&b| b == 0)
+            .any(|k| k.starts_with(b"includeif."))
+    {
+        return None;
+    }
+    Some(names)
 }
 
 #[cfg(test)]
@@ -114,6 +143,16 @@ mod tests {
         let linked = Builtin::prepare(&common, config, b"H 160000 id 0\tchild\0", &paths).unwrap();
         assert!(linked.still_valid(root, &common));
         assert!(!linked.can_read_status(root, &common));
+        fs::create_dir(root.join("child"))?;
+        assert!(linked.can_read_status(root, &common));
+        let dynamic = Builtin::prepare(
+            &common,
+            b"includeif.gitdir:parent/.git/modules/.path\nper-module\0",
+            b"H 160000 id 0\tchild\0",
+            &paths,
+        )
+        .unwrap();
+        assert!(!dynamic.can_read_status(root, &common));
         assert!(prepared.can_verify(root, &common, config));
         assert!(!prepared.can_verify(root, &common, b"core.hookspath\nhooks\0"));
         assert!(Builtin::prepare(&common, b"core.hookspath\nhooks\0", &[], &paths).is_none());

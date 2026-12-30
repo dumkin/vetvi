@@ -50,7 +50,7 @@ fn ordinary_attributes(path: &Path, global: bool) -> Option<()> {
 }
 
 impl<'a> Settings<'a> {
-    fn ordinary_dir(dot: &Path) -> Option<()> {
+    pub(super) fn ordinary_dir(dot: &Path) -> Option<()> {
         let meta = dot.symlink_metadata().ok()?;
         if !meta.is_dir()
             || crate::ops::is_link(&meta)

@@ -9,6 +9,7 @@ mod settings;
 mod tests;
 
 use super::process::{Cancellation, Query};
+pub(crate) use gitlinks::plain_module;
 use gix::{
     ObjectId, Repository,
     bstr::ByteSlice,
