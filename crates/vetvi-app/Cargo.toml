@@ -39,6 +39,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 libc = "0.2"
 
 [dev-dependencies]
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
 vetvi-forge = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.build-dependencies]

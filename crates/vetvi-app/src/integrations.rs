@@ -69,6 +69,21 @@ pub struct Accounts {
 }
 
 impl Accounts {
+    #[cfg(all(test, any(debug_assertions, windows)))]
+    pub(crate) fn attach_fixture(&mut self, session: Session) {
+        let user = session.user().unwrap();
+        self.items.push(Account {
+            server: session.server().clone(),
+            id: user.id,
+            login: user.login.clone(),
+            session: Some(session),
+            failure: None,
+            saved: false,
+            checking: false,
+            generation: 0,
+        });
+    }
+
     pub fn load(db: &Profile) -> Self {
         let saved: Vec<Saved> = serde_json::from_str(&db.get(SAVED)).unwrap_or_default();
         let mut accounts = Self::default();

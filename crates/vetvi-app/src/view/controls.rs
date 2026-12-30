@@ -250,7 +250,9 @@ pub(super) fn button_base(
     cx: &Context<Vetvi>,
 ) -> Stateful<Div> {
     let hint = if c.hints { hints::title_for(&a) } else { None };
+    let id = id.into();
     line()
+        .debug_selector(|| id.to_string())
         .id(id)
         .role(Role::Button)
         .cursor_pointer()

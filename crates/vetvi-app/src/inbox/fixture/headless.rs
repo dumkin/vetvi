@@ -1,0 +1,160 @@
+use super::{GITHUB, GITLAB, account};
+use crate::Vetvi;
+use crate::inbox::{Action, Section};
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{base::Root, test::TestWindowExt};
+use vetvi_forge::{Kind, Provider, Remote};
+
+struct Screen {
+    app: Entity<Vetvi>,
+    cx: VisualTestContext,
+}
+
+impl Screen {
+    fn new(cx: &mut TestAppContext, width: f32) -> Self {
+        cx.update(gpui_kit::init);
+        let mut app = None;
+        let handle = cx.open_window(size(px(width), px(800.)), |w, cx| {
+            let ui = cx.new(|cx| {
+                let db = crate::Profile::open(None).unwrap();
+                let mut ui = Vetvi::new(db, None, String::new(), None, None, w, cx);
+                ui.t.key = "simulated".to_owned();
+                ui.t.path = "Atlas".into();
+                ui.db.remember(&ui.t.path, &ui.t.key).unwrap();
+                for (provider, host, name) in [
+                    (Provider::GitLab, GITLAB, "mirror"),
+                    (Provider::GitHub, GITHUB, "origin"),
+                ] {
+                    ui.accounts.attach_fixture(account(provider, host).unwrap());
+                    ui.t.hosts
+                        .push(Remote::parse(name, &format!("git@{host}:team/atlas.git")).unwrap());
+                }
+                ui
+            });
+            app = Some(ui.clone());
+            Root::new(ui, w, cx)
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_accessibility_activation();
+        let mut test = Self {
+            app: app.unwrap(),
+            cx,
+        };
+        test.cx
+            .update(|w, cx| test.app.update(cx, |s, cx| s.refresh_sources(w, cx)));
+        test.flush();
+        test
+    }
+    fn flush(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update(|w, cx| w.render_frame(cx));
+    }
+    fn read<T>(&mut self, read: impl FnOnce(&Vetvi) -> T) -> T {
+        self.cx.update(|_, cx| read(self.app.read(cx)))
+    }
+    fn click(&mut self, selector: &'static str) {
+        let bounds = self
+            .cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Missing button: {selector}"));
+        self.cx.simulate_click(bounds.center(), Default::default());
+        self.flush();
+    }
+    fn action(&mut self, action: Action) {
+        self.cx
+            .update(|w, cx| self.app.update(cx, |s, cx| s.inbox_action(action, w, cx)));
+        self.flush();
+    }
+}
+
+#[gpui::test]
+fn review_from_sidebar_through_files_and_drafts_on_both_hosts(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 980.);
+    ui.read(|s| {
+        assert_eq!(s.active_source().unwrap().remote, "origin");
+        assert_eq!(s.desk().unwrap().list(Kind::Request).items.len(), 3);
+        let issues = s.desk().unwrap().list(Kind::Issue);
+        assert_eq!(
+            issues.items.len(),
+            2,
+            "{:?} {:?}",
+            issues.error,
+            issues.pending
+        );
+    });
+    ui.click("review-open-0");
+    for provider in [Provider::GitHub, Provider::GitLab] {
+        assert_eq!(
+            ui.read(|s| s.hosted_item().unwrap().ticket.provider()),
+            provider
+        );
+        ui.click("review-section-1");
+        ui.read(|s| {
+            let r = s.hosted_item().unwrap();
+            assert_eq!(r.section, Section::Files);
+            assert_eq!(r.files.items.len(), 3);
+            assert_eq!(r.discussion.data.open_threads(), 1);
+            assert_eq!(r.files.viewed_count(), 0);
+            assert!(s.paper().is_none_or(|p| p.review.comments.is_empty()));
+        });
+        ui.click("line-note-5");
+        ui.cx.simulate_input("What happens if the refresh fails?");
+        ui.click("save-line");
+        assert_eq!(ui.read(|s| s.paper().unwrap().review.comments.len()), 1);
+        ui.click("finish-review");
+        ui.cx.simulate_keystrokes("escape");
+        ui.flush();
+        ui.click("viewed-file-0");
+        assert_eq!(
+            ui.read(|s| s.hosted_item().unwrap().files.viewed_count()),
+            1
+        );
+        ui.action(Action::Show(Section::Overview));
+        if provider == Provider::GitHub {
+            let other = ui.read(|s| s.hub.sources[1].clone());
+            ui.action(Action::Source(other));
+        } else {
+            submit_draft(&mut ui);
+        }
+    }
+    let other = ui.read(|s| s.hub.sources[1].clone());
+    ui.action(Action::Source(other));
+    assert_eq!(ui.read(|s| s.paper().unwrap().review.comments.len()), 1);
+    submit_draft(&mut ui);
+    ui.click("review-tab-1");
+    assert_eq!(
+        ui.read(|s| s.hosted_item().unwrap().ticket.kind()),
+        Kind::Issue
+    );
+    ui.click("leave-comment");
+    ui.cx
+        .simulate_input("A note on the issue, not the request.");
+    ui.click("publish-feedback");
+    assert_eq!(
+        ui.read(|s| s.paper().unwrap().success.clone()).as_deref(),
+        Some("Comment posted")
+    );
+}
+
+fn submit_draft(ui: &mut Screen) {
+    ui.click("finish-review");
+    ui.cx.simulate_input("Please cover the error path.");
+    ui.click("publish-feedback");
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert!(p.success.is_some(), "{:?}", p.error);
+        assert!(p.review.comments.is_empty() && p.editor.is_none() && p.pending.is_none());
+    });
+}
+
+#[gpui::test]
+fn review_sections_and_settings_fit_a_narrow_window(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 960.);
+    ui.click("review-open-0");
+    ui.click("review-section-2");
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().commits.data.len(), 1));
+    ui.click("review-section-3");
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().checks.data.items.len(), 1));
+    ui.click("Integrations");
+    ui.read(|s| assert!(s.settings.is_some()));
+}

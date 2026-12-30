@@ -5,6 +5,8 @@ use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
 mod feedback;
 mod files;
+#[cfg(all(test, any(debug_assertions, windows)))]
+mod fixture;
 pub use feedback::{Feedback, Paper, Target};
 mod reader;
 pub use files::{FileAction, FileRow, Files};
@@ -26,8 +28,9 @@ pub struct Source {
 impl Source {
     pub fn label(&self) -> String {
         format!(
-            "{} · {} · {}",
+            "{} · {} · {} · {}",
             self.remote,
+            self.space.project.server().host(),
             self.space.project.path(),
             self.login
                 .as_ref()

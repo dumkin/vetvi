@@ -1,0 +1,225 @@
+//! Offline UI tests. Both hosts are simulated, even when running the
+//! interactive smoke test in a native window. No external accounts or tokens.
+use anyhow::Result;
+#[cfg(debug_assertions)]
+mod headless;
+use serde_json::{Value, json};
+use vetvi_forge::{Provider, Server, Session};
+
+const GITHUB: &str = "hub.example.test";
+const GITLAB: &str = "lab.example.test";
+
+fn card(number: u64, title: &str, author: &str) -> Value {
+    let description = "Keep the last successful response while the next request is in flight.\n\nIncludes a regression test for expired entries and a small documentation update.";
+    json!({
+        "number":number,"iid":number,"title":title,"body":description,"description":description,
+        "user":{"login":author},"author":{"username":author},"labels":["cache","performance"],
+        "requested_reviewers":[{"login":"casey"}],"reviewers":[{"username":"casey"}],
+        "state":"open","comments":2,"user_notes_count":2,"changed_files":3,"draft":number==93,
+        "updated_at":"2026-12-28T09:21:01Z","additions":5,"deletions":1,"commits":1,
+        "head":{"ref":"feature/refresh","sha":"a".repeat(40)},"base":{"ref":"main","sha":"b".repeat(40)},
+        "diff_refs":{"base_sha":"c".repeat(40),"start_sha":"b".repeat(40),"head_sha":"a".repeat(40)},
+        "source_branch":"feature/refresh","target_branch":"main"
+    })
+}
+
+fn patches() -> Value {
+    let cache = "@@ -17,5 +17,6 @@ impl Cache {\n     fn get(&self, id: &str) -> Option<&Entry> {\n-        self.entries.get(id).filter(|entry| entry.fresh())\n+        // An expired entry is still available while we refresh it.\n+        self.entries.get(id)\n     }\n \n     fn refresh(&mut self) {";
+    let test = "@@ -0,0 +1,3 @@\n+fn retains_expired() {\n+    assert!(expired().get(\"atlas\").is_some());\n+}";
+    let doc = "@@ -1,1 +1,2 @@\n # Atlas\n+Cached results remain visible during a refresh.";
+    Value::Array(
+        [
+            ("src/cache.rs", cache, 1, 2),
+            ("tests/cache.rs", test, 0, 3),
+            ("README.md", doc, 0, 1),
+        ]
+        .into_iter()
+        .map(|(path, patch, deleted, added)| {
+            json!({
+              "filename":path,"old_path":path,"new_path":path,"patch":patch,"diff":patch,
+              "additions":added,"deletions":deleted,"new_file":path.starts_with("tests"),
+              "status":if path.starts_with("tests") {"added"} else {"modified"}
+            })
+        })
+        .collect(),
+    )
+}
+
+fn account(provider: Provider, host: &str) -> Result<Session> {
+    Session::simulated(Server::new(provider, host)?, move |method, url, payload| {
+        let path = url.path();
+        let segment = path.rsplit('/').next().unwrap();
+        let issues =
+            path.contains("/issues") && !url.query().unwrap_or_default().contains("is%3Apr");
+        let mut cards = if issues {
+            vec![
+                card(31, "Old data disappears during a refresh", "jay"),
+                card(22, "Cache size limit is not documented", "alex"),
+            ]
+        } else {
+            vec![
+                card(102, "Keep cached results available during refresh", "alex"),
+                card(
+                    99,
+                    "Reduce redundant reads when switching projects",
+                    "river",
+                ),
+                card(93, "Track pending requests by source", "jay"),
+            ]
+        };
+        for item in &mut cards {
+            item["repository_url"] = json!(format!("https://{GITHUB}/api/v3/repos/team/atlas"));
+            if issues {
+                for prop in [
+                    "head",
+                    "base",
+                    "source_branch",
+                    "target_branch",
+                    "reviewers",
+                    "requested_reviewers",
+                ] {
+                    item[prop] = Value::Null;
+                }
+                item["assignees"] = json!([{"login":"casey"}]);
+            } else {
+                item["pull_request"] = json!({});
+            }
+        }
+        let note = json!({"id":17,"node_id":"N1","body":"Could we also cover a failed refresh?",
+           "user":{"login":"river"},"author":{"username":"river"},"path":"src/cache.rs","side":"RIGHT","line":19,
+           "created_at":"2026-12-28T10:17:30Z","resolvable":true,"resolved":false,
+           "position":{"new_path":"src/cache.rs","new_line":19}});
+        let data = match segment {
+            "user" => json!({"login":"casey","id":51}),
+            "graphql"
+                if payload.as_ref().is_some_and(|v| {
+                    v["query"].as_str().unwrap_or("").contains("reviewThreads")
+                }) =>
+            {
+                json!({"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+                {"id":"R1","viewerCanReply":true,"viewerCanResolve":true,"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"id":"N1"}]}}
+                ]}}}}})
+            }
+            _ if method != "GET" => json!({"id":65,"state":"COMMENTED"}),
+            "pulls" | "merge_requests" => json!(cards),
+            "issues" if path.contains("/search/") => {
+                json!({"items":cards,"total_count":cards.len()})
+            }
+            "issues" => json!(cards),
+            "comments" if !issues => json!([note]),
+            "comments" | "reviews" | "notes" => json!([]),
+            "discussions" if issues => json!([]),
+            "discussions" => json!([{"id":"thread","notes":[note]}]),
+            "files" | "diffs" => patches(),
+            "check-runs" => {
+                json!({"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]})
+            }
+            "status" => json!({"statuses":[]}),
+            "commits" => {
+                json!([{"id":"a".repeat(40),"sha":"a".repeat(40),"author_name":"Alex","title":"Refresh in place",
+                "commit":{"message":"Refresh in place","author":{"name":"Alex"}}}])
+            }
+            _ => cards
+                .into_iter()
+                .find(|item| item["number"].as_u64() == segment.parse().ok())
+                .ok_or_else(|| anyhow::anyhow!("Unhandled fixture route: {path}"))?,
+        };
+        Ok((data, false))
+    })
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "opens the offline review workspace in a native window"]
+fn review_window() -> Result<()> {
+    use anyhow::ensure;
+    use gpui::{Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Atlas");
+    std::fs::create_dir(&path)?;
+    let git = |args: &[&str]| -> Result<()> {
+        let result = std::process::Command::new("git")
+            .current_dir(&path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .args(args)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    };
+    git(&["init", "-b", "main"])?;
+    std::fs::write(path.join("README.md"), "# Atlas\n")?;
+    git(&["add", "README.md"])?;
+    git(&[
+        "-c",
+        "user.name=Casey",
+        "-c",
+        "user.email=casey@example.test",
+        "commit",
+        "-m",
+        "Document the cache",
+    ])?;
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        &format!("https://{GITHUB}/team/atlas.git"),
+    ])?;
+    git(&[
+        "remote",
+        "add",
+        "mirror",
+        &format!("git@{GITLAB}:team/atlas.git"),
+    ])?;
+    std::fs::write(path.join("README.md"), "# Atlas\n\nBuild from source.\n")?;
+    let loc = vetvi_git::read::locate(&path)?;
+    let db = crate::Profile::open(None)?;
+    db.remember(&loc.root, &crate::profile::identity(&loc)?)?;
+    db.set("theme", "dark")?;
+    let github = account(Provider::GitHub, GITHUB)?;
+    let gitlab = account(Provider::GitLab, GITLAB)?;
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let width = std::env::var("VETVI_TEST_WIDTH")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1280.);
+            let bounds = Bounds::centered(None, size(px(width), px(800.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(960.), px(600.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Offline review".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                cx,
+                move |w, cx| {
+                    cx.new(|cx| {
+                        let mut ui =
+                            crate::Vetvi::new(db, Some(path), String::new(), None, None, w, cx);
+                        ui.accounts.attach_fixture(github);
+                        ui.accounts.attach_fixture(gitlab);
+                        ui
+                    })
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+    Ok(())
+}
