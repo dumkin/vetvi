@@ -69,7 +69,7 @@ Use the book button beside **Path / Tree** or press **Alt+A** to start **Continu
 - **]** and **[** jump between hunks across files. They skip folded files and pause on a file without a text diff so you can still review an image or a rename.
 - In a working tree, **S** stages the file at its heading or the current hunk in a text patch. **U** unstages it. Use **X** or **Shift+X** for the entire file from any row. Hover over a changed line to act on just that line or choose **−1 +1** for a replacement. Partial actions require a complete text preview with whitespace visible.
 - Click a line or press **Enter** to inspect it in the regular reader, including split view, image comparison and staging tools. **Esc** returns to the list, then closes it. **Alt+A** switches between the current file and the list.
-- A line opens at its previous position only if the patch is still the same. If the working tree changes, reload it before continuing.
+- Switch worktrees with **Alt+Q** or navigate with **Back / Forward** to return to a continuous review. Vetvi checks the file, side, and patch before restoring the row. A changed patch opens at the file heading. A file opened from the list keeps its **Esc** route back to the list.
 
 ## Compare images
 

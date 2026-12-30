@@ -100,12 +100,16 @@ impl Visits {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Reading {
-    #[default]
-    Standard,
-    Continuous,
-    FromList,
+/// Existing profile entries contain an untagged single-file Position.
+/// A list's detail view carries both destinations for a subsequent Escape.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum Reading {
+    List {
+        continuous: continuous::Spot,
+        detail: Option<Box<Position>>,
+    },
+    File(Box<Position>),
 }
 
 pub struct Visit {
@@ -120,9 +124,8 @@ pub struct Visit {
     version: String,
     raw_path: Option<Vec<u8>>,
     filter: progress::Filter,
-    reading: Reading,
+    reading: Option<Reading>,
     focus: Focus,
-    position: Option<Position>,
 }
 
 impl Visit {
@@ -140,7 +143,7 @@ impl Visit {
         };
         let mut label = format!("{} · {place}", name(&self.root));
         if let Some(item) = &self.item
-            && (self.position.is_some() || self.focus == Focus::Files)
+            && (self.reading.is_some() || self.focus == Focus::Files)
         {
             label.push_str(match item.mode {
                 Some(Mode::Staged) => " · Staged · ",
@@ -382,6 +385,28 @@ impl Vetvi {
     pub fn reader_position(&self) -> Option<Position> {
         Position::capture(&self.t, self.split, self.ignore, self.wrap)
     }
+
+    pub fn reading(&self) -> Option<Reading> {
+        let t = &self.t;
+        if t.viewing
+            && let Some(list) = &t.reader.continuous
+        {
+            return Some(Reading::List {
+                continuous: list.spot(self.ignore, t.focus == Focus::Files),
+                detail: None,
+            });
+        }
+        let detail = Box::new(self.reader_position()?);
+        if let Some(list) = &t.reader.return_list
+            && list.sections[list.current].file == t.file
+        {
+            return Some(Reading::List {
+                continuous: list.spot(self.ignore, false),
+                detail: Some(detail),
+            });
+        }
+        Some(Reading::File(detail))
+    }
     pub(crate) fn visit(&self) -> Visit {
         let t = &self.t;
         Visit {
@@ -398,16 +423,9 @@ impl Vetvi {
             item: t.item().cloned(),
             raw_path: t.status_file().map(|f| f.raw_path.clone()),
             filter: t.progress.filter,
-            reading: if t.viewing && t.reader.continuous.is_some() {
-                Reading::Continuous
-            } else if t.viewing && t.reader.return_list.is_some() {
-                Reading::FromList
-            } else {
-                Reading::Standard
-            },
+            reading: self.reading(),
             version: self.mark_id(t.file),
             focus: t.focus,
-            position: self.reader_position(),
         }
     }
 
@@ -587,15 +605,48 @@ impl Vetvi {
             self.t.build_files(self.tree);
         }
         self.t.show_file(self.tree);
-        if point.reading == Reading::Continuous {
-            self.start_list(w, cx);
-        } else if let Some(pos) = point.position {
-            self.reopen_at(i, pos, w, cx);
-            if point.reading == Reading::FromList && self.t.viewing && self.t.can_read_list() {
-                self.t.reader.return_list = self.fresh_list();
-            }
+        if let Some(reading) = point.reading {
+            self.reopen_reading(i, reading, w, cx);
             if point.focus == Focus::Files {
                 self.t.focus = Focus::Files;
+            }
+        }
+    }
+
+    pub fn reopen_reading(
+        &mut self,
+        i: usize,
+        saved: Reading,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match saved {
+            Reading::File(pos) => self.reopen_at(i, *pos, w, cx),
+            Reading::List { continuous, detail } => {
+                if self.t.file != i || !self.t.can_read_list() || !self.t.file_visible(i) {
+                    return;
+                }
+                let Some(mut list) = self.fresh_list() else {
+                    return;
+                };
+                // A filter or mode change can drop this file. Don't fall
+                // back to attaching a bookmark to the first available path.
+                if list.sections[list.current].file != i {
+                    return;
+                }
+                list.resume(continuous);
+                if let Some(pos) = detail {
+                    self.reopen_at(i, *pos, w, cx);
+                    if self.t.viewing {
+                        self.t.reader.return_list = Some(list);
+                    }
+                } else {
+                    self.ignore = continuous.ignore;
+                    self.display_list(list, w, cx);
+                    if continuous.files {
+                        self.t.focus = Focus::Files;
+                    }
+                }
             }
         }
     }
@@ -691,9 +742,8 @@ mod tests {
             version: String::new(),
             raw_path: Some(b"a.txt".to_vec()),
             filter: Default::default(),
-            reading: Default::default(),
+            reading: None,
             focus: super::Focus::Files,
-            position: None,
         }
     }
 
@@ -859,6 +909,10 @@ mod tests {
             full: Some(caret),
         });
         let saved = super::Position::capture(&tab, false, true, false).unwrap();
+        let legacy = serde_json::to_string(&saved).unwrap();
+        let restored = serde_json::from_str::<super::Reading>(&legacy).unwrap();
+        assert!(matches!(&restored, super::Reading::File(_)));
+        assert_eq!(serde_json::to_string(&restored).unwrap(), legacy);
         assert_eq!(saved.full.unwrap().cursor, 81);
         assert_eq!(saved.patch.cursor, 1);
         assert!(saved.authors && saved.split && saved.wrap && !saved.ignore);

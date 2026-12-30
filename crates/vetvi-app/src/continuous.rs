@@ -192,6 +192,18 @@ pub struct Section {
     height: usize,
 }
 
+/// A location inside one file. Its caller verifies the worktree, path and
+/// side first. No preview bytes or editable selection leave the reader.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Spot {
+    digest: Option<[u8; 32]>,
+    offset: usize,
+    slot: usize,
+    collapsed: bool,
+    pub ignore: bool,
+    pub files: bool,
+}
+
 pub struct List {
     pub sections: Vec<Section>,
     pub scroll: UniformListScrollHandle,
@@ -202,6 +214,7 @@ pub struct List {
     // Direction and exclusive starting offset for a jump into a cold section.
     // Only the current section can complete the jump.
     pending_hunk: Option<(bool, usize)>,
+    restore: Option<Spot>,
     // A jump near the end can be clamped while pages are placeholders.
     // Keep its requested screen row until the list fills or the user scrolls.
     jump_slot: Option<usize>,
@@ -238,6 +251,7 @@ impl List {
             row_height: 0.,
             pending: None,
             pending_hunk: None,
+            restore: None,
             jump_slot: None,
             lru: VecDeque::new(),
             bytes: 0,
@@ -281,6 +295,30 @@ impl List {
             .then(|| cursor - self.viewport.start)
     }
 
+    pub fn spot(&self, ignore: bool, files: bool) -> Spot {
+        let section = &self.sections[self.current];
+        self.restore.unwrap_or(Spot {
+            digest: section.page.as_ref().map(|p| p.digest),
+            offset: self.offset,
+            slot: self.visible_slot().unwrap_or(0),
+            collapsed: section.collapsed,
+            ignore,
+            files,
+        })
+    }
+
+    // Until the fresh page arrives the cursor stays on the confirmed file
+    // heading. Never interpret a saved offset as an action on unseen code.
+    pub fn resume(&mut self, spot: Spot) {
+        if spot.collapsed {
+            self.sections[self.current].collapsed = true;
+            self.resize(self.current, 1);
+            self.align(spot.slot.min(256));
+        } else if spot.digest.is_some() {
+            self.restore = Some(spot);
+        }
+    }
+
     /// Keep only geometry across a status refresh. Even a matching path and
     /// status can contain new bytes, so every preview must be read again.
     fn restore_layout(&mut self, old: &List, map: impl Fn(usize) -> Option<usize>) {
@@ -313,6 +351,7 @@ impl List {
 
     fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
         self.pending_hunk = None;
+        self.restore = None;
         self.current = i;
         self.offset = if self.sections[i].collapsed {
             0
@@ -329,6 +368,7 @@ impl List {
     }
 
     pub(super) fn step_hunk(&mut self, forward: bool) -> usize {
+        self.restore = None;
         let section = &self.sections[self.current];
         if !section.collapsed && (forward || self.offset > 1) {
             let Some(page) = &section.page else {
@@ -460,8 +500,10 @@ impl List {
         }
     }
 
-    fn install(&mut self, i: usize, page: Page) {
+    fn install(&mut self, i: usize, page: Page) -> bool {
         self.pending = None;
+        let mut changed_since_visit = false;
+        let digest = page.digest;
         let size = page.bytes;
         let height = page.rows();
         let item = &mut self.sections[i];
@@ -470,6 +512,17 @@ impl List {
         item.height = height;
         if !item.collapsed {
             self.resize(i, height);
+        }
+        if i == self.current
+            && let Some(spot) = self.restore.take()
+        {
+            if spot.digest == Some(digest) && spot.offset < height {
+                self.offset = spot.offset;
+                self.align(spot.slot.min(256));
+            } else {
+                changed_since_visit = true;
+                self.align(0);
+            }
         }
         if i == self.current
             && let Some((forward, from)) = self.pending_hunk.take()
@@ -499,6 +552,7 @@ impl List {
                 self.bytes -= page.bytes;
             }
         }
+        changed_since_visit
     }
 }
 
@@ -629,7 +683,7 @@ impl Vetvi {
         }
     }
 
-    fn display_list(&mut self, mut list: List, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn display_list(&mut self, mut list: List, w: &mut Window, cx: &mut Context<Self>) {
         let refreshing = self.t.reader.continuous.is_some();
         self.leave_file_view();
         self.next_patch();
@@ -685,6 +739,7 @@ impl Vetvi {
             let (i, offset) = list.locate(range.start);
             list.jump_slot = None;
             list.pending_hunk = None;
+            list.restore = None;
             list.current = i;
             list.offset = offset;
             let file = list.sections[i].file;
@@ -813,7 +868,10 @@ impl Vetvi {
                         "review_file"
                     });
                     for (i, page) in group.into_iter().zip(pages) {
-                        list.install(i, page);
+                        if list.install(i, page) {
+                            s.message =
+                                "The preview changed. Review this file from the beginning.".into();
+                        }
                     }
                 }
             },
@@ -928,6 +986,7 @@ impl Vetvi {
         list.offset = offset;
         list.jump_slot = None;
         list.pending_hunk = None;
+        list.restore = None;
         let list = self.t.reader.continuous.take();
         self.open_file(file, w, cx);
         if self.t.viewing {
@@ -1020,6 +1079,48 @@ mod tests {
         list.offset = 6;
         t.reader.continuous = Some(list);
         t
+    }
+
+    #[test]
+    fn restore_waits_for_the_same_preview_and_survives_another_early_switch() {
+        let page = || Page::prepare(patch(EDIT), file(), false);
+        let mut before = List::new(vec![2, 3, 0], 3).unwrap();
+        before.install(1, page());
+        before.go(1, 5, ScrollStrategy::Nearest);
+        before.viewport = 4..10;
+        let saved = crate::visits::Reading::List {
+            continuous: before.spot(false, true),
+            detail: None,
+        };
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(!json.contains("lib/code") && !json.contains("@@"));
+        let crate::visits::Reading::List {
+            continuous: spot, ..
+        } = serde_json::from_str(&json).unwrap()
+        else {
+            panic!("expected a list position")
+        };
+        let mut cold = List::new(vec![3, 0], 3).unwrap();
+        cold.resume(spot);
+        assert_eq!(cold.offset, 0);
+        assert!(cold.sections[0].page.is_none());
+        assert_eq!(cold.spot(true, false).offset, 5);
+        assert!(!cold.install(1, page()));
+        assert_eq!(cold.offset, 0);
+        assert!(!cold.install(0, page()));
+        assert_eq!((cold.offset, cold.jump_slot), (5, Some(3)));
+        let mut edited = List::new(vec![3], 3).unwrap();
+        edited.resume(spot);
+        assert!(edited.install(
+            0,
+            Page::prepare(patch(&EDIT.replace("+d", "+e")), file(), false)
+        ));
+        assert_eq!(edited.offset, 0);
+        let mut moved = List::new(vec![3], 3).unwrap();
+        moved.resume(spot);
+        moved.go(0, 1, ScrollStrategy::Nearest);
+        assert!(!moved.install(0, page()));
+        assert_eq!(moved.offset, 1);
     }
 
     #[test]

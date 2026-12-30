@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 pub struct Working {
     checkout: [u8; 32],
     file: [u8; 32],
-    reader: Option<visits::Position>,
+    reader: Option<visits::Reading>,
     /// A few inert display rows for the in-memory tab only. No text in the profile.
     #[serde(skip)]
     pub excerpt: Option<Arc<view::Excerpt>>,
@@ -42,7 +42,7 @@ impl Working {
             .flatten()
     }
 
-    fn capture(t: &Tab, reader: impl FnOnce() -> Option<visits::Position>) -> Option<Self> {
+    fn capture(t: &Tab, reader: impl FnOnce() -> Option<visits::Reading>) -> Option<Self> {
         if !t.working || t.collision || t.linked.is_some() {
             return None;
         }
@@ -66,7 +66,7 @@ impl Vetvi {
         if self.t.key.is_empty() {
             return;
         }
-        let mut book = Working::capture(&self.t, || self.reader_position());
+        let mut book = Working::capture(&self.t, || self.reading());
         if let Some(book) = &mut book
             && book.reader.is_some()
             && self.t.viewing
@@ -110,7 +110,7 @@ impl Vetvi {
             self.t.file = i;
             self.t.show_file(self.tree);
             if let Some(pos) = book.reader {
-                self.reopen_at(i, pos, w, cx);
+                self.reopen_reading(i, pos, w, cx);
                 if self.t.viewing && self.t.reader.restore.is_some() {
                     self.t.reader.excerpt = book.excerpt;
                 }
@@ -257,9 +257,7 @@ impl Vetvi {
             viewed: self.t.viewing,
             right: original.map_or(self.t.right, |v| v.right),
             cursor: original.map_or(self.t.cursor, |v| v.cursor),
-            reader: self
-                .reader_position()
-                .and_then(|p| serde_json::to_string(&p).ok()),
+            reader: self.reading().and_then(|p| serde_json::to_string(&p).ok()),
         };
         let value = state.encode();
         if !matches!(c.request, Review::Commit { .. }) {
@@ -342,7 +340,7 @@ impl Vetvi {
                     && let Some(reader) = book.reader
                     && let Ok(pos) = serde_json::from_str(&reader)
                 {
-                    self.reopen_at(i, pos, w, cx);
+                    self.reopen_reading(i, pos, w, cx);
                     return;
                 }
                 self.open_file(i, w, cx);
