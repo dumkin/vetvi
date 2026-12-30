@@ -84,6 +84,7 @@ pub(crate) fn arrange(title: &str, items: &mut [(String, Action)]) -> usize {
 
 fn group(action: &Action) -> usize {
     match action {
+        Action::EditReview(edit) if edit.discards() => 3,
         Action::Stash(
             _,
             _,

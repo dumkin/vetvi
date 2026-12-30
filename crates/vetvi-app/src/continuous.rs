@@ -1592,7 +1592,10 @@ mod tests {
     fn inline_edits_bind_the_exact_second_hunk_and_side() {
         for staged in [false, true] {
             let tab = editing(staged, Page::build(patch(EDIT), file(), false, true));
-            assert_eq!(tab.patch_commands(false, false).len(), 4);
+            assert_eq!(
+                tab.patch_commands(false, false).len(),
+                if staged { 4 } else { 5 }
+            );
             for (scope, expected) in [
                 (Scope::Hunk, vec![]),
                 (Scope::Replacement, vec![1, 2]),
@@ -1625,6 +1628,49 @@ mod tests {
             assert!(tab.review_edit(0, 4, Scope::Line, false).is_none());
             assert!(tab.review_edit(0, 0, Scope::Hunk, false).is_none());
         }
+    }
+
+    #[test]
+    fn discard_targets_require_an_unstaged_verified_preview_and_preserve_partial_scope() {
+        let make = |staged| editing(staged, Page::build(patch(EDIT), file(), false, true));
+        let mut t = make(false);
+        assert!(t.review_command("Discard", false).is_none());
+        assert!(t.review_command("Discard hunk", true).is_none());
+        let whole = t.review_command("Discard hunk", false).unwrap();
+        assert!(whole.discards());
+        let Op::Partial { chunk, lines } = whole.operation(&t, false).unwrap() else {
+            panic!("expected a single hunk");
+        };
+        assert_eq!(chunk.kind, ChangeKind::Discard);
+        assert_eq!(chunk.text, "@@ -10 +10 @@\n-c\n+d\n");
+        assert!(lines.is_empty());
+        let list = t.reader.continuous.as_mut().unwrap();
+        list.extend_selection(-1);
+        list.extend_selection(1);
+        assert!(t.review_command("Discard hunk", false).is_none());
+        let one = t.review_command("Discard lines", false).unwrap();
+        let Op::Partial { chunk, lines } = one.operation(&t, false).unwrap() else {
+            panic!("expected selected lines");
+        };
+        assert_eq!(chunk.kind, ChangeKind::Discard);
+        assert_eq!(lines, [2]);
+        t.reader.continuous.as_mut().unwrap().select_all();
+        assert!(one.operation(&t, false).is_err());
+        assert!(
+            t.review_command("Discard lines", false)
+                .unwrap()
+                .operation(&t, false)
+                .is_err()
+        );
+        let mut staged = make(true);
+        assert!(staged.review_command("Discard hunk", false).is_none());
+        staged
+            .reader
+            .continuous
+            .as_mut()
+            .unwrap()
+            .extend_selection(-1);
+        assert!(staged.review_command("Discard lines", false).is_none());
     }
 
     #[test]

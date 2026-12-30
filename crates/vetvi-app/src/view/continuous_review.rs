@@ -191,6 +191,11 @@ impl Vetvi {
         let action =
             |target: continuous::Edit, key: &'static str, caption: &'static str, primary: bool| {
                 let title = target.title();
+                let action_color = if target.discards() {
+                    c.red
+                } else {
+                    action_color
+                };
                 let tip = match page.and_then(|p| p.diff.lines.get(offset.checked_sub(1)?)) {
                     Some(line) if line.kind == '@' => {
                         format!("{title} {} · {}", line.hunk + 1, file.path)
@@ -583,7 +588,10 @@ impl Vetvi {
             )
             .children(buttons)
             .when(code.kind == '@', |v| {
-                v.when_some(edit(Scope::Hunk), |v, target| {
+                v.when_some(edit(Scope::DiscardHunk), |v, target| {
+                    v.child(action(target, "discard-hunk", "", false))
+                })
+                .when_some(edit(Scope::Hunk), |v, target| {
                     v.child(action(target, "stage-hunk", "", false))
                 })
             })

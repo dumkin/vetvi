@@ -19,6 +19,8 @@ pub(crate) enum Scope {
     Line,
     Selection,
     Replacement,
+    DiscardHunk,
+    DiscardSelection,
 }
 
 #[derive(Clone)]
@@ -32,8 +34,14 @@ pub(crate) struct Edit {
 }
 
 impl Edit {
+    pub fn discards(&self) -> bool {
+        matches!(self.scope, Scope::DiscardHunk | Scope::DiscardSelection)
+    }
+
     pub fn title(&self) -> &'static str {
         match (self.scope, self.staged) {
+            (Scope::DiscardHunk, _) => "Discard hunk",
+            (Scope::DiscardSelection, _) => "Discard lines",
             (Scope::File, false) => "Stage file",
             (Scope::File, true) => "Unstage file",
             (Scope::Hunk, false) => "Stage hunk",
@@ -95,12 +103,14 @@ impl Edit {
                     .1
                     .to_vec(),
                 Scope::Line => vec![line.offset],
-                Scope::Hunk => vec![],
-                Scope::File | Scope::Selection => unreachable!(),
+                Scope::Hunk | Scope::DiscardHunk => vec![],
+                Scope::File | Scope::Selection | Scope::DiscardSelection => unreachable!(),
             };
             (line.hunk, lines)
         };
-        let kind = if self.staged {
+        let kind = if self.discards() {
+            ChangeKind::Discard
+        } else if self.staged {
             ChangeKind::Unstage
         } else {
             ChangeKind::Stage
@@ -145,7 +155,10 @@ impl Tab {
             {
                 return None;
             }
-            if scope == Scope::Selection {
+            if staged && matches!(scope, Scope::DiscardHunk | Scope::DiscardSelection) {
+                return None;
+            }
+            if matches!(scope, Scope::Selection | Scope::DiscardSelection) {
                 if list.current != i {
                     return None;
                 }
@@ -179,9 +192,15 @@ impl Tab {
             .as_ref()
             .is_some_and(|list| list.selection.is_some())
         {
-            &[Scope::Selection, Scope::File][..]
+            &[Scope::Selection, Scope::File, Scope::DiscardSelection][..]
         } else {
-            &[Scope::Replacement, Scope::Line, Scope::Hunk, Scope::File][..]
+            &[
+                Scope::Replacement,
+                Scope::Line,
+                Scope::Hunk,
+                Scope::File,
+                Scope::DiscardHunk,
+            ][..]
         };
         scopes.iter().copied().filter_map(move |scope| {
             let list = self.reader.continuous.as_ref()?;
@@ -239,7 +258,9 @@ impl Vetvi {
         self.t.focus = Focus::Diff;
         self.t.show_file(self.tree);
         self.focus.focus(w, cx);
-        trace_load("index_click");
+        if !target.discards() {
+            trace_load("index_click");
+        }
         self.plan_action(op, false, w, cx);
     }
 }

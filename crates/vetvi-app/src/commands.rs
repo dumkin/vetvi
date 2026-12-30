@@ -1294,7 +1294,7 @@ impl Vetvi {
             && self.t.focus == Focus::Diff
             && !matches!(k, "Stage all" | "Unstage all")
         {
-            if k.starts_with("Discard") {
+            if k == "Discard" {
                 self.message = "Open the file to review changes before discarding them.".into();
             } else {
                 self.review_file_op(k, w, cx);
