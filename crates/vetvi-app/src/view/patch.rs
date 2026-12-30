@@ -386,23 +386,7 @@ impl Vetvi {
                         s.run("File actions", w, cx);
                     }),
                 )
-                .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
-                    let delta = e.delta.pixel_delta(px(28.));
-                    let dx = if e.modifiers.shift && delta.x == px(0.) {
-                        delta.y
-                    } else {
-                        delta.x
-                    };
-                    if dx != px(0.) && (e.modifiers.shift || dx.abs() > delta.y.abs()) {
-                        let cols = (f32::from(dx.abs()) / (s.font * 0.59)).ceil() as isize;
-                        s.t.pan =
-                            s.t.pan
-                                .saturating_add_signed(if dx > px(0.) { -cols } else { cols })
-                                .min(s.t.reader.limit);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }));
+                .on_scroll(cx.listener(Self::pan_code));
             let (Some(l), Some(idx)) = (l, idx) else {
                 row = row.child(cell);
                 continue;
@@ -823,10 +807,39 @@ impl Vetvi {
                     .collect::<Vec<_>>()
             }),
         );
-        let mut pane =
-            col()
-                .flex_1()
-                .child(controls::list_viewport("code-scroll", rows, &t.code, c));
+        let pane = col()
+            .flex_1()
+            .child(controls::list_viewport("code-scroll", rows, &t.code, c));
+        self.code_track(pane, width, c, cx)
+    }
+
+    pub(super) fn pan_code(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = e.delta.pixel_delta(px(28.));
+        let dx = if e.modifiers.shift && delta.x == px(0.) {
+            delta.y
+        } else {
+            delta.x
+        };
+        if dx != px(0.) && (e.modifiers.shift || dx.abs() > delta.y.abs()) {
+            let cols = (f32::from(dx.abs()) / (self.font * 0.59)).ceil() as isize;
+            self.t.pan = self
+                .t
+                .pan
+                .saturating_add_signed(if dx > px(0.) { -cols } else { cols })
+                .min(self.t.reader.limit);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn code_track(
+        &self,
+        mut pane: Div,
+        width: f32,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Div {
+        let t = &self.t;
         if t.reader.limit > 0 {
             let track = width.max(1.);
             let thumb = (track * (1. - t.reader.limit as f32 / t.reader.columns as f32))
@@ -845,8 +858,13 @@ impl Vetvi {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            let scroll =
+                                s.t.reader
+                                    .continuous
+                                    .as_ref()
+                                    .map_or(&s.t.code, |list| &list.scroll);
                             let x: f32 = (e.position.x
-                                - s.t.code.0.borrow().base_handle.bounds().left())
+                                - scroll.0.borrow().base_handle.bounds().left())
                             .into();
                             if x < pos || x > pos + thumb {
                                 s.t.pan = (((x - thumb / 2.) * scale).round() as usize)

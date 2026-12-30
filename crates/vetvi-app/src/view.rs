@@ -1066,16 +1066,23 @@ impl Vetvi {
         panel
     }
     fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
-        if self.t.reader.continuous.is_some() {
+        let ts = cx.text_system();
+        let advance = ts
+            .em_advance(ts.resolve_font(&font(mono_font())), px(self.font))
+            .map(f32::from)
+            .unwrap_or(self.font * 0.62)
+            .max(1.);
+        let capacity = |area: f32| (area / advance).floor().clamp(1., 1024.) as usize;
+        if let Some(list) = self.t.reader.continuous.as_ref() {
+            let columns = list.columns(self.prefs.tab);
+            self.t.reader.columns = columns;
+            self.t.reader.limit = columns.saturating_sub(capacity(width - 158.));
+            self.t.pan = self.t.pan.min(self.t.reader.limit);
             return self.continuous_view(width, c, cx);
         }
         let show_controls = self.t.show_hunk_controls(self.ignore);
         let reader = &mut self.t.reader;
-        reader.columns = reader.metrics.widths[match self.prefs.tab {
-            2 => 0,
-            8 => 2,
-            _ => 1,
-        }];
+        reader.columns = reader.metrics.width(self.prefs.tab);
         let available = if self.split {
             width / 2. - 84.
         } else {
@@ -1086,13 +1093,7 @@ impl Vetvi {
             0.
         };
         let available = available - authors::width(reader.full.as_ref(), width);
-        let ts = cx.text_system();
-        let advance = ts
-            .em_advance(ts.resolve_font(&font(mono_font())), px(self.font))
-            .map(f32::from)
-            .unwrap_or(self.font * 0.62)
-            .max(1.);
-        let columns = (available / advance).floor().clamp(1., 1024.) as usize;
+        let columns = capacity(available);
         reader.limit = if self.wrap {
             0
         } else {

@@ -60,6 +60,7 @@ impl Heights {
 pub struct Page {
     editing: edit::Editing,
     pub diff: Diff,
+    pub metrics: source::Metrics,
     pub counts: Option<(usize, usize)>,
     pub note: String,
     pub source: Option<String>,
@@ -136,12 +137,22 @@ impl Page {
                 line.text.shrink_to_fit();
             }
         }
+        // Measure after truncation on the preview worker. Painting, resizing
+        // and changing tab width should never rescan the patch on the UI thread.
+        page.metrics = source::Metrics::measure(&page.diff);
         page.bytes = page
             .diff
             .lines
             .iter()
             .map(|line| line.text.capacity() + 224)
             .sum();
+        page.bytes += page.metrics.changes.capacity() * 48
+            + page
+                .metrics
+                .changes
+                .values()
+                .map(|spans| spans.capacity() * size_of::<Range<usize>>())
+                .sum::<usize>();
         if working
             && !ignore
             && !shortened
@@ -226,6 +237,18 @@ impl List {
 
     pub fn cursor(&self) -> usize {
         self.heights.start(self.current) + self.offset
+    }
+
+    // Bound the work by the warm page cache, even for very large commits.
+    pub fn columns(&self, tab: usize) -> usize {
+        self.lru
+            .iter()
+            .map(|&i| &self.sections[i])
+            .filter(|section| !section.collapsed)
+            .filter_map(|section| section.page.as_ref())
+            .map(|page| page.metrics.width(tab))
+            .max()
+            .unwrap_or(0)
     }
 
     fn visible_slot(&self) -> Option<usize> {
@@ -837,7 +860,8 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{
-        CACHE_BYTES, Focus, Heights, Link, List, Mode, Op, Page, Scope, ScrollStrategy, Tab, read,
+        CACHE_BYTES, CACHE_PAGES, Focus, Heights, Link, List, Mode, Op, Page, Scope,
+        ScrollStrategy, Tab, read, source,
     };
     use vetvi_git::ops::ChangeKind;
 
@@ -916,6 +940,27 @@ mod tests {
         list.offset = 6;
         t.reader.continuous = Some(list);
         t
+    }
+
+    #[test]
+    fn horizontal_review_width_respects_tabs_unicode_folds_and_evictions() {
+        let mut list = List::new((0..=CACHE_PAGES).collect(), 0).unwrap();
+        let old = format!("{}\t界old", "x".repeat(121));
+        let new = format!("{}\t界new", "x".repeat(121));
+        let sample = EDIT.replace("-a\n+b", &format!("-{old}\n+{new}"));
+        let page = Page::prepare(patch(&sample), file(), false);
+        assert_eq!(&old[page.metrics.changes[&1][0].clone()], "old");
+        list.install(0, page);
+        for tab in [2, 4, 8] {
+            assert_eq!(list.columns(tab), source::columns(&new, tab));
+        }
+        list.sections[0].collapsed = true;
+        assert_eq!(list.columns(8), 0);
+        list.sections[0].collapsed = false;
+        for i in 1..=CACHE_PAGES {
+            list.install(i, Page::message("Binary file"));
+        }
+        assert_eq!(list.columns(8), 0);
     }
 
     #[test]

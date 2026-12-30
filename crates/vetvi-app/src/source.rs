@@ -513,6 +513,14 @@ pub struct Metrics {
     pub changes: std::collections::HashMap<usize, Vec<Range<usize>>>,
 }
 impl Metrics {
+    pub fn width(&self, tab: usize) -> usize {
+        self.widths[match tab {
+            2 => 0,
+            8 => 2,
+            _ => 1,
+        }]
+    }
+
     pub fn measure(diff: &Diff) -> Self {
         let mut result = Self::default();
         for line in &diff.lines {

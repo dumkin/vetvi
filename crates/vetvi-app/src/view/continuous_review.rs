@@ -90,7 +90,7 @@ impl Vetvi {
                     .collect::<Vec<_>>()
             }),
         );
-        col()
+        let pane = col()
             .flex_1()
             .size_full()
             .overflow_hidden()
@@ -100,7 +100,8 @@ impl Vetvi {
                 rows,
                 &list.scroll,
                 c,
-            ))
+            ));
+        self.code_track(pane, width, c, cx)
     }
 
     fn continuous_row(
@@ -177,6 +178,7 @@ impl Vetvi {
                 v.accessibility_id(format!("continuous.{}.{}", section.file, offset))
             })
             .aria_selected(selected)
+            .on_scroll(cx.listener(Self::pan_code))
             .when(selected && c.focus == Some(Focus::Diff), |v| {
                 v.aria_active_descendant()
             })
@@ -244,10 +246,14 @@ impl Vetvi {
                     v.child(line().text_color(rgb(c.green)).child(icon("check")))
                 })
                 .child(txt(name.clone()).flex_1().font_weight(FontWeight::MEDIUM))
-                .when_some(page.and_then(|p| p.counts), |v, (added, removed)| {
-                    v.child(mono(format!("+{added}")).text_color(rgb(c.green)))
-                        .child(mono(format!("−{removed}")).text_color(rgb(c.red)))
-                })
+                .when_some(
+                    page.and_then(|p| p.counts)
+                        .filter(|counts| *counts != (0, 0)),
+                    |v, (added, removed)| {
+                        v.child(mono(format!("+{added}")).text_color(rgb(c.green)))
+                            .child(mono(format!("−{removed}")).text_color(rgb(c.red)))
+                    },
+                )
                 .when_some(edit(Scope::File), |v, target| {
                     v.child(action(target, "stage-file", "", false))
                 })
@@ -313,7 +319,20 @@ impl Vetvi {
         } else {
             source::body(code)
         };
-        let rendered = source::DisplayLine::new(raw, 0, self.prefs.tab).text;
+        let mut rendered = source::DisplayLine::new(raw, self.t.pan, self.prefs.tab);
+        let text = StyledText::new(std::mem::take(&mut rendered.text));
+        let text = if let Some(changes) = page.and_then(|p| p.metrics.changes.get(&(offset - 1))) {
+            let style = HighlightStyle {
+                background_color: Some(rgb(c.patch_marks(background, color).word).into()),
+                ..Default::default()
+            };
+            text.with_highlights(changes.iter().filter_map(|range| {
+                let shown = rendered.display(range.start)..rendered.display(range.end);
+                (!shown.is_empty()).then_some((shown, style))
+            }))
+        } else {
+            text
+        };
         let (base, buttons) = if let Some(single) = edit(Scope::Line) {
             let group = SharedString::from(format!("review-line-{row}"));
             let pair = edit(Scope::Replacement);
@@ -356,8 +375,13 @@ impl Vetvi {
             .child(label(code.new))
             .child(mono(mark).text_color(rgb(color)).w(px(12.)))
             .child(
-                mono(rendered)
+                div()
+                    .font_family(mono_font())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(text)
                     .text_size(px(self.font))
+                    .min_w_0()
                     .flex_1()
                     .when(code.kind == '@', |v| v.text_color(rgb(c.link))),
             )

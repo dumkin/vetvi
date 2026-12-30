@@ -428,7 +428,7 @@ impl Vetvi {
             match action {
                 Rows { delta, .. } => return self.list_step(delta, false),
                 Activate => return self.inspect_row(None, w, cx),
-                Horizontal { right, .. } => {
+                Horizontal { right, pan: false } => {
                     if let Some(list) = self.t.reader.continuous.as_ref()
                         && list.sections[list.current].collapsed == right
                     {
