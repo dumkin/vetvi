@@ -937,22 +937,28 @@ fn code_cell(
     let mut gutter = line().w(px(26.)).h_full().justify_center();
     if let Some(anchor) = anchor {
         use crate::inbox::{Feedback, Target};
-        let saved = paper.and_then(|p| {
-            p.review
-                .comments
-                .iter()
-                .find(|d| d.anchor.matches(file, code))
-        });
+        let saved = paper.and_then(|p| p.at_line(file, code));
         let anchor = saved
             .map(|d| d.anchor.clone())
             .or_else(|| f.selected_anchor().filter(|a| a.matches(file, code)))
             .unwrap_or(anchor);
-        let saved = saved.is_some();
-        let label = if saved {
-            "Edit draft · C"
+        let label = if let Some(note) = saved {
+            let body = paper
+                .and_then(|p| p.unsaved_edit(note))
+                .unwrap_or(&note.body);
+            let preview = body
+                .trim_start()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(90)
+                .collect::<String>();
+            format!("Edit draft · C    {preview}")
         } else {
-            "Comment on line · C"
+            "Comment on line · C".into()
         };
+        let saved = saved.is_some();
         let a = Do::Feedback(Feedback::Begin(Target::Inline(anchor)));
         gutter = gutter.child(
             control(

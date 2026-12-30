@@ -4,6 +4,64 @@ use super::*;
 use source::{Selection, Site};
 
 impl Files {
+    pub(in crate::inbox) fn locate_draft(&mut self, anchor: &vetvi_forge::Anchor) {
+        self.thread = None;
+        self.seek = None;
+        self.reveal_hit = false;
+        self.draft_target = Some(anchor.clone());
+        if let Some(i) = self
+            .items
+            .iter()
+            .position(|file| file.rows_for(anchor).is_some())
+            && self.collapsed.remove(&i)
+        {
+            self.invalidate();
+        }
+        if self.layout.is_some() {
+            self.reveal_draft();
+        }
+    }
+
+    // Restored reviews can refer to a later page. Revisit the target as
+    // pages arrive, without selecting a nearby line in a truncated patch.
+    pub(super) fn reveal_draft(&mut self) {
+        let Some(anchor) = self.draft_target.as_ref() else {
+            return;
+        };
+        let Some((file, range)) = self
+            .items
+            .iter()
+            .enumerate()
+            .find_map(|(i, file)| file.rows_for(anchor).map(|r| (i, r)))
+        else {
+            if self.load.page > 0 && !self.load.more {
+                self.draft_target = None;
+            }
+            return;
+        };
+        let right = anchor.new_line().is_some();
+        let start = self.headers[file];
+        let end = self
+            .headers
+            .get(file + 1)
+            .copied()
+            .unwrap_or(self.rows.len());
+        let last = range.end - 1;
+        self.draft_target = None;
+        if let Some(offset) = self.rows[start..end]
+            .iter()
+            .position(|r| r.piece(right).is_some_and(|p| p.line == last))
+        {
+            self.focus_left = !right;
+            self.select(start + offset, ScrollStrategy::Nearest);
+            if range.len() > 1 {
+                let mut selection = Selection::lines(range.start, last, right);
+                selection.only_side = self.split.then_some(right);
+                self.text = Some((file, selection));
+            }
+        }
+    }
+
     /// Return the inclusive lines implied by the selection. Ending at byte
     /// zero of a following line must not include that line in a suggestion.
     pub fn selected_anchor(&self) -> Option<vetvi_forge::Anchor> {

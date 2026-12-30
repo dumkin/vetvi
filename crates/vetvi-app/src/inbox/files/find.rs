@@ -113,6 +113,7 @@ impl Files {
             return;
         };
         self.seek = None;
+        self.draft_target = None;
         if self.collapsed.remove(&hit.file) {
             self.invalidate();
         }

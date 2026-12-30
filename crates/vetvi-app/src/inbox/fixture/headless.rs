@@ -92,6 +92,33 @@ fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut Te
             assert!(!note.body.contains("self.entries"));
             assert_eq!(note.body.contains(":-1+0"), host == Provider::GitLab);
         });
+        ui.click("review-line-5");
+        ui.press("c");
+        ui.flush();
+        ui.read(|s| {
+            let p = s.paper().unwrap();
+            let f = &s.hosted_item().unwrap().files;
+            let note = &p.review.comments[0];
+            assert_eq!(
+                p.queued(&p.editor.as_ref().unwrap().target)
+                    .map(|n| &n.anchor),
+                Some(&note.anchor)
+            );
+            assert_eq!(f.selected_anchor().as_ref(), Some(&note.anchor));
+        });
+        ui.press("escape");
+        ui.action(Action::Files(crate::inbox::FileAction::Collapse(0)));
+        ui.action(Action::Show(Section::Overview));
+        ui.click("finish-review");
+        ui.click("edit-note-0");
+        ui.read(|s| {
+            let r = s.hosted_item().unwrap();
+            assert_eq!(r.section, Section::Files);
+            assert_eq!(r.files.selection, 5);
+            assert!(!r.files.collapsed.contains(&0));
+            assert_eq!(r.files.selected_anchor().unwrap().line_count(), 2);
+        });
+        ui.press("escape");
         if host == Provider::GitHub {
             ui.action(Action::Show(Section::Overview));
             let other = ui.read(|s| s.hub.sources[1].clone());
@@ -394,6 +421,40 @@ fn view_code_reaches_a_later_page_and_reopens_folded_files(cx: &mut TestAppConte
         assert_eq!(f.active(), 40);
         assert_eq!(f.thread, Some(0));
         assert!(!f.collapsed.contains(&40));
+    });
+    let anchor = ui.read(|s| {
+        s.hosted_item().unwrap().files.items[40]
+            .range_anchor(3..5)
+            .unwrap()
+    });
+    ui.action(Action::Feedback(crate::inbox::Feedback::Begin(
+        crate::inbox::Target::Inline(anchor.clone()),
+    )));
+    ui.cx.simulate_input("Please simplify");
+    ui.click("save-line");
+    ui.action(Action::Show(Section::Overview));
+    // Simulate restoring the local drafts without a cached diff.
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, _| {
+            s.hosted_item_mut().unwrap().files = Default::default();
+        })
+    });
+    ui.click("finish-review");
+    ui.click("edit-note-0");
+    ui.flush();
+    ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert_eq!(f.active(), 40);
+        assert_eq!(f.selected_anchor().as_ref(), Some(&anchor));
+        assert!(
+            s.paper()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .suggestion
+                .is_some()
+        );
     });
 }
 

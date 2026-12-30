@@ -40,7 +40,7 @@ impl Vetvi {
         let tab = self.prefs.tab;
         if let Some(r) = self.hosted_item_mut() {
             r.files.layout(columns, tab, &r.discussion.data);
-            if r.files.seek.is_some()
+            if (r.files.seek.is_some() || r.files.draft_target.is_some())
                 && r.files.load.more
                 && !r.files.load.loading()
                 && r.files.load.error.is_none()
@@ -98,6 +98,7 @@ impl Vetvi {
                 return;
             };
             r.files.thread = Some(index);
+            r.files.draft_target = None;
             r.files.outside_patch = false;
             if t.location.as_ref().is_some_and(|p| !p.outdated) {
                 r.files.seek = Some(index);
@@ -242,9 +243,10 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(f) = self.hosted_item().map(|r| &r.files) else {
+        let Some(r) = self.hosted_item() else {
             return false;
         };
+        let f = &r.files;
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         let ctrl = m.control || cfg!(target_os = "macos") && m.platform;
@@ -319,13 +321,17 @@ impl Vetvi {
                 }
                 return true;
             }
-            "c" if !e.is_held => {
+            "c" if !e.is_held && r.detail.as_ref().is_some_and(|d| d.summary.state.open()) => {
                 let anchor = if f.text.is_some_and(|(_, sel)| sel.anchor != sel.head) {
                     f.selected_anchor()
                 } else if let Some(row) = f.rows.get(f.selection)
                     && let Some((_, part)) = row.preferred(f.focus_left)
                 {
-                    f.items[row.file()].anchor(part.line)
+                    let file = &f.items[row.file()];
+                    self.paper()
+                        .and_then(|p| p.at_line(file, &file.lines[part.line]))
+                        .map(|n| n.anchor.clone())
+                        .or_else(|| file.anchor(part.line))
                 } else {
                     None
                 };

@@ -182,14 +182,10 @@ impl File {
         Some(anchor)
     }
 
-    /// Omit suggestions if display sanitization or truncation changed the
-    /// source. A server must never apply our visual replacement characters.
-    pub fn suggestion_source(&self, anchor: &Anchor) -> Option<String> {
-        if !anchor.valid()
-            || anchor.new.is_none()
-            || self.new_path != anchor.new_path
-            || self.notice.is_some()
-        {
+    /// Resolve an address back to the exact lines in this patch. In
+    /// particular, a renamed file or a missing hunk must not alias another.
+    pub fn rows_for(&self, anchor: &Anchor) -> Option<std::ops::Range<usize>> {
+        if self.new_path != anchor.new_path || self.old_path != anchor.old_path || !anchor.valid() {
             return None;
         }
         let end = self
@@ -198,10 +194,16 @@ impl File {
             .position(|line| anchor.matches(self, line))?
             + 1;
         let rows = end.checked_sub(anchor.line_count())?..end;
-        if &self.range_anchor(rows.clone())? != anchor {
+        (&self.range_anchor(rows.clone())? == anchor).then_some(rows)
+    }
+
+    /// Omit suggestions if display sanitization or truncation changed the
+    /// source. A server must never apply our visual replacement characters.
+    pub fn suggestion_source(&self, anchor: &Anchor) -> Option<String> {
+        if anchor.new.is_none() || self.notice.is_some() {
             return None;
         }
-        let lines = &self.lines[rows];
+        let lines = &self.lines[self.rows_for(anchor)?];
         if lines.iter().any(|line| !line.original) {
             return None;
         }

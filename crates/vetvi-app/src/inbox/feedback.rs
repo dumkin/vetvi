@@ -83,6 +83,13 @@ impl Paper {
         self.review.comments.iter().find(|n| n.anchor == *anchor)
     }
 
+    pub fn at_line(&self, file: &vetvi_forge::File, line: &vetvi_forge::Line) -> Option<&Inline> {
+        self.review
+            .comments
+            .iter()
+            .find(|n| n.anchor.matches(file, line))
+    }
+
     pub fn unsaved_edit(&self, note: &Inline) -> Option<&str> {
         if self.scratch.is_empty() {
             return None;
@@ -325,6 +332,26 @@ impl Vetvi {
             return;
         }
         let stale = self.hosted_item().is_some_and(Reading::changed_revision);
+        if self
+            .hub
+            .papers
+            .get(&key)
+            .is_some_and(|p| p.pending.is_some())
+        {
+            return;
+        }
+        if let Feedback::Begin(Target::Inline(anchor)) = &action {
+            if let Some(r) = self.hosted_item_mut() {
+                r.files.locate_draft(anchor);
+            }
+            self.show_section(Section::Files, w, cx);
+        } else if matches!(
+            action,
+            Feedback::Close | Feedback::Clear | Feedback::Begin(_) | Feedback::Keep(_)
+        ) && let Some(r) = self.hosted_item_mut()
+        {
+            r.files.draft_target = None;
+        }
         let suggestion = match &action {
             Feedback::Begin(Target::Inline(anchor)) => self.hosted_item().and_then(|r| {
                 r.files
@@ -335,9 +362,6 @@ impl Vetvi {
             _ => None,
         };
         let paper = self.hub.papers.entry(key.clone()).or_default();
-        if paper.pending.is_some() {
-            return;
-        }
         if let Feedback::Post(id) | Feedback::Keep(id) = action {
             let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {
                 return;

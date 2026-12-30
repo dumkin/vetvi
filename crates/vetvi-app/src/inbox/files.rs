@@ -89,6 +89,7 @@ pub struct Files {
     pub by_file: HashMap<usize, Vec<usize>>,
     pub outside_patch: bool,
     seek: Option<usize>,
+    pub(super) draft_target: Option<vetvi_forge::Anchor>,
     pub message: Option<&'static str>,
     pub code: UniformListScrollHandle,
     pub tree: UniformListScrollHandle,
@@ -259,6 +260,7 @@ impl Files {
         if std::mem::take(&mut self.reveal_hit) {
             self.reveal_result();
         }
+        self.reveal_draft();
     }
 
     fn restore(&self, key: FileRow) -> usize {

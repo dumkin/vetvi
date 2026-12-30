@@ -340,12 +340,23 @@ impl Vetvi {
                     Data::Files(page) => {
                         let before = r.files.viewed.len();
                         r.files.append(page);
+                        let key = Edition {
+                            ticket: r.ticket.clone(),
+                            account: space.account,
+                            revision: r.detail.as_ref().and_then(|d| d.revision.clone()),
+                        };
+                        if let Some(anchor) = &r.files.draft_target
+                            && let Some(editor) =
+                                s.hub.papers.get_mut(&key).and_then(|p| p.editor.as_mut())
+                            && matches!(&editor.target, Target::Inline(a) if a == anchor)
+                        {
+                            editor.suggestion = r
+                                .files
+                                .items
+                                .iter()
+                                .find_map(|file| file.suggestion_source(anchor));
+                        }
                         if r.files.viewed.len() > before {
-                            let key = Edition {
-                                ticket: r.ticket.clone(),
-                                account: space.account,
-                                revision: r.detail.as_ref().and_then(|d| d.revision.clone()),
-                            };
                             s.hub.marks.insert(key.clone(), r.files.viewed.clone());
                             s.checkpoint(&key, cx);
                         }
