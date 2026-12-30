@@ -22,6 +22,8 @@ mod patch_search;
 pub(crate) mod pictures;
 mod projects;
 mod rebase;
+mod returning;
+pub(crate) use returning::Excerpt;
 mod resize;
 pub(crate) use resize::StagingSplit;
 mod staging;
@@ -2010,6 +2012,8 @@ fn trace_render(app: &Vetvi, cx: &mut App) {
     let start = Instant::now();
     let state = if app.t.key.is_empty() {
         "projects"
+    } else if app.t.opening_excerpt().is_some() {
+        "returning"
     } else if app.t.viewing {
         if app.t.patch.is_some() {
             "diff"
@@ -2129,7 +2133,9 @@ impl Render for Vetvi {
             if left > 0. {
                 main = main.child(self.sidebar(c, left, cx));
             }
-            if self.t.viewing {
+            if let Some(excerpt) = self.t.opening_excerpt() {
+                main = main.child(excerpt.view(self, c, cx));
+            } else if self.t.viewing {
                 main = main.child(self.diff_view(width - right, c, cx));
             } else {
                 let available = width - left - right;

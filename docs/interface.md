@@ -18,6 +18,8 @@ Back and Forward follow explicit jumps across open repositories and their worktr
 
 Keep only the destination and reading position in the history. Check the repository identity again on arrival. Restore the exact path and side of a diff, and keep keyboard focus in Files for a passive preview. If the branch or file has changed, show the current state and explain the difference. Navigating to an earlier view must never check out a branch.
 
+When returning to a worktree, keep the previous viewport in place while Git verifies the file. A recent tab may hold up to 96 visible rows and 64 KiB of display text in memory. Mark this view as pending and keep the rows inert. Never save that text to the profile or use it for staging. If the user leaves again during the check, remember the original destination. Escape cancels the preview.
+
 ## Layout and feedback
 
 | Element | Convention |

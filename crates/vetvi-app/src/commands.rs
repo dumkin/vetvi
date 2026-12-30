@@ -2368,6 +2368,7 @@ impl Vetvi {
             "Back to graph" | "Back" if self.t.trail.is_some() => self.close_file_history(w, cx),
             "Back to graph" if self.t.history.busy() => self.t.stop_jump(),
             "Back to graph" => {
+                self.t.work_resume = None;
                 self.t.reader.return_list = None;
                 // A temporary full-width diff must not leave keyboard focus
                 // (or the selected working file) behind a hidden inspector.

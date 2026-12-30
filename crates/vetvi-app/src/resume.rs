@@ -10,6 +10,9 @@ pub struct Working {
     checkout: [u8; 32],
     file: [u8; 32],
     reader: Option<visits::Position>,
+    /// A few inert display rows for the in-memory tab only. No text in the profile.
+    #[serde(skip)]
+    pub excerpt: Option<Arc<view::Excerpt>>,
 }
 
 impl Working {
@@ -53,6 +56,7 @@ impl Working {
             checkout: Working::checkout(t.status.as_ref()?),
             file: Working::file(t.item()?.mode?, &t.status_file()?.raw_path),
             reader: reader(),
+            excerpt: None,
         })
     }
 }
@@ -62,7 +66,16 @@ impl Vetvi {
         if self.t.key.is_empty() {
             return;
         }
-        let book = Working::capture(&self.t, || self.reader_position());
+        let mut book = Working::capture(&self.t, || self.reader_position());
+        if let Some(book) = &mut book
+            && book.reader.is_some()
+            && self.t.viewing
+        {
+            book.excerpt = self.t.reader.excerpt.clone().or_else(|| {
+                view::Excerpt::capture(&self.t, self.split, self.ignore, self.prefs.tab)
+                    .map(Arc::new)
+            });
+        }
         self.save(
             format!("work-position/{}", self.t.key),
             book.as_ref()
@@ -98,6 +111,9 @@ impl Vetvi {
             self.t.show_file(self.tree);
             if let Some(pos) = book.reader {
                 self.reopen_at(i, pos, w, cx);
+                if self.t.viewing && self.t.reader.restore.is_some() {
+                    self.t.reader.excerpt = book.excerpt;
+                }
             }
         } else if book.reader.is_some() {
             self.message = "The previous file is no longer in this staging group.".into();
@@ -365,6 +381,7 @@ mod tests {
                 checkout: [3; 32],
                 file: [7; 32],
                 reader: None,
+                excerpt: None,
             }),
             ..Default::default()
         };
@@ -396,6 +413,7 @@ mod tests {
             checkout: main,
             file,
             reader: None,
+            excerpt: None,
         })
         .unwrap();
         assert!(!encoded.contains("path") && !encoded.contains("main"));

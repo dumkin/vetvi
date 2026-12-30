@@ -1563,6 +1563,7 @@ impl Vetvi {
                 if seq != s.patch_seq {
                     return;
                 }
+                s.t.reader.excerpt = None;
                 match r {
                     Ok(view) => {
                         if let Some(c) = snapshot.filter(|_| miss) {

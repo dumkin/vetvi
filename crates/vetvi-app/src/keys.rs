@@ -476,7 +476,7 @@ impl Vetvi {
                     self.message.clear();
                 } else if self.t.reader.return_list.is_some() && self.t.can_read_list() {
                     self.return_to_list(w, cx);
-                } else if self.t.viewing {
+                } else if self.t.viewing || self.t.opening_excerpt().is_some() {
                     self.run("Back to graph", w, cx);
                 } else if self.finder.is_some() {
                     self.end_search(w, cx);

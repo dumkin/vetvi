@@ -34,7 +34,7 @@ impl Render for Resize {
 
 impl Vetvi {
     fn inspector_delta(&self) -> f32 {
-        if self.t.viewing {
+        if self.t.viewing || self.t.opening_excerpt().is_some() {
             self.diff_inspector
         } else {
             self.inspector
@@ -44,7 +44,7 @@ impl Vetvi {
     pub(crate) fn panel_sizes(&self, width: f32) -> (f32, f32) {
         let mut left = 0.;
         let mut right = 0.;
-        if self.nav_visible && !self.t.viewing {
+        if self.nav_visible && !self.t.viewing && self.t.opening_excerpt().is_none() {
             left = Edge::Left.clamp(
                 Edge::Left.default_width(width) + self.side,
                 width,
@@ -63,7 +63,9 @@ impl Vetvi {
     fn set_panel(&mut self, edge: Edge, delta: f32) {
         match edge {
             Edge::Left => self.side = delta,
-            Edge::Right if self.t.viewing => self.diff_inspector = delta,
+            Edge::Right if self.t.viewing || self.t.opening_excerpt().is_some() => {
+                self.diff_inspector = delta
+            }
             Edge::Right => self.inspector = delta,
         }
     }

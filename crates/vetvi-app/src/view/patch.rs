@@ -30,6 +30,7 @@ pub(crate) struct Reader {
     pub link: Option<continuous::Link>,
     pub(super) find: Option<super::patch_search::PatchSearch>,
     pub restore: Option<visits::Position>,
+    pub excerpt: Option<Arc<super::Excerpt>>,
     pub restore_offset: Option<Point<Pixels>>,
     pub restore_top: Option<visits::Viewport>,
     pub blame: Option<reader::Attribution>,
