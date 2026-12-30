@@ -100,22 +100,48 @@ fn hunk_offsets(patch: &str) -> Result<impl Iterator<Item = usize> + '_> {
     Ok(hunks)
 }
 
-fn read_patch(git: &Git, path: &Path, kind: ChangeKind) -> Result<Arc<String>> {
+pub(super) fn patch_attributes(git: &Git, path: &Path) -> Result<Vec<u8>> {
+    safety::validate_path(&git.root, path)?;
+    git.read_cmd(
+        &Cmd::new(&["check-attr", "-z", "filter", "working-tree-encoding", "--"]).arg(path),
+    )
+}
+
+fn read_patch(
+    git: &Git,
+    path: &Path,
+    kind: ChangeKind,
+    attributes: Option<&[u8]>,
+) -> Result<Arc<String>> {
     safety::validate_path(&git.root, path)?;
     let meta = fs::symlink_metadata(git.root.join(path))?;
     ensure!(
         meta.is_file() && !safety::is_link(&meta),
         "Only regular files support partial changes."
     );
-    let attr = git.read_cmd(
-        &Cmd::new(&["check-attr", "-z", "filter", "working-tree-encoding", "--"]).arg(path),
-    )?;
-    for value in attr.split(|&b| b == 0).skip(2).step_by(3) {
+    let checked;
+    let attr = match attributes {
+        Some(data) => data,
+        None => {
+            checked = patch_attributes(git, path)?;
+            &checked
+        }
+    };
+    let invalid = "Could not verify the selected file's attributes.";
+    let mut fields = attr.strip_suffix(&[0]).context(invalid)?.split(|&b| b == 0);
+    for key in [b"filter".as_slice(), b"working-tree-encoding"] {
+        ensure!(
+            command::native_path(fields.next().context(invalid)?)? == path
+                && fields.next() == Some(key),
+            invalid
+        );
+        let value = fields.next().context(invalid)?;
         ensure!(
             matches!(value, b"unspecified" | b"unset"),
-            "Use whole-file operations for files with filters."
+            "Use whole-file operations for files with filters or custom encodings."
         );
     }
+    ensure!(fields.next().is_none(), invalid);
     let mut cmd = Cmd::new(&[
         "diff",
         "--no-ext-diff",
@@ -142,7 +168,7 @@ fn read_patch(git: &Git, path: &Path, kind: ChangeKind) -> Result<Arc<String>> {
 }
 
 pub fn change_chunks(root: &Path, path: &Path, kind: ChangeKind) -> Result<Vec<ChangeChunk>> {
-    let patch = read_patch(&Git::new(root)?, path, kind)?;
+    let patch = read_patch(&Git::new(root)?, path, kind, None)?;
     let mut offsets = hunk_offsets(&patch)?.collect::<Vec<_>>();
     offsets.push(patch.len());
     Ok(offsets
@@ -167,8 +193,8 @@ pub(super) struct VerifiedPatch {
 }
 
 impl VerifiedPatch {
-    pub(super) fn read(git: &Git, chunk: &ChangeChunk) -> Result<Self> {
-        let current = read_patch(git, &chunk.path, chunk.kind)?;
+    pub(super) fn read(git: &Git, chunk: &ChangeChunk, attrs: Option<&[u8]>) -> Result<Self> {
+        let current = read_patch(git, &chunk.path, chunk.kind, attrs)?;
         ensure!(
             current == chunk.patch,
             "The selected patch changed. Reload it."
@@ -186,7 +212,7 @@ fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Res
     let current = match &s.verified_patch {
         Some(current) => current,
         None => {
-            checked = VerifiedPatch::read(git, chunk)?;
+            checked = VerifiedPatch::read(git, chunk, s.index_attributes.as_deref())?;
             &checked
         }
     };
@@ -399,7 +425,7 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
                 // Recheck if a file/directory replacement narrowed the pathspec.
                 let checked;
                 let attrs = if omit.is_empty()
-                    && let Some(attrs) = &s.stage_filters
+                    && let Some(attrs) = &s.index_attributes
                 {
                     attrs
                 } else {

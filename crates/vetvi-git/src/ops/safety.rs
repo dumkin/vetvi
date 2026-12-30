@@ -59,7 +59,7 @@ pub(super) struct Snapshot {
     pub parent_only: bool,
     pub custom_hooks: bool,
     pub native_verification: bool,
-    pub stage_filters: Option<Vec<u8>>,
+    pub index_attributes: Option<Vec<u8>>,
     pub verified_patch: Option<index::VerifiedPatch>,
     pub verified_branch: Option<(String, String)>,
     digest: [u8; 32],
@@ -76,11 +76,10 @@ fn index_metadata(
     op: &Operation,
     after: Option<(&Snapshot, &mut undo::Start)>,
 ) -> Result<IndexMetadata> {
-    let serial = after
-        .as_ref()
-        .map_or(!matches!(op, Operation::Stage(_)), |(old, _)| {
-            !old.builtin_index
-        });
+    let serial = after.as_ref().map_or(
+        !matches!(op, Operation::Stage(_) | Operation::Partial { .. }),
+        |(old, _)| !old.builtin_index,
+    );
     let extra = || {
         if let Some((old, start)) = after {
             start.save_index(git, old, op);
@@ -92,6 +91,10 @@ fn index_metadata(
             }
             let spec = Cmd::new(&["add"]).pathspecs(paths)?;
             return index::filters(git, &spec.input).map(Some);
+        } else if let Operation::Partial { chunk, .. } = op {
+            // Query the literal path now. Only read the patch after checking
+            // the worktree root, the path and both attribute records.
+            return index::patch_attributes(git, &chunk.path).map(Some);
         }
         Ok(None)
     };
@@ -299,12 +302,12 @@ impl Snapshot {
         // No filter can run before rev-parse confirms the exact worktree.
         let mut native = None;
         let mut verified_tree = None;
-        let mut stage_filters = None;
+        let mut index_attributes = None;
         let mut observed_at = None;
         let ((git_dir, common), metadata) = if op.index_only() {
-            let ([dirs, refs, config], filters) =
+            let ([dirs, refs, config], attributes) =
                 index_metadata(git, [Git::DIRS, REFS, CONFIG], op, after)?;
-            stage_filters = filters;
+            index_attributes = attributes;
             let dirs = git.parse_dirs(&dirs)?;
             // write-tree may have refreshed the stat cache. The observation
             // starts after it exits and before reading the resulting index.
@@ -347,7 +350,7 @@ impl Snapshot {
             parent_only: false,
             custom_hooks: false,
             native_verification: false,
-            stage_filters,
+            index_attributes,
             verified_patch: None,
             verified_branch: None,
             digest: [0; 32],
@@ -436,8 +439,9 @@ impl Snapshot {
                 // The root is verified and neither reader writes the index.
                 // Only overlap the initial read, never a post-write scan or
                 // a discard. Both reads finish before preparing git apply.
-                let (raw, patch) =
-                    command::read_pair(read_status, || index::VerifiedPatch::read(git, chunk))?;
+                let (raw, patch) = command::read_pair(read_status, || {
+                    index::VerifiedPatch::read(git, chunk, s.index_attributes.as_deref())
+                })?;
                 s.verified_patch = Some(patch);
                 raw
             } else if let Operation::Checkout {

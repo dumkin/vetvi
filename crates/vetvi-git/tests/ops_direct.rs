@@ -30,6 +30,10 @@ fn apply(r: &Fixture, op: Operation) -> Result<Status> {
     assert!(update.written_at <= update.observed_at);
     let events = activity::events(None);
     if partial {
+        assert_eq!(
+            events.iter().filter(|e| e.command == "check-attr").count(),
+            1
+        );
         assert_eq!(events.iter().filter(|e| e.command == "apply").count(), 1);
     }
     // One planning snapshot, one verification. Count actual commands rather
@@ -250,6 +254,42 @@ fn partial_reads_verify_the_selected_bytes_and_recheck_after_review() -> Result<
     assert!(request(&r, op(chunk))?.run(&loc, || Ok(())).is_err());
     assert_eq!(r.git(&["show", ":rules"]), "one\ntwo");
     assert_eq!(r.git(&["show", ":after"]), "renamed");
+    Ok(())
+}
+
+#[test]
+fn cached_hunks_require_current_attributes_on_the_selected_path() -> Result<()> {
+    if !isolated(Some(
+        "cached_hunks_require_current_attributes_on_the_selected_path",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    let name = "rule 東京.txt";
+    let path = Path::new(name);
+    r.commit(name, "before\n", "rules");
+    fs::write(root.join(path), "after\n")?;
+    let op = Partial {
+        chunk: change_chunks(root, path, ChangeKind::Stage)?.remove(0),
+        lines: vec![],
+    };
+    let attr = root.join(".gitattributes");
+    for rule in ["filter=custom", "working-tree-encoding=UTF-8"] {
+        fs::write(&attr, format!("*.txt {rule}\n"))?;
+        let error = request(&r, op.clone())?
+            .run(&read::locate(root)?, || Ok(()))
+            .err()
+            .context("A filtered hunk was accepted")?;
+        assert!(error.to_string().contains("whole-file"), "{error}");
+        assert_eq!(r.git(&["show", &format!(":{name}")]), "before");
+    }
+    fs::write(
+        &attr,
+        "*.csv filter=custom\n*.txt -filter -working-tree-encoding\n",
+    )?;
+    apply(&r, op)?;
+    assert_eq!(r.git(&["show", &format!(":{name}")]), "after");
     Ok(())
 }
 
