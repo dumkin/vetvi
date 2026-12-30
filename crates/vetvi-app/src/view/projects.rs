@@ -170,7 +170,7 @@ impl Vetvi {
                     tip += &format!("  ·  {} — Fetch failed", name(p));
                 }
             }
-            let open = button(("switch", i), Action::Open(path.clone()), c, cx)
+            let open = button(("switch", i), Action::SelectTab(path.clone()), c, cx)
                 .role(Role::Tab)
                 .aria_selected(active)
                 .when(c.reader, |v| {

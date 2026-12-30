@@ -18,6 +18,7 @@ pub enum Action {
     ProjectError(PathBuf),
     Forget(PathBuf),
     Open(PathBuf),
+    SelectTab(PathBuf),
     Recent(Box<quick_open::Destination>),
     Close(PathBuf),
     Ref(usize),
@@ -1501,7 +1502,12 @@ impl Vetvi {
                     self.action(a, w, cx);
                 }
             }
-            Action::Open(p) | Action::Worktree(p) => self.open(p, w, cx),
+            // A second click on the selected tab must not reopen its worktree.
+            // Dismiss also supersedes a pending switch to a different tab.
+            Action::SelectTab(p) if p == self.t.path && self.t.repo.is_some() => {
+                self.dismiss(w, cx);
+            }
+            Action::Open(p) | Action::Worktree(p) | Action::SelectTab(p) => self.open(p, w, cx),
             Action::Recent(item) => {
                 if item.path != self.t.path {
                     self.open(item.path, w, cx);
