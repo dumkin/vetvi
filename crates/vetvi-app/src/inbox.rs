@@ -10,7 +10,7 @@ mod fixture;
 mod links;
 pub use feedback::{Feedback, Paper, Target};
 mod reader;
-pub use files::{FileAction, FileRow, Files, Styles};
+pub use files::{FileAction, FileRow, Files};
 use reader::Reload;
 pub use reader::{Load, Reading, Section};
 

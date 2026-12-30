@@ -6,7 +6,6 @@ use std::ops::Range;
 mod review;
 
 const MAX: usize = 10_000;
-const QUERY_LIMIT: usize = 1024;
 
 // A result in a wide file may be outside the viewport even when the
 // entire line is already cached. Leave space on the left when possible.
@@ -27,14 +26,7 @@ struct Matches {
 }
 
 fn pattern(query: &str) -> Result<regex::Regex, &'static str> {
-    if query.len() > QUERY_LIMIT {
-        return Err("Search limited to 1 KiB");
-    }
-    // Keep original byte offsets, including case folds of different lengths.
-    regex::RegexBuilder::new(&regex::escape(query))
-        .case_insensitive(true)
-        .build()
-        .map_err(|_| "Shorten the search text")
+    source::search_literal(query, false)
 }
 
 fn lookup(diff: &Diff, split: bool, right: bool, query: &str) -> Matches {

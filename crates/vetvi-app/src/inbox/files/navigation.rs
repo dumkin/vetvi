@@ -77,6 +77,17 @@ impl Vetvi {
         cx: &mut Context<Self>,
     ) {
         let Some(key) = self.edition() else { return };
+        if matches!(
+            action,
+            FileAction::Find
+                | FileAction::CloseFind
+                | FileAction::Case
+                | FileAction::ChangesOnly
+                | FileAction::NextMatch(_)
+        ) {
+            self.hosted_find_action(action, w, cx);
+            return;
+        }
         self.focus.focus(w, cx);
         if let FileAction::Thread(index) = action {
             let Some(r) = self.hosted_item_mut() else {
@@ -187,7 +198,12 @@ impl Vetvi {
                 f.seek = None;
                 f.outside_patch = false;
             }
-            FileAction::Thread(_) => {}
+            FileAction::Thread(_)
+            | FileAction::Find
+            | FileAction::CloseFind
+            | FileAction::Case
+            | FileAction::ChangesOnly
+            | FileAction::NextMatch(_) => {}
         }
     }
 
@@ -203,6 +219,21 @@ impl Vetvi {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         let ctrl = m.control || cfg!(target_os = "macos") && m.platform;
+        if let Some(find) = &f.find
+            && (find.input.read(cx).focus_handle(cx).is_focused(w) || key == "f3")
+        {
+            if find.input.read(cx).is_composing() {
+                return false;
+            }
+            let action = match key {
+                "escape" => FileAction::CloseFind,
+                "f3" | "enter" => FileAction::NextMatch(m.shift),
+                "f" if ctrl => FileAction::Find,
+                _ => return false,
+            };
+            self.hosted_find_action(action, w, cx);
+            return true;
+        }
         if let Some(input) = &f.filter
             && input.read(cx).focus_handle(cx).is_focused(w)
         {
@@ -220,7 +251,15 @@ impl Vetvi {
             }
             return true;
         }
-        if ctrl && key == "f" || key == "/" {
+        if ctrl && key == "f" && !m.shift {
+            self.hosted_find_action(FileAction::Find, w, cx);
+            return true;
+        }
+        if ctrl && key == "c" {
+            self.review_file_action(FileAction::CopyLine(f.selection), w, cx);
+            return true;
+        }
+        if ctrl && key == "f" && m.shift || key == "/" {
             if let Some(input) = &f.filter {
                 input.read(cx).focus_handle(cx).focus(w, cx);
             }
@@ -245,6 +284,7 @@ impl Vetvi {
                 return true;
             }
             "escape" if f.thread.is_some() => FileAction::CloseThread,
+            "escape" if f.find.is_some() => FileAction::CloseFind,
             "escape" => {
                 self.show_section(Section::Overview, w, cx);
                 return true;

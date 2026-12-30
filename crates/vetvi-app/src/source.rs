@@ -3,6 +3,18 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use vetvi_core::diff::{Diff, Line};
 
+/// Search the original text even when the display is wrapped or uses
+/// expanded tab stops. Case folding must preserve the source byte offsets.
+pub(crate) fn search_literal(query: &str, case: bool) -> Result<regex::Regex, &'static str> {
+    if query.len() > 1024 {
+        return Err("Search limited to 1 KiB");
+    }
+    regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(!case)
+        .build()
+        .map_err(|_| "Shorten the search text")
+}
+
 pub(crate) fn replacement(
     diff: &Diff,
     split: bool,

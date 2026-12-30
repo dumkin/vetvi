@@ -3,7 +3,9 @@
 use super::*;
 use vetvi_forge::{Conversation, File, Page};
 
+mod find;
 mod navigation;
+pub use find::Find;
 mod styles;
 mod threads;
 pub use styles::Styles;
@@ -12,6 +14,11 @@ pub(super) mod tests;
 
 #[derive(Clone)]
 pub enum FileAction {
+    Find,
+    CloseFind,
+    NextMatch(bool),
+    Case,
+    ChangesOnly,
     Jump(usize),
     Viewed(usize),
     Collapse(usize),
@@ -70,6 +77,8 @@ pub struct Files {
     pub styles: Styles,
     pub listed: Vec<usize>,
     pub filter: Option<Entity<InputState>>,
+    pub find: Option<Find>,
+    reveal_hit: bool,
     query: String,
     pub unread: bool,
     pub viewed: HashSet<[u8; 32]>,
@@ -251,6 +260,9 @@ impl Files {
                 self.seek = None;
                 self.outside_patch = true;
             }
+        }
+        if std::mem::take(&mut self.reveal_hit) {
+            self.reveal_result();
         }
     }
 

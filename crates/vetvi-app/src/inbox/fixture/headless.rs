@@ -6,6 +6,52 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn search_can_jump_into_a_folded_file_and_select_original_spans(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 980.);
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.action(Action::Files(crate::inbox::FileAction::Collapse(2)));
+    ui.click("find-code");
+    ui.cx.simulate_input("VISIBLE");
+    ui.flush();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    ui.flush();
+    ui.read(|s| {
+        let files = &s.hosted_item().unwrap().files;
+        assert_eq!(files.active(), 2);
+        assert!(!files.collapsed.contains(&2));
+        let find = files.find.as_ref().unwrap();
+        let (hits, pos) = find.visible(2, 2, 0..128);
+        assert_eq!(pos, Some(0));
+        assert_eq!(
+            &files.items[2].lines[2].text[hits[0].bytes.clone()],
+            "visible"
+        );
+    });
+    ui.click("find-case");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    ui.flush();
+    ui.read(|s| {
+        assert!(
+            s.hosted_item()
+                .unwrap()
+                .files
+                .find
+                .as_ref()
+                .unwrap()
+                .visible(2, 2, 0..128)
+                .0
+                .is_empty()
+        )
+    });
+    ui.cx.simulate_keystrokes("escape");
+    ui.flush();
+    ui.read(|s| assert!(s.hosted_item().unwrap().files.find.is_none()));
+}
+
+#[gpui::test]
 fn view_code_reaches_a_later_page_and_reopens_folded_files(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 980.);
     ui.click("review-open-0");

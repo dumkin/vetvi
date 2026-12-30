@@ -1,5 +1,4 @@
 use super::*;
-use crate::inbox::Styles;
 use crate::view::controls::CodeContrast;
 use std::ops::Range;
 
@@ -7,21 +6,29 @@ use std::ops::Range;
 /// before expanding tabs so each displayed byte gets exactly one style.
 pub(super) fn styled(
     mut shown: source::DisplayLine,
-    styles: &Styles,
-    file: usize,
-    line: usize,
+    files: &Files,
+    (file, line): (usize, usize),
+    bytes: Range<usize>,
     bg: u32,
     change: u32,
     c: Paint,
 ) -> StyledText {
     let text = StyledText::new(std::mem::take(&mut shown.text));
-    let spans = styles.spans(file, line);
-    let words = styles.changes(file, line);
-    if spans.is_empty() && words.is_empty() {
+    let spans = files.styles.spans(file, line);
+    let words = files.styles.changes(file, line);
+    let (hits, current) = files
+        .find
+        .as_ref()
+        .map(|f| f.visible(file, line, bytes))
+        .unwrap_or_default();
+    if spans.is_empty() && words.is_empty() && hits.is_empty() {
         return text;
     }
     let marks = c.patch_marks(bg, change);
-    let ends = spans.iter().map(|s| s.end as usize);
+    let ends = spans
+        .iter()
+        .map(|s| s.end as usize)
+        .chain(hits.iter().flat_map(|h| [h.bytes.start, h.bytes.end]));
     let boundaries = segments(ends, words);
     let mut highlights = Vec::with_capacity(boundaries.len());
     for range in boundaries {
@@ -34,15 +41,28 @@ pub(super) fn styled(
             .get(spans.partition_point(|s| s.end as usize <= range.start))
             .map(|s| if c.dark { s.dark } else { s.light });
         let word = words.iter().any(|w| w.contains(&range.start));
-        if word {
-            contrast.include(marks.word);
+        let index = hits.partition_point(|h| h.bytes.end <= range.start);
+        let found = hits
+            .get(index)
+            .is_some_and(|h| h.bytes.contains(&range.start));
+        let background = if found {
+            Some(if current == Some(index) {
+                marks.selected
+            } else {
+                marks.found
+            })
+        } else {
+            word.then_some(marks.word)
+        };
+        if let Some(bg) = background {
+            contrast.include(bg);
         }
-        if color.is_some() || word {
+        if color.is_some() || background.is_some() {
             highlights.push((
                 displayed,
                 HighlightStyle {
                     color: Some(rgb(contrast.text(color.unwrap_or(c.txt))).into()),
-                    background_color: word.then(|| rgb(marks.word).into()),
+                    background_color: background.map(|color| rgb(color).into()),
                     ..Default::default()
                 },
             ));

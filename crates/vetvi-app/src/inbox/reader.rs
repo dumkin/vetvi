@@ -326,6 +326,7 @@ impl Vetvi {
                     }
                     Data::Files(page) => {
                         r.files.append(page);
+                        s.queue_hosted_find(&space, false, cx);
                         if s.active_source().is_some_and(|a| a.space == space) {
                             s.prepare_hosted_files(w, cx);
                         }

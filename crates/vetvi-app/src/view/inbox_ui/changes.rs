@@ -347,6 +347,22 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                         .child(icon("copy"))
                         .tooltip(|w, cx| Tooltip::new("Copy file path").build(w, cx)),
                 )
+                .child(selected(
+                    f.find.is_some(),
+                    c,
+                    command(
+                        "find-code",
+                        F::Find,
+                        if cfg!(target_os = "macos") {
+                            "Find in changes · ⌘F"
+                        } else {
+                            "Find in changes · Ctrl+F"
+                        },
+                        c,
+                        cx,
+                    )
+                    .child(icon("search")),
+                ))
                 .child(viewed(f, current, "viewed-sticky", true, c, cx)),
         );
     } else {
@@ -358,6 +374,86 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
             "No file changes"
         };
         panel = panel.child(txt(empty).p_4().text_color(rgb(c.muted)));
+    }
+    if let Some(search) = &f.find {
+        panel = panel.child(
+            line()
+                .flex_shrink_0()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .bg(rgb(c.panel))
+                .child(div().min_w_0().flex_1().child(Input::new(&search.input)))
+                .child(selected(
+                    search.case,
+                    c,
+                    command("find-case", F::Case, "Match case", c, cx).child("Aa"),
+                ))
+                .child(selected(
+                    search.changes_only,
+                    c,
+                    command(
+                        "find-edits",
+                        F::ChangesOnly,
+                        "Search only added and deleted lines",
+                        c,
+                        cx,
+                    )
+                    .child(if width > 720. {
+                        "Changes only"
+                    } else {
+                        "+/−"
+                    }),
+                ))
+                .child(
+                    txt(search.status(f.load.more, cx))
+                        .id("hosted-find-count")
+                        .role(Role::Status)
+                        .px_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted)),
+                )
+                .when(f.load.more && !f.load.loading(), |v| {
+                    v.child(
+                        control(
+                            "find-page",
+                            Do::NextSectionPage,
+                            "Include the next page in search results",
+                            c,
+                            cx,
+                        )
+                        .text_color(rgb(c.link))
+                        .child(if width > 720. {
+                            "Search more"
+                        } else {
+                            "More"
+                        }),
+                    )
+                })
+                .child(
+                    command(
+                        "find-previous",
+                        F::NextMatch(true),
+                        "Previous match · Shift+Enter",
+                        c,
+                        cx,
+                    )
+                    .child(icon("chevron-up")),
+                )
+                .child(
+                    command(
+                        "find-next",
+                        F::NextMatch(false),
+                        "Next match · Enter",
+                        c,
+                        cx,
+                    )
+                    .child(icon("chevron-down")),
+                )
+                .child(
+                    command("find-close", F::CloseFind, "Close find · Esc", c, cx).child(icon("x")),
+                ),
+        );
     }
     let rows = uniform_list(
         "hosted-changes",
@@ -554,7 +650,7 @@ fn row(
             } else {
                 code.sign.to_string()
             };
-            let snippet = code::styled(text, &f.styles, i, index, bg, color, c);
+            let snippet = code::styled(text, f, (i, index), start..end, bg, color, c);
             let code_text = div()
                 .overflow_hidden()
                 .whitespace_nowrap()
