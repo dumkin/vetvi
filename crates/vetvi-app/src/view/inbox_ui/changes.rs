@@ -144,6 +144,83 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                     .child("Unviewed"),
                 )),
         );
+    if let Some(u) = &f.updates
+        && f.load.page > 0
+    {
+        let kept = if !u.same_base {
+            "The base changed. No viewed marks were transferred.".to_owned()
+        } else {
+            format!(
+                "{} viewed marks carried over for identical text patches.",
+                u.kept
+            )
+        };
+        let scope = if u.partial {
+            " The previous diff was partial. Unseen files are included."
+        } else {
+            ""
+        };
+        let label = format!(
+            "Show new, changed and unavailable patches since {} among the loaded files. {kept}{scope}",
+            u.from
+        );
+        let extra = if f.load.more || f.message.is_some() {
+            "+"
+        } else {
+            ""
+        };
+        panel = panel.child(
+            line().px_2().pb_1().child(selected(
+                u.only,
+                c,
+                command("review-updates", F::Updates, label, c, cx)
+                    .flex_1()
+                    .child(icon("git-compare"))
+                    .child(txt(format!("Since {}", u.from)))
+                    .child(fill())
+                    .child(
+                        txt(format!(
+                            "{}{extra} update{}",
+                            u.count,
+                            if u.count == 1 && extra.is_empty() {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        ))
+                        .text_color(rgb(c.link)),
+                    ),
+            )),
+        );
+        if !u.same_base {
+            panel = panel.child(
+                txt("Base changed · recheck all files")
+                    .px_3()
+                    .pb_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted)),
+            );
+        }
+        let missing = f.missing_count();
+        if missing > 0 {
+            panel = panel.child(
+                line().px_2().pb_1().child(
+                    command(
+                        "review-missing",
+                        F::Missing,
+                        "Show paths present in the last version but missing here",
+                        c,
+                        cx,
+                    )
+                    .child(icon("file-minus"))
+                    .child(format!(
+                        "{missing} {} no longer in diff",
+                        if missing == 1 { "path" } else { "paths" }
+                    )),
+                ),
+            );
+        }
+    }
     if let Some(filter) = &f.filter {
         panel = panel.child(div().px_2().pb_2().child(Input::new(filter)));
     }
@@ -200,7 +277,13 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                             .pr_3()
                             .pl_1()
                             .border_l_2()
-                            .border_color(rgb(if active { c.accent } else { c.panel }))
+                            .border_color(rgb(if active {
+                                c.accent
+                            } else if f.updates.as_ref().is_some_and(|u| u.needs_review(file)) {
+                                c.link
+                            } else {
+                                c.panel
+                            }))
                             .when(active, |v| v.bg(rgb(c.select)))
                             .child(viewed(f, i, "viewed-file", false, c, cx))
                             .when_some(

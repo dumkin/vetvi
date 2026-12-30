@@ -25,7 +25,7 @@ fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut Te
         assert!(f.split && f.focus_left);
         assert_eq!(f.selection, 3);
     });
-    ui.cx.simulate_keystrokes("ctrl-c");
+    ui.press("ctrl-c");
     assert!(
         cx.read_from_clipboard()
             .unwrap()
@@ -33,7 +33,7 @@ fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut Te
             .unwrap()
             .contains("filter")
     );
-    ui.cx.simulate_keystrokes("right ctrl-c");
+    ui.press("right ctrl-c");
     assert!(
         cx.read_from_clipboard()
             .unwrap()
@@ -47,10 +47,10 @@ fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut Te
         assert!(e.suggestion.is_none());
         assert!(e.target.label().contains("−18"));
     });
-    ui.cx.simulate_keystrokes("escape");
+    ui.press("escape");
     ui.flush();
     ui.click("review-line-left-3");
-    ui.cx.simulate_keystrokes("s");
+    ui.press("s");
     ui.flush();
     ui.read(|s| {
         let f = &s.hosted_item().unwrap().files;
@@ -110,7 +110,7 @@ fn dragging_code_copies_source_without_gutters_threads_or_wraps(cx: &mut TestApp
     ui.cx.simulate_mouse_move(end, Left, Default::default());
     ui.cx.simulate_mouse_up(end, Left, Default::default());
     ui.flush();
-    ui.cx.simulate_keystrokes("ctrl-c");
+    ui.press("ctrl-c");
     let value = cx.read_from_clipboard().unwrap().text().unwrap();
     let expected = ui.read(|s| {
         let f = &s.hosted_item().unwrap().files;
@@ -122,10 +122,10 @@ fn dragging_code_copies_source_without_gutters_threads_or_wraps(cx: &mut TestApp
             .join("\n")
     });
     assert_eq!(value, expected);
-    ui.cx.simulate_keystrokes("ctrl-a ctrl-c");
+    ui.press("ctrl-a ctrl-c");
     let all = cx.read_from_clipboard().unwrap().text().unwrap();
     assert!(all.starts_with(&expected) && all.ends_with("fn refresh(&mut self) {"));
-    ui.cx.simulate_keystrokes("escape");
+    ui.press("escape");
     ui.read(|s| {
         let r = s.hosted_item().unwrap();
         assert_eq!(r.section, Section::Files);
@@ -174,7 +174,7 @@ fn search_can_jump_into_a_folded_file_and_select_original_spans(cx: &mut TestApp
                 .is_empty()
         )
     });
-    ui.cx.simulate_keystrokes("escape");
+    ui.press("escape");
     ui.flush();
     ui.read(|s| assert!(s.hosted_item().unwrap().files.find.is_none()));
 }
@@ -360,12 +360,14 @@ fn local_drafts_survive_reopen_and_new_revisions_never_inherit_approval(cx: &mut
 struct Screen {
     app: Entity<Vetvi>,
     cx: VisualTestContext,
+    changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Screen {
     fn new(cx: &mut TestAppContext, width: f32) -> Self {
         cx.update(gpui_kit::init);
         let mut app = None;
+        let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let handle = cx.open_window(size(px(width), px(800.)), |w, cx| {
             let ui = cx.new(|cx| {
                 let db = crate::Profile::open(None).unwrap();
@@ -377,7 +379,8 @@ impl Screen {
                     (Provider::GitLab, GITLAB, "mirror"),
                     (Provider::GitHub, GITHUB, "origin"),
                 ] {
-                    ui.accounts.attach_fixture(account(provider, host).unwrap());
+                    ui.accounts
+                        .attach_fixture(account(provider, host, changed.clone()).unwrap());
                     ui.t.hosts
                         .push(Remote::parse(name, &format!("git@{host}:team/atlas.git")).unwrap());
                 }
@@ -391,6 +394,7 @@ impl Screen {
         let mut test = Self {
             app: app.unwrap(),
             cx,
+            changed,
         };
         test.cx
             .update(|w, cx| test.app.update(cx, |s, cx| s.refresh_sources(w, cx)));
@@ -404,6 +408,16 @@ impl Screen {
     fn read<T>(&mut self, read: impl FnOnce(&Vetvi) -> T) -> T {
         self.cx.update(|_, cx| read(self.app.read(cx)))
     }
+    fn press(&mut self, keys: &'static str) {
+        // GPUI dispatch_keystroke only generates KeyDown. Without the release
+        // a second Escape is correctly treated as a held key by the app.
+        for key in keys.split_whitespace() {
+            self.cx.simulate_keystrokes(key);
+            self.cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+        }
+    }
     fn click(&mut self, selector: &'static str) {
         let bounds = self
             .cx
@@ -416,6 +430,82 @@ impl Screen {
         self.cx
             .update(|w, cx| self.app.update(cx, |s, cx| s.inbox_action(action, w, cx)));
         self.flush();
+    }
+}
+
+#[gpui::test]
+fn follow_up_review_marks_identical_patches_and_exposes_edits_and_removed_paths(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut ui = Screen::new(cx, 980.);
+    ui.click("review-open-0");
+    for host in [Provider::GitHub, Provider::GitLab] {
+        ui.click("review-section-1");
+        ui.click("viewed-file-0");
+        ui.click("viewed-file-1");
+        ui.click("split-review");
+        if host == Provider::GitHub {
+            ui.changed.store(true, Relaxed);
+            ui.click("reread-review");
+            ui.read(|s| {
+                let r = s.hosted_item().unwrap();
+                assert!(r.changed_revision() && r.files.viewed_count() == 2);
+            });
+            ui.click("load-latest");
+        } else {
+            ui.click("back-to-review");
+            ui.click("review-tab-1");
+            ui.changed.store(true, Relaxed);
+            ui.click("review-tab-0");
+            ui.click("review-section-1");
+        }
+        ui.click("review-updates");
+        ui.read(|s| {
+            let f = &s.hosted_item().unwrap().files;
+            assert!(f.split);
+            assert_eq!(f.listed, [1, 2]);
+            assert_eq!(f.active(), 1);
+            assert_eq!(f.viewed_count(), 1);
+            assert!(f.viewed.contains(&f.items[0].id));
+            assert_eq!(s.hub.marks.get(&s.edition().unwrap()), Some(&f.viewed));
+            assert_eq!(f.updates.as_ref().unwrap().kept, 1);
+        });
+        ui.press("n");
+        ui.flush();
+        assert_eq!(ui.read(|s| s.hosted_item().unwrap().files.active()), 2);
+        ui.click("review-missing");
+        ui.read(|s| {
+            assert!(matches!(&s.menu, Some(crate::Menu::Notice(_, names)) if names == "README.md"))
+        });
+        ui.press("escape");
+        ui.flush();
+        ui.read(|s| {
+            assert!(
+                s.menu.is_none(),
+                "Escape failed to close the missing paths panel"
+            )
+        });
+        ui.click("review-updates");
+        ui.read(|s| {
+            assert!(
+                !s.hosted_item()
+                    .unwrap()
+                    .files
+                    .updates
+                    .as_ref()
+                    .unwrap()
+                    .only,
+                "Updates filter stayed enabled"
+            )
+        });
+        assert_eq!(ui.read(|s| s.hosted_item().unwrap().files.listed.len()), 3);
+        if host == Provider::GitHub {
+            ui.changed.store(false, Relaxed);
+            ui.click("back-to-review");
+            let other = ui.read(|s| s.hub.sources[1].clone());
+            ui.action(Action::Source(other));
+        }
     }
 }
 
@@ -464,7 +554,7 @@ fn close_reopen_and_merge_use_one_confirmation_bound_to_the_current_revision(
         ui.click("review-tab-0");
         ui.click("merge-item");
         let serial = ui.read(|s| s.hosted_item().unwrap().confirm.as_ref().unwrap().id);
-        ui.cx.simulate_keystrokes("escape");
+        ui.press("escape");
         ui.flush();
         ui.action(Action::Manage(Manage::Submit(serial)));
         ui.read(|s| assert!(s.hosted_item().unwrap().confirm.is_none()));
@@ -521,7 +611,7 @@ fn compose_published_requests_and_issues_without_crossing_accounts(cx: &mut Test
     )));
     let stale = ui.read(|s| s.active_form().unwrap().id);
     ui.cx.simulate_input("GitHub draft");
-    ui.cx.simulate_keystrokes("tab");
+    ui.press("tab");
     ui.cx.simulate_input("A regression test");
     ui.click("keep-form");
     ui.read(|s| assert!(s.active_form().is_none()));
@@ -609,7 +699,7 @@ fn worktree_tabs_fold_overflow_and_close_only_the_clicked_checkout(cx: &mut Test
             matches!(&s.options[2].1, crate::Action::SelectTab(p) if p == Path::new("fix-cache"))
         );
     });
-    ui.cx.simulate_keystrokes("escape");
+    ui.press("escape");
     ui.flush();
     ui.click("tab-fold-0");
     assert!(ui.cx.debug_bounds("tab-tree-0-0").is_none());
@@ -672,7 +762,7 @@ fn review_from_sidebar_through_files_and_drafts_on_both_hosts(cx: &mut TestAppCo
         ui.click("save-line");
         assert_eq!(ui.read(|s| s.paper().unwrap().review.comments.len()), 1);
         ui.click("finish-review");
-        ui.cx.simulate_keystrokes("escape");
+        ui.press("escape");
         ui.flush();
         ui.click("viewed-file-0");
         assert_eq!(

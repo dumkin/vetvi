@@ -13,6 +13,7 @@ pub use panes::Piece;
 mod styles;
 mod text;
 mod threads;
+mod updates;
 pub use styles::Styles;
 #[cfg(test)]
 pub(super) mod tests;
@@ -33,6 +34,8 @@ pub enum FileAction {
     NextFile(isize),
     NextUnread,
     Unread,
+    Updates,
+    Missing,
     Thread(usize),
     CloseThread,
     CopyLine(usize, bool),
@@ -71,6 +74,7 @@ pub struct Files {
     reveal_hit: bool,
     query: String,
     pub unread: bool,
+    pub updates: Option<updates::Updates>,
     pub viewed: HashSet<[u8; 32]>,
     pub collapsed: HashSet<usize>,
     pub rows: Vec<FileRow>,
@@ -127,6 +131,9 @@ impl Files {
         let mut known = self.items.iter().map(|f| f.id).collect::<HashSet<_>>();
         for file in page.items {
             if known.insert(file.id) {
+                if let Some(ref mut updates) = self.updates {
+                    updates.observe(&file, &mut self.viewed);
+                }
                 self.loaded_lines += file.lines.len();
                 self.items.push(Arc::new(file));
             }
@@ -145,7 +152,12 @@ impl Files {
     fn relist(&mut self) {
         self.listed.clear();
         for (i, f) in self.items.iter().enumerate() {
-            if self.unread && self.viewed.contains(&f.id) {
+            if self.unread && self.viewed.contains(&f.id)
+                || self
+                    .updates
+                    .as_ref()
+                    .is_some_and(|u| u.only && !u.needs_review(f))
+            {
                 continue;
             }
             if self.query.is_empty()

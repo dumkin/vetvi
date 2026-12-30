@@ -45,10 +45,15 @@ fn patches() -> Value {
     )
 }
 
-fn account(provider: Provider, host: &str) -> Result<Session> {
+fn account(
+    provider: Provider,
+    host: &str,
+    changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Session> {
     let stored = std::sync::Mutex::new(std::collections::BTreeMap::<(bool, u64), Value>::new());
     Session::simulated(Server::new(provider, host)?, move |method, url, payload| {
         let path = url.path();
+        let changed = changed.load(std::sync::atomic::Ordering::Relaxed);
         let segment = path.rsplit('/').next().unwrap();
         let issues =
             path.contains("/issues") && !url.query().unwrap_or_default().contains("is%3Apr");
@@ -69,6 +74,10 @@ fn account(provider: Provider, host: &str) -> Result<Session> {
             ]
         };
         for item in &mut cards {
+            if changed && !issues && item["number"] == 102 {
+                item["head"]["sha"] = json!("d".repeat(40));
+                item["diff_refs"]["head_sha"] = json!("d".repeat(40));
+            }
             if item["number"] == 99 {
                 item["changed_files"] = json!(41);
                 item["changes_count"] = json!("41");
@@ -192,6 +201,21 @@ fn account(provider: Provider, host: &str) -> Result<Session> {
                 }
                 json!([patches()[0]])
             }
+            "files" | "diffs" if changed && path.contains("/102/") => {
+                let mut files = patches();
+                for field in ["filename", "new_path", "old_path"] {
+                    files[2][field] = json!("CHANGELOG.md");
+                }
+                for field in ["diff", "patch"] {
+                    files[1][field] = json!(
+                        files[1][field]
+                            .as_str()
+                            .unwrap()
+                            .replace("expired()", "expired_entry()")
+                    );
+                }
+                files
+            }
             "files" | "diffs" => patches(),
             "check-runs" => {
                 json!({"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]})
@@ -262,8 +286,8 @@ fn review_window() -> Result<()> {
     let db = crate::Profile::open(None)?;
     db.remember(&loc.root, &crate::profile::identity(&loc)?)?;
     db.set("theme", "dark")?;
-    let github = account(Provider::GitHub, GITHUB)?;
-    let gitlab = account(Provider::GitLab, GITLAB)?;
+    let github = account(Provider::GitHub, GITHUB, Default::default())?;
+    let gitlab = account(Provider::GitLab, GITLAB, Default::default())?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {

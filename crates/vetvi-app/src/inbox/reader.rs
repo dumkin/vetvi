@@ -165,9 +165,13 @@ impl Reading {
     pub(super) fn received(&mut self, detail: Detail) {
         self.incoming = None;
         self.confirm = None;
-        if self.detail.as_ref().and_then(|d| d.revision.as_ref()) != detail.revision.as_ref() {
+        let previous = self.detail.as_ref().and_then(|d| d.revision.as_ref());
+        if previous != detail.revision.as_ref() {
             self.commits = Default::default();
-            self.files = Default::default();
+            self.files = match (previous, &detail.revision) {
+                (Some(old), Some(new)) => std::mem::take(&mut self.files).next_revision(old, new),
+                _ => Default::default(),
+            };
             self.discussion = Default::default();
         }
         if detail.revision.is_none() {
@@ -334,7 +338,17 @@ impl Vetvi {
                         r.discussion.data = data;
                     }
                     Data::Files(page) => {
+                        let before = r.files.viewed.len();
                         r.files.append(page);
+                        if r.files.viewed.len() > before {
+                            let key = Edition {
+                                ticket: r.ticket.clone(),
+                                account: space.account,
+                                revision: r.detail.as_ref().and_then(|d| d.revision.clone()),
+                            };
+                            s.hub.marks.insert(key.clone(), r.files.viewed.clone());
+                            s.checkpoint(&key, cx);
+                        }
                         s.queue_hosted_find(&space, false, cx);
                         if s.active_source().is_some_and(|a| a.space == space) {
                             s.prepare_hosted_files(w, cx);

@@ -40,7 +40,9 @@ impl RecentPatches {
                     + file.lines.capacity() * std::mem::size_of::<vetvi_forge::Line>()
                     + file.lines.iter().map(|l| l.text.capacity()).sum::<usize>()
             })
-            .sum();
+            .sum::<usize>()
+            + old.updates.as_ref().map_or(0, |u| u.cost())
+            + old.viewed.capacity() * 40;
         if cost > BUDGET {
             return;
         }
@@ -62,6 +64,8 @@ impl RecentPatches {
         let mut saved = Files {
             items: old.items,
             split: old.split,
+            viewed: old.viewed,
+            updates: old.updates,
             focus_left: old.focus_left,
             collapsed: old.collapsed,
             load: old.load,
@@ -75,10 +79,19 @@ impl RecentPatches {
     }
 
     pub(in crate::inbox) fn reopen(&mut self, edition: &Edition, files: &mut Files) {
-        if let Some(pos) = self.slots.iter().position(|(k, _, _)| k == edition)
-            && let Some((_, _, saved)) = self.slots.remove(pos)
+        if let Some(now) = &edition.revision
+            && let Some(pos) = self
+                .slots
+                .iter()
+                .position(|(k, _, _)| k.account == edition.account && k.ticket == edition.ticket)
+            && let Some((key, _, saved)) = self.slots.remove(pos)
+            && let Some(before) = key.revision
         {
-            *files = saved;
+            *files = if &before == now {
+                saved
+            } else {
+                saved.next_revision(&before, now)
+            };
         }
     }
 }

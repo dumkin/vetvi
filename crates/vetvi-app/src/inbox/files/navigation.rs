@@ -17,9 +17,9 @@ impl Vetvi {
             }
         })
         .detach();
-        let viewed = self.hub.marks.get(&key).cloned().unwrap_or_default();
+        let viewed = self.hub.marks.get(&key).cloned();
         if let Some(r) = self.hosted_item_mut() {
-            r.files.viewed = viewed;
+            r.files.restore_marks(viewed);
             r.files.filter = Some(input);
             r.files.relist();
         }
@@ -212,6 +212,16 @@ impl Vetvi {
                 }
             }
             FileAction::NextUnread => f.next_unread(),
+            FileAction::Updates => f.toggle_updates(),
+            FileAction::Missing => {
+                if let Some(names) = f.missing_paths() {
+                    self.dialog(
+                        Menu::Notice("Paths no longer in this diff".into(), names),
+                        w,
+                        cx,
+                    );
+                }
+            }
             FileAction::CloseThread => {
                 f.thread = None;
                 f.seek = None;

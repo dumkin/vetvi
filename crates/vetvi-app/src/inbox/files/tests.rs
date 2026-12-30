@@ -36,6 +36,56 @@ pub(in crate::inbox) fn fixture() -> Result<(Files, Conversation)> {
 }
 
 #[test]
+fn follow_up_marks_respect_base_changes_manual_unmarks_and_omitted_patches() -> Result<()> {
+    use vetvi_forge::{Page, Revision};
+    let first = Revision {
+        base: "a".repeat(40),
+        start: "b".repeat(40),
+        head: "c".repeat(40),
+    };
+    for (new_base, already_seen, expected) in
+        [(false, false, 2), (true, false, 0), (false, true, 0)]
+    {
+        let mut latest = first.clone();
+        latest.head = "d".repeat(40);
+        if new_base {
+            latest.base = "e".repeat(40);
+        }
+        let (mut old, _) = fixture()?;
+        old.load.page = 1;
+        old.viewed.extend(old.items.iter().map(|f| f.id));
+        let mut current = old.next_revision(&first, &latest);
+        current.restore_marks(already_seen.then(Default::default));
+        let mut files = fixture()?
+            .0
+            .items
+            .into_iter()
+            .map(|file| std::sync::Arc::try_unwrap(file).unwrap())
+            .collect::<Vec<_>>();
+        let omitted = files.pop().unwrap();
+        current.load.page = 1;
+        current.append(Page {
+            items: files,
+            more: true,
+            total: Some(3),
+        });
+        assert_eq!(current.viewed.len(), expected);
+        assert_eq!(current.missing_count(), 0, "A page is still pending");
+        current.load.page = 2;
+        current.append(Page {
+            items: vec![omitted],
+            more: false,
+            total: Some(3),
+        });
+        assert_eq!(current.viewed.len(), expected);
+        assert_eq!(current.updates.as_ref().unwrap().count, 1);
+        current.toggle_updates();
+        assert_eq!(current.listed, [2]);
+    }
+    Ok(())
+}
+
+#[test]
 fn thread_locations_follow_exact_wrapped_lines_and_survive_resize() -> Result<()> {
     let (mut f, discussion) = fixture()?;
     f.layout(13, 4, &discussion);
