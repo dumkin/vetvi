@@ -258,7 +258,7 @@ impl Vetvi {
 
 impl Files {
     pub fn sidebar(width: f32) -> f32 {
-        (width * 0.24).clamp(252., 402.)
+        (width * 0.24).clamp(266., 360.)
     }
     pub fn char_width(font: f32) -> f32 {
         (font - 1.).clamp(11., 24.) * 0.63

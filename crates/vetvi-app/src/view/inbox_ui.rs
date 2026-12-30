@@ -237,11 +237,7 @@ impl Vetvi {
             return div();
         };
         let files = self.hosted_item().filter(|r| r.section == Section::Files);
-        let sidebar = if files.is_some() {
-            crate::inbox::Files::sidebar(width)
-        } else {
-            (width * 0.24).clamp(266., 360.)
-        };
+        let sidebar = crate::inbox::Files::sidebar(width);
         div()
             .flex()
             .flex_1()
@@ -404,12 +400,6 @@ impl Vetvi {
                     .child("Load more"),
             );
         }
-        if source.login.is_none() {
-            nav = nav.child(
-                tool("git-branch", "Connect account", "Integrations", c, cx)
-                    .text_color(rgb(c.link)),
-            );
-        }
         nav
     }
 
@@ -468,12 +458,19 @@ impl Vetvi {
     ) -> Div {
         let base = col().flex_1().overflow_hidden().bg(rgb(c.bg));
         let Some(reading) = desk.reading.as_ref().filter(|r| r.ticket.kind() == kind) else {
-            let hint = if let Some(account) = self.accounts.items.iter().find(|a| {
+            let locked = self.accounts.items.iter().find(|a| {
                 Some(a.id) == source.space.account
                     && &a.server == source.space.project.server()
                     && a.session.is_none()
-            }) {
+            });
+            let queue = desk.list(kind);
+            let hint = if let Some(account) = locked {
                 account.failure.as_deref().unwrap_or("Connecting…")
+            } else if queue.pending.is_some() {
+                "Loading…"
+            } else if queue.items.is_empty() && queue.error.is_none() && queue.query.text.is_empty()
+            {
+                "You're caught up"
             } else if kind == Kind::Issue {
                 "Select an issue or enter its number"
             } else {
@@ -489,10 +486,15 @@ impl Vetvi {
                         .text_color(rgb(c.muted))
                         .child(hint.to_owned()),
                 )
-                .child(
-                    tool("settings-2", "Integrations", "Integrations", c, cx)
-                        .text_color(rgb(c.link)),
-                );
+                .when(locked.is_some() || source.login.is_none(), |v| {
+                    v.child(
+                        button("manage-host-accounts", Action::Run("Integrations"), c, cx)
+                            .aria_label("Connect an account")
+                            .child(icon("settings-2"))
+                            .child("Connect an account")
+                            .text_color(rgb(c.link)),
+                    )
+                });
         };
         let mut main = base.child(ticket_header(reading, c, cx));
         if let Some(error) = &reading.error {
