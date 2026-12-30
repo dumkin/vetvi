@@ -12,13 +12,27 @@ fn action(
     control(id, Do::Feedback(op), hint, c, cx)
 }
 
-fn primary(button: Stateful<Div>, c: Paint) -> Stateful<Div> {
-    button
-        .px_3()
-        .bg(rgb(c.accent))
-        .text_color(rgb(c.bg))
-        .font_weight(FontWeight::SEMIBOLD)
-        .hover(move |v| v.bg(rgb(tint(c.accent, c.txt, 18))))
+fn primary(
+    id: impl Into<ElementId>,
+    op: Op,
+    hint: impl Into<SharedString>,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
+    action(
+        id,
+        op,
+        hint,
+        Paint {
+            hover: tint(c.accent, c.txt, 18),
+            ..c
+        },
+        cx,
+    )
+    .px_3()
+    .bg(rgb(c.accent))
+    .text_color(rgb(c.bg))
+    .font_weight(FontWeight::SEMIBOLD)
 }
 
 impl Vetvi {
@@ -50,8 +64,8 @@ impl Vetvi {
                             .flex_1()
                             .text_color(rgb(c.muted)),
                     )
-                    .child(primary(
-                        action(
+                    .child(
+                        primary(
                             "connect-review",
                             Op::Begin(Target::Comment),
                             title.clone(),
@@ -59,8 +73,7 @@ impl Vetvi {
                             cx,
                         )
                         .child(title),
-                        c,
-                    )),
+                    ),
             );
         };
         if let Some(paper) = paper {
@@ -135,8 +148,8 @@ impl Vetvi {
             } else {
                 "Review changes".to_string()
             };
-            actions = actions.child(primary(
-                action(
+            actions = actions.child(
+                primary(
                     "finish-review",
                     Op::Begin(Target::Review),
                     "Review drafts, comment, approve, or request changes",
@@ -145,8 +158,7 @@ impl Vetvi {
                 )
                 .child(icon("list-checks"))
                 .child(title),
-                c,
-            ));
+            );
         }
         panel.child(actions)
     }
@@ -297,8 +309,8 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
     if inline {
         footer = footer
             .child(action("publish-line", Op::Post(id), label, c, cx).child(label))
-            .child(primary(
-                action(
+            .child(
+                primary(
                     "save-line",
                     Op::Keep(id),
                     format!("Save locally for this review · {command}"),
@@ -306,8 +318,7 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
                     cx,
                 )
                 .child("Add to review"),
-                c,
-            ));
+            );
     } else {
         let needs_text = summary && text.trim().is_empty() && p.review.validate(provider).is_err();
         if needs_text && width >= 590. {
@@ -317,8 +328,8 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
                     .text_color(rgb(c.muted)),
             );
         }
-        footer = footer.child(primary(
-            action(
+        footer = footer.child(
+            primary(
                 "publish-feedback",
                 Op::Post(id),
                 format!("{label} · {command}"),
@@ -327,8 +338,7 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
             )
             .child(icon("send"))
             .child(label),
-            c,
-        ));
+        );
     }
     panel
         .child(Textarea::new(&editor.field).h(px(if summary { 96. } else { 84. })))

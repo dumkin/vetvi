@@ -519,18 +519,26 @@ fn row(
                 };
                 let a = Do::Feedback(Feedback::Begin(Target::Inline(anchor)));
                 gutter = gutter.child(
-                    control(("line-note", n), a, label, c, cx)
-                        .h(px(20.))
-                        .w(px(21.))
-                        .px_0()
-                        .justify_center()
-                        .text_color(rgb(c.bg))
-                        .bg(rgb(if saved { c.gold } else { c.link }))
-                        .hover(move |v| v.bg(rgb(c.accent)))
-                        .when(!chosen && !saved, |v| {
-                            v.opacity(0.).group_hover(group.clone(), |v| v.opacity(1.))
-                        })
-                        .child(icon(if saved { "message-square" } else { "plus" })),
+                    control(
+                        ("line-note", n),
+                        a,
+                        label,
+                        Paint {
+                            hover: c.accent,
+                            ..c
+                        },
+                        cx,
+                    )
+                    .h(px(20.))
+                    .w(px(21.))
+                    .px_0()
+                    .justify_center()
+                    .text_color(rgb(c.bg))
+                    .bg(rgb(if saved { c.gold } else { c.link }))
+                    .when(!chosen && !saved, |v| {
+                        v.opacity(0.).group_hover(group.clone(), |v| v.opacity(1.))
+                    })
+                    .child(icon(if saved { "message-square" } else { "plus" })),
                 );
             }
             base = base
