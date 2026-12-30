@@ -22,7 +22,6 @@ pub enum Action {
     Inbox(Box<inbox::Action>),
     Submenu(Vec<(String, Action)>),
     MenuParent,
-    Browse(forge::Browse),
     Resume(String),
     Review(Review),
     Run(&'static str),
@@ -112,7 +111,6 @@ pub enum Menu {
     Conflict,
     DiscardResolution,
     Notice(String, String),
-    Request(Box<forge::Card>),
 }
 
 /// Resolve the highlighted ref once. In particular, a remote write must use
@@ -634,18 +632,6 @@ impl Vetvi {
             Some(Menu::Form(forge::COMMAND, _)) => {
                 if let Some(link) = v.first() {
                     self.preview_request(link, w, cx);
-                }
-            }
-            Some(Menu::Request(card)) => {
-                if card.files.visible {
-                    return;
-                }
-                if let Some(review) = card.review(&self.t.key).cloned() {
-                    self.dismiss(w, cx);
-                    self.remember_visit();
-                    self.review(review, w, cx);
-                } else if card.result.is_some() {
-                    self.dismiss(w, cx);
                 }
             }
             Some(Menu::Form(k, _)) => {
@@ -1571,7 +1557,6 @@ impl Vetvi {
             Action::Inbox(action) => self.inbox_action(*action, w, cx),
             Action::MenuParent => self.back_to_context(w, cx),
             Action::Submenu(_) => {}
-            Action::Browse(action) => self.browse_request(action, w, cx),
             Action::Visit(pick) => self.travel(pick, w, cx),
             Action::TagDetails(key) => self.tag_details(key, true, w, cx),
             Action::TagRemote(key) => self.pick_tag_destination(Some(key), w, cx),
@@ -2706,7 +2691,10 @@ impl Vetvi {
                 w,
                 cx,
             ),
-            forge::COMMAND => prompt(self, vec![("Public request URL", blank)]),
+            forge::COMMAND => prompt(
+                self,
+                vec![("Pull request, merge request, or issue URL", blank)],
+            ),
             "Compare branch" => prompt(
                 self,
                 vec![

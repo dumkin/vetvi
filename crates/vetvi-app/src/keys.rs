@@ -307,45 +307,7 @@ impl Vetvi {
                 && !ctrl
                 && !m.alt
                 && !e.is_held;
-            let reading_files =
-                matches!(&self.menu, Some(Menu::Request(card)) if card.files.visible);
             match k {
-                "escape" if reading_files => self.browse_request(forge::Browse::Overview, w, cx),
-                "f" if !ctrl
-                    && !m.alt
-                    && !shift
-                    && !reading_files
-                    && matches!(self.menu, Some(Menu::Request(_))) =>
-                {
-                    self.browse_request(forge::Browse::Files, w, cx);
-                }
-                "space" if reading_files && !ctrl && !m.alt && !shift => {
-                    if let Some(Menu::Request(card)) = &self.menu
-                        && let Some(file) = card.files.active()
-                    {
-                        self.browse_request(forge::Browse::ToggleReviewed(file.id), w, cx);
-                    }
-                }
-                "left" | "right" if reading_files && !ctrl && shift && !m.alt => {
-                    let dir = if k == "right" { 1 } else { -1 };
-                    self.browse_request(forge::Browse::Unreviewed(dir), w, cx);
-                }
-                "left" | "right" if reading_files && !ctrl && !shift => {
-                    let dir = if k == "right" { 1 } else { -1 };
-                    if !m.alt {
-                        self.browse_request(forge::Browse::Step(dir), w, cx);
-                    } else if !e.is_held {
-                        self.browse_request(forge::Browse::Page(dir), w, cx);
-                    }
-                }
-                "up" | "down" | "home" | "end" if reading_files && !ctrl && !m.alt && !shift => {
-                    self.scroll_dialog(match k {
-                        "up" => -1,
-                        "down" => 1,
-                        "home" => isize::MIN,
-                        _ => isize::MAX,
-                    })
-                }
                 "escape" | "left" if self.parent_menu.is_some() => self.back_to_context(w, cx),
                 "right"
                     if self.context.is_some()
@@ -382,7 +344,7 @@ impl Vetvi {
                         && !m.alt
                         && matches!(
                             self.menu,
-                            Some(Menu::Confirm { .. } | Menu::FetchGroup(_) | Menu::Request(_))
+                            Some(Menu::Confirm { .. } | Menu::FetchGroup(_))
                         ) =>
                 {
                     self.scroll_dialog(if k == "pagedown" { 18 } else { -18 });
@@ -396,12 +358,7 @@ impl Vetvi {
                     if (ctrl && !shift && !m.alt && !matches!(self.menu, Some(Menu::Conflict)))
                         || matches!(
                             self.menu,
-                            Some(
-                                Menu::List(_)
-                                    | Menu::Form(..)
-                                    | Menu::Notice(..)
-                                    | Menu::Request(_)
-                            )
+                            Some(Menu::List(_) | Menu::Form(..) | Menu::Notice(..))
                         ) =>
                 {
                     self.submit(w, cx)
@@ -479,18 +436,7 @@ impl Vetvi {
     }
 
     fn scroll_dialog(&self, delta: isize) {
-        let handle;
-        let scroll = if let Some(Menu::Request(card)) = &self.menu
-            && card.files.visible
-        {
-            let Some(list) = card.files.scroll() else {
-                return;
-            };
-            handle = list.0.borrow();
-            &handle.base_handle
-        } else {
-            &self.dialog_scroll
-        };
+        let scroll = &self.dialog_scroll;
         let row = px(self.font * 1.5);
         let page = (scroll.bounds().size.height - row).max(row);
         let mut at = scroll.offset();

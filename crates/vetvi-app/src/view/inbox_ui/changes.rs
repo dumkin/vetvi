@@ -100,6 +100,16 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                 )
                 .child(fill())
                 .child(
+                    control(
+                        "local-review",
+                        Do::Local,
+                        "Compare these revisions locally without changing branches",
+                        c,
+                        cx,
+                    )
+                    .child(icon("git-compare")),
+                )
+                .child(
                     control("reread-review", Do::Refresh, "Refresh · F5", c, cx)
                         .child(icon("refresh-cw")),
                 )

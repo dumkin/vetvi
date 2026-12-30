@@ -1677,29 +1677,24 @@ impl Vetvi {
         let mut box_ui = surface(c)
             .id("dialog")
             .role(Role::Dialog)
-            .w(px(
-                if matches!(m, Menu::Request(card) if card.files.visible) {
-                    forge::Browser::width(w)
-                } else if matches!(m, Menu::Conflict) {
-                    (f32::from(w.viewport_size().width) - 48.).clamp(
-                        300.,
-                        self.resolution.as_ref().map_or(1200., |v| v.content_size.0),
-                    )
-                } else if matches!(
-                    m,
-                    Menu::Rebase | Menu::List("Keyboard shortcuts" | "Assign shortcut")
-                ) {
-                    850.
-                } else {
-                    600.
-                },
-            ))
+            .w(px(if matches!(m, Menu::Conflict) {
+                (f32::from(w.viewport_size().width) - 48.).clamp(
+                    300.,
+                    self.resolution.as_ref().map_or(1200., |v| v.content_size.0),
+                )
+            } else if matches!(
+                m,
+                Menu::Rebase | Menu::List("Keyboard shortcuts" | "Assign shortcut")
+            ) {
+                850.
+            } else {
+                600.
+            }))
             .max_h(px(height - 90.))
             .p_4()
             .gap_3();
         let mut ok = "Continue";
         let mut accept = true;
-        let request_title;
         let title = match m {
             Menu::Quit(..) => "Quit with unsaved changes?",
             Menu::Forget(_) => "Forget repository?",
@@ -1716,10 +1711,6 @@ impl Vetvi {
             Menu::Conflict => "Resolve conflict",
             Menu::DiscardResolution => "Discard unsaved resolution?",
             Menu::Notice(title, _) => title.as_str(),
-            Menu::Request(card) => {
-                request_title = card.label();
-                &request_title
-            }
         };
         box_ui = box_ui.aria_label(title.to_owned()).child(
             line()
@@ -1811,10 +1802,6 @@ impl Vetvi {
                     ok = "Connect";
                     box_ui = box_ui.child(self.token_help(command, provider, c, cx));
                 }
-            }
-            Menu::Request(card) => {
-                accept = false;
-                box_ui = box_ui.child(request::preview(self, card, height, c, cx));
             }
             Menu::List(title) => {
                 accept = false;

@@ -158,3 +158,42 @@ fn review_sections_and_settings_fit_a_narrow_window(cx: &mut TestAppContext) {
     ui.click("Integrations");
     ui.read(|s| assert!(s.settings.is_some()));
 }
+
+#[gpui::test]
+fn pasted_links_open_in_the_correct_project_without_changing_the_default(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 960.);
+    for (url, tab) in [
+        (
+            format!("https://{GITLAB}/team/atlas/-/merge_requests/102/diffs?view=parallel#target"),
+            Section::Files,
+        ),
+        (
+            format!("https://{GITHUB}/team/atlas/pull/102/commits"),
+            Section::Commits,
+        ),
+        (
+            format!("https://{GITHUB}/Team/Atlas/pull/102/checks"),
+            Section::Checks,
+        ),
+    ] {
+        ui.cx
+            .update(|w, cx| ui.app.update(cx, |s, cx| s.preview_request(&url, w, cx)));
+        ui.flush();
+        ui.read(|s| {
+            let r = s.hosted_item().unwrap();
+            assert!(s.active_source().unwrap().space.account.is_some());
+            assert!(url.starts_with(&format!("https://{}/", r.ticket.project().server().host())));
+            assert_eq!(r.ticket.number(), 102);
+            assert_eq!(r.section, tab, "{url} · {:?}", r.error);
+            if tab == Section::Files {
+                assert!(r.files.filter.is_some());
+                assert_eq!(r.files.items.len(), 3);
+            }
+        });
+        ui.action(Action::Close);
+        assert_eq!(
+            ui.read(|s| s.active_source().unwrap().remote.clone()),
+            "origin"
+        );
+    }
+}

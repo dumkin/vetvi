@@ -7,6 +7,7 @@ mod feedback;
 mod files;
 #[cfg(all(test, any(debug_assertions, windows)))]
 mod fixture;
+mod links;
 pub use feedback::{Feedback, Paper, Target};
 mod reader;
 pub use files::{FileAction, FileRow, Files};
@@ -93,6 +94,8 @@ fn sources(remotes: &[Remote], accounts: &integrations::Accounts, preference: &s
 #[derive(Default)]
 pub struct Hub {
     repo: String,
+    link: Option<Source>,
+    destination: Option<(Ticket, Section)>,
     pub sources: Vec<Source>,
     pub desks: HashMap<Space, Desk>,
     pub shown: Option<Kind>,
@@ -283,6 +286,7 @@ pub enum Action {
     Refresh,
     Close,
     Browser(Ticket),
+    Local,
     Show(Section),
     NextSectionPage,
     ToggleSystem,
@@ -373,7 +377,7 @@ impl Vetvi {
 
     pub fn active_source(&self) -> Option<&Source> {
         if self.hub.repo == self.t.key {
-            self.hub.sources.first()
+            self.hub.link.as_ref().or_else(|| self.hub.sources.first())
         } else {
             None
         }
@@ -404,15 +408,27 @@ impl Vetvi {
         // graph does not invalidate the separately verified remote list.
         if self.t.key.is_empty() || !self.db.trusted(&self.t.path, &self.t.key) {
             self.hub.sources.clear();
+            self.hub.link = None;
+            self.hub.destination = None;
             self.hub.shown = None;
             return;
         }
         let preference = self.db.get(&format!("hosted-source/{}", self.t.key));
         let sources = sources(&self.t.hosts, &self.accounts, &preference);
         let same_repo = self.hub.repo == self.t.key;
-        let changed =
-            self.hub.sources.first().map(|s| &s.space) != sources.first().map(|s| &s.space);
-        if !same_repo || sources.is_empty() || changed && sources[0].space.account.is_none() {
+        let previous = self.active_source().map(|s| s.space.clone());
+        let lost_link = self
+            .hub
+            .link
+            .as_ref()
+            .is_some_and(|s| s.space.account.is_some() && !sources.contains(s));
+        if !same_repo || lost_link {
+            self.hub.link = None;
+            self.hub.destination = None;
+        }
+        let next = self.hub.link.as_ref().or_else(|| sources.first());
+        let changed = previous.as_ref() != next.map(|s| &s.space);
+        if !same_repo || lost_link || next.is_none_or(|s| changed && s.space.account.is_none()) {
             self.hub.shown = None;
             self.hub.search = None;
         }
@@ -422,18 +438,7 @@ impl Vetvi {
             return;
         };
         let space = source.space;
-        if self.hub.desks.len() >= 12
-            && !self.hub.desks.contains_key(&space)
-            && let Some(oldest) = self
-                .hub
-                .desks
-                .iter()
-                .min_by_key(|(_, d)| d.last_used)
-                .map(|(k, _)| k.clone())
-        {
-            self.hub.desks.remove(&oldest);
-        }
-        self.hub.desks.entry(space.clone()).or_default().last_used = Instant::now();
+        self.ensure_desk(&space);
         let hosts = self
             .t
             .hosts
@@ -446,10 +451,27 @@ impl Vetvi {
                 self.request_queue(kind, false, false, w, cx);
             }
         }
-        if changed && let Some(kind) = self.hub.shown {
+        if self.hub.destination.is_some() {
+            self.resume_link(w, cx);
+        } else if changed && let Some(kind) = self.hub.shown {
             self.open_inbox(kind, w, cx);
         }
         cx.notify();
+    }
+
+    fn ensure_desk(&mut self, space: &Space) {
+        if self.hub.desks.len() >= 12
+            && !self.hub.desks.contains_key(space)
+            && let Some(oldest) = self
+                .hub
+                .desks
+                .iter()
+                .min_by_key(|(_, d)| d.last_used)
+                .map(|(k, _)| k.clone())
+        {
+            self.hub.desks.remove(&oldest);
+        }
+        self.hub.desks.entry(space.clone()).or_default().last_used = Instant::now();
     }
 
     fn request_queue(
@@ -551,6 +573,14 @@ impl Vetvi {
         if &space.project != ticket.project() {
             return;
         }
+        if self
+            .hub
+            .destination
+            .as_ref()
+            .is_some_and(|(t, _)| *t != ticket)
+        {
+            self.hub.destination = None;
+        }
         let Some(client) = self.read_client(&space) else {
             return;
         };
@@ -606,8 +636,14 @@ impl Vetvi {
                             .is_some_and(|source| source.space == space)
                             && s.inbox_kind().is_some()
                         {
+                            s.resume_link(w, cx);
                             s.fetch_section(Section::Overview, false, w, cx);
                             if section != Section::Overview {
+                                if section == Section::Files
+                                    && s.hosted_item().is_some_and(|r| r.files.filter.is_none())
+                                {
+                                    s.init_file_search(w, cx);
+                                }
                                 s.fetch_section(section, false, w, cx);
                             }
                         }
@@ -733,7 +769,10 @@ impl Vetvi {
                     cx.open_url(&link);
                 }
             }
+            Action::Local => self.compare_hosted_locally(w, cx),
             Action::Close => {
+                self.hub.link = None;
+                self.hub.destination = None;
                 self.hub.shown = None;
                 self.hub.search = None;
                 self.focus.focus(w, cx);
@@ -787,7 +826,12 @@ impl Vetvi {
                         )
                         .is_ok()
                     {
+                        let linked = self.hub.link.take().is_some();
+                        self.hub.destination = None;
                         self.refresh_sources(w, cx);
+                        if linked && let Some(kind) = self.inbox_kind() {
+                            self.open_inbox(kind, w, cx);
+                        }
                     } else {
                         self.message = "Could not save the review source.".into();
                     }
