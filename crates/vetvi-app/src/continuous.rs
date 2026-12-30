@@ -198,6 +198,41 @@ impl List {
         self.heights.start(self.current) + self.offset
     }
 
+    fn visible_slot(&self) -> Option<usize> {
+        let cursor = self.cursor();
+        self.viewport
+            .contains(&cursor)
+            .then(|| cursor - self.viewport.start)
+    }
+
+    /// Keep only geometry across a status refresh. Even a matching path and
+    /// status can contain new bytes, so every preview must be read again.
+    fn restore_layout(&mut self, old: &List, map: impl Fn(usize) -> Option<usize>) {
+        let mut closest = None;
+        for (i, before) in old.sections.iter().enumerate() {
+            let Some(j) = map(before.file) else { continue };
+            let after = &mut self.sections[j];
+            after.height = before.height;
+            after.collapsed = before.collapsed;
+            self.heights
+                .resize(j, if after.collapsed { 1 } else { after.height });
+            // Prefer the next file when the current one left this side.
+            let rank = (i.abs_diff(old.current), i < old.current);
+            if closest.is_none_or(|(best, _)| rank < best) {
+                closest = Some((rank, j));
+            }
+        }
+        if let Some(((distance, _), j)) = closest {
+            self.current = j;
+            self.offset = if distance == 0 { old.offset } else { 0 };
+        }
+        self.scroll.scroll_to_item_strict_with_offset(
+            self.cursor(),
+            ScrollStrategy::Top,
+            old.visible_slot().unwrap_or(0),
+        );
+    }
+
     fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
         self.current = i;
         self.offset = if self.sections[i].collapsed {
@@ -358,28 +393,45 @@ impl Tab {
     }
 }
 
+fn section_key<'a>(
+    files: &[FileItem],
+    status: &'a read::Status,
+    i: usize,
+) -> Option<(&'static str, &'a [u8])> {
+    let item = files.get(i)?;
+    Some((item.section(), &status.files.get(item.index)?.raw_path))
+}
+
 impl Vetvi {
     pub fn refresh_list(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
-        let previous = self
-            .t
-            .item()
-            .and_then(|f| self.t.status_file().map(|s| (f.mode, s.raw_path.clone())));
         let files = Tab::working_files(&status);
-        let file = previous.as_ref().and_then(|(mode, path)| {
-            files
-                .iter()
-                .position(|f| f.mode == *mode && status.files[f.index].raw_path == *path)
-        });
-        self.t.file = file.unwrap_or_else(|| self.t.file.min(files.len().saturating_sub(1)));
-        self.t.files = files;
-        self.t.status = Some(status);
+        let old_files = std::mem::replace(&mut self.t.files, files);
+        let old_status = self.t.status.replace(status);
+        self.t.file = self.t.file.min(self.t.files.len().saturating_sub(1));
         self.t.stale = false;
         self.t.build_files(self.tree);
-        if self.t.files.is_empty() {
+        let Some(mut list) = self.fresh_list() else {
             self.run("Back to graph", w, cx);
-        } else {
-            self.start_list(w, cx);
+            return;
+        };
+        if let (Some(old), Some(previous), Some(now)) = (
+            self.t.reader.continuous.as_ref(),
+            old_status.as_ref(),
+            self.t.status.as_ref(),
+        ) {
+            let positions: HashMap<_, _> = list
+                .sections
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| Some((section_key(&self.t.files, now, s.file)?, i)))
+                .collect();
+            list.restore_layout(old, |i| {
+                positions
+                    .get(&section_key(&old_files, previous, i)?)
+                    .copied()
+            });
         }
+        self.display_list(list, w, cx);
     }
 
     /// Rebuild section order from the current file versions and filters.
@@ -566,6 +618,10 @@ impl Vetvi {
         let Some(list) = self.t.reader.continuous.as_mut() else {
             return;
         };
+        let slot =
+            (!files && !matches!(delta, isize::MIN | isize::MAX) && delta.unsigned_abs() > 1)
+                .then(|| list.visible_slot())
+                .flatten();
         self.t.file = if files {
             let i = list
                 .current
@@ -576,6 +632,10 @@ impl Vetvi {
             let (i, offset) = list.locate(list.cursor().saturating_add_signed(delta));
             list.go(i, offset, ScrollStrategy::Nearest)
         };
+        if let Some(slot) = slot {
+            list.scroll
+                .scroll_to_item_strict_with_offset(list.cursor(), ScrollStrategy::Top, slot);
+        }
         self.t.show_file(self.tree);
     }
 
@@ -696,6 +756,47 @@ mod tests {
             old_mode: "100644".into(),
             new_mode: "100644".into(),
         }
+    }
+
+    #[test]
+    fn refresh_keeps_position_and_folds_but_never_stale_pages() {
+        let mut before = List::new(vec![7, 2, 5], 2).unwrap();
+        before.install(
+            1,
+            Page::prepare(patch("@@ -1 +1 @@\n-a\n+b\n"), file(), false),
+        );
+        before.offset = 2;
+        before.sections[2].collapsed = true;
+        before.viewport = 1..6;
+        let mut after = List::new(vec![4, 3, 0, 1], 4).unwrap();
+        after.restore_layout(&before, |i| match i {
+            7 => Some(1),
+            2 => Some(2),
+            5 => Some(3),
+            _ => None,
+        });
+        assert_eq!((after.current, after.offset), (2, 2));
+        assert_eq!(after.cursor(), before.cursor() + 2);
+        assert!(after.sections[3].collapsed);
+        assert_eq!(after.len(), after.heights.start(3) + 1);
+        assert_eq!(after.bytes, 0);
+        assert!(after.sections.iter().all(|s| s.page.is_none()));
+        assert_eq!(after.request(2..after.len()), Some(2));
+        after.install(2, Page::message("File changed"));
+        assert_eq!(after.offset, 1);
+    }
+
+    #[test]
+    fn refreshed_list_selects_the_next_header_when_the_active_side_disappears() {
+        let mut before = List::new(vec![0, 1, 2], 1).unwrap();
+        before.offset = 1;
+        let mut after = List::new(vec![0, 1, 2], 2).unwrap();
+        after.restore_layout(&before, |i| match i {
+            0 => Some(0),
+            2 => Some(1),
+            _ => None,
+        });
+        assert_eq!((after.current, after.offset), (1, 0));
     }
 
     #[test]
