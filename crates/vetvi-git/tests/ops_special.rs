@@ -158,6 +158,64 @@ fn submodule_initialization_reviews_path_source_and_index_before_download() -> R
 }
 
 #[test]
+fn initialize_and_update_a_cached_submodule_at_the_reviewed_commit() -> Result<()> {
+    if !isolated(Some(
+        "initialize_and_update_a_cached_submodule_at_the_reviewed_commit",
+    )) {
+        return Ok(());
+    }
+    let child = Fixture::new();
+    child.commit("file", "first", "initial");
+    let first = child.git(&["rev-parse", "HEAD"]);
+    child.commit("file", "second", "next");
+    let second = child.git(&["rev-parse", "HEAD"]);
+    let parent = Fixture::new();
+    let name = "vendor/sample";
+    let folder = parent.root().join(name);
+    // Populate the object cache from a local fixture. The isolated runner
+    // allows only file transport, so an accidental HTTPS fetch fails.
+    parent.git(&[
+        "submodule",
+        "add",
+        "--name",
+        "sample",
+        &path(child.root()),
+        name,
+    ]);
+    let url = "https://example.test/team/sample.git";
+    parent.git(&[
+        "config",
+        "--file",
+        ".gitmodules",
+        "submodule.sample.url",
+        url,
+    ]);
+    git(&folder, &["remote", "set-url", "origin", url]);
+    parent.git(&["add", ".gitmodules"]);
+    parent.git(&["commit", "-m", "register"]);
+    parent.git(&["submodule", "deinit", "--", name]);
+    assert!(!folder.join(".git").exists());
+    let plan = || ops::plan(parent.root(), UpdateSubmodule(name.into()));
+    let init = plan()?;
+    let prompt = init.confirmation().unwrap();
+    assert_eq!(prompt.action, "Initialize");
+    assert!(prompt.question.contains(url));
+    assert!(prompt.question.contains(&second[..10]));
+    ops::execute(init)?;
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), second);
+    assert_eq!(fs::read_to_string(folder.join("file"))?, "second");
+
+    git(&folder, &["checkout", "--detach", &first]);
+    let update = plan()?;
+    assert_eq!(update.confirmation().unwrap().action, "Update");
+    ops::execute(update)?;
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), second);
+    assert_eq!(parent.git(&["rev-parse", ":vendor/sample"]), second);
+    assert!(parent.git(&["status", "--porcelain"]).is_empty());
+    Ok(())
+}
+
+#[test]
 fn dirty_module_is_not_a_parent_change() -> Result<()> {
     if !isolated(Some("dirty_module_is_not_a_parent_change")) {
         return Ok(());
