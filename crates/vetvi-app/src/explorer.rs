@@ -594,10 +594,16 @@ pub(super) fn file_order(
                 _ => 4,
             };
             rank(x).cmp(&rank(y)).then_with(|| {
-                if tree {
-                    x.path.split('/').cmp(y.path.split('/'))
-                } else {
+                if !tree {
                     x.path.cmp(&y.path)
+                } else {
+                    // Most adjacent paths share a parent. Compare the leaf
+                    // directly without iterating over the common ancestors.
+                    match (x.path.rsplit_once('/'), y.path.rsplit_once('/')) {
+                        (Some((a, left)), Some((b, right))) if a == b => left.cmp(right),
+                        (None, None) => x.path.cmp(&y.path),
+                        _ => x.path.split('/').cmp(y.path.split('/')),
+                    }
                 }
             })
         });
@@ -867,6 +873,43 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::{Change, FileItem, FileRow, Mode, Tab};
+    #[test]
+    fn tree_sort_keeps_siblings_together_even_when_raw_paths_interleave() {
+        let paths = [
+            "src.rs",
+            "src/z",
+            "src/lib.rs",
+            "src/lib/β.rs",
+            "src/lib/a.rs",
+            "src/f",
+            "src-backup/a",
+            "build",
+            "src/lib.rs.old",
+            "src/lib/0.rs",
+        ];
+        let mut t = Tab::default();
+        for (index, path) in paths.iter().enumerate() {
+            t.files.push(FileItem {
+                index,
+                path: (*path).into(),
+                mode: Some(Mode::Unstaged),
+                status: 'M',
+                conflict: false,
+                collision: false,
+            });
+        }
+        let mut expected = (0..paths.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| paths[a].split('/').cmp(paths[b].split('/')));
+        let order = super::file_order(&t.files, &t.progress, super::FileOrder::Tree);
+        assert_eq!(order, expected);
+        expected.sort_by_key(|&i| paths[i]);
+        assert_ne!(order, expected);
+        assert_eq!(
+            super::file_order(&t.files, &t.progress, super::FileOrder::Projected),
+            expected
+        );
+    }
+
     #[test]
     fn sibling_headings_keep_exact_totals_across_depths_sections_and_folds() {
         let mut tab = Tab::default();
