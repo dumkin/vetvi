@@ -137,6 +137,50 @@ fn checkout_launcher_checks_nested_settings_and_attributes_at_use_time() {
 }
 
 #[test]
+fn pruned_module_status_requires_the_exact_index_tree_and_disk_bytes() {
+    if !isolated(Some(
+        "read::native::tests::pruned_module_status_requires_the_exact_index_tree_and_disk_bytes",
+    )) {
+        return;
+    }
+    let child = Fixture::new();
+    fs::create_dir(child.root().join("nested")).unwrap();
+    child.commit("nested/file", "base", "base");
+    let fx = Fixture::new();
+    let root = fx.root().canonicalize().unwrap();
+    let name = "vendor/live";
+    fx.git(&["submodule", "add", child.root().to_str().unwrap(), name]);
+    let scope = || plain_module(&root, name);
+    let full = Some(ModuleStatus::ScanWithGit);
+    let clean = Some(ModuleStatus::Pristine);
+    for key in ["core.filemode", "core.autocrlf"] {
+        fx.git(&["-C", name, "config", key, "false"]);
+    }
+    assert_eq!(scope(), full, "attached HEAD");
+    fx.git(&["-C", name, "switch", "--detach"]);
+    assert_eq!(scope(), clean);
+    let path = root.join(name).join("nested/file");
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    fs::write(&path, "edit").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert_eq!(scope(), full, "same-size save");
+    fs::write(&path, "base").unwrap();
+    let extra = path.with_file_name("extra");
+    fs::write(&extra, "private").unwrap();
+    assert_eq!(scope(), full, "extra file");
+    fs::remove_file(extra).unwrap();
+    assert_eq!(scope(), clean);
+    fx.git(&["-C", name, "rm", "--cached", "nested/file"]);
+    fs::remove_file(path).unwrap();
+    assert_eq!(scope(), full, "staged deletion in the child");
+}
+
+#[test]
 fn parent_status_matches_git_for_detached_and_empty_submodules() {
     if !isolated(Some(
         "read::native::tests::parent_status_matches_git_for_detached_and_empty_submodules",

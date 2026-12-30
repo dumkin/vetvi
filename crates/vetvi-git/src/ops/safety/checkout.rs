@@ -2,7 +2,7 @@
 //! for external tools. A quiet switch and its status check can use the same
 //! installation's binary when only Git itself can run.
 use super::*;
-use crate::read::native::SwitchPaths;
+use crate::read::native::{ModuleStatus, SwitchPaths};
 
 const HOOKS: [&str; 3] = [
     "post-checkout",
@@ -69,13 +69,19 @@ impl Builtin {
 
     // Unlike switch --no-recurse-submodules, a full status can start
     // another Git with a child repository's own configuration.
-    pub(super) fn can_read_status(&self, root: &Path, common: &Path) -> bool {
-        self.still_valid(root, common)
-            && self.modules.as_ref().is_some_and(|names| {
-                names
-                    .iter()
-                    .all(|name| crate::read::native::plain_module(root, name).is_some())
-            })
+    pub(super) fn status_scope(&self, root: &Path, common: &Path) -> Option<ModuleStatus> {
+        self.still_valid(root, common).then_some(())?;
+        let modules = self.modules.as_ref()?;
+        if modules.is_empty() {
+            return Some(ModuleStatus::ScanWithGit);
+        }
+        let mut scope = ModuleStatus::Pristine;
+        for name in modules {
+            if crate::read::native::plain_module(root, name)? == ModuleStatus::ScanWithGit {
+                scope = ModuleStatus::ScanWithGit;
+            }
+        }
+        Some(scope)
     }
 
     // A conditional include can change the active settings just by
@@ -139,12 +145,18 @@ mod tests {
         };
         let prepared = Builtin::prepare(&common, config, &[], &paths).unwrap();
         assert!(prepared.still_valid(root, &common));
-        assert!(prepared.can_read_status(root, &common));
+        assert_eq!(
+            prepared.status_scope(root, &common),
+            Some(ModuleStatus::ScanWithGit)
+        );
         let linked = Builtin::prepare(&common, config, b"H 160000 id 0\tchild\0", &paths).unwrap();
         assert!(linked.still_valid(root, &common));
-        assert!(!linked.can_read_status(root, &common));
+        assert_eq!(linked.status_scope(root, &common), None);
         fs::create_dir(root.join("child"))?;
-        assert!(linked.can_read_status(root, &common));
+        assert_eq!(
+            linked.status_scope(root, &common),
+            Some(ModuleStatus::Pristine)
+        );
         let dynamic = Builtin::prepare(
             &common,
             b"includeif.gitdir:parent/.git/modules/.path\nper-module\0",
@@ -152,14 +164,14 @@ mod tests {
             &paths,
         )
         .unwrap();
-        assert!(!dynamic.can_read_status(root, &common));
+        assert_eq!(dynamic.status_scope(root, &common), None);
         assert!(prepared.can_verify(root, &common, config));
         assert!(!prepared.can_verify(root, &common, b"core.hookspath\nhooks\0"));
         assert!(Builtin::prepare(&common, b"core.hookspath\nhooks\0", &[], &paths).is_none());
         let attributes = root.join("nested/.gitattributes");
         fs::write(&attributes, "* filter=lfs")?;
         assert!(!prepared.still_valid(root, &common));
-        assert!(!prepared.can_read_status(root, &common));
+        assert_eq!(prepared.status_scope(root, &common), None);
         fs::remove_file(attributes)?;
         paths.tree.extend_from_slice(b"nested/.gitattributes\0");
         assert!(Builtin::prepare(&common, config, &[], &paths).is_none());

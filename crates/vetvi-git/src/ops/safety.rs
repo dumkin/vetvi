@@ -330,7 +330,7 @@ impl Snapshot {
         let fetch = matches!(op, Operation::Fetch(_) | Operation::FetchAll);
         // Keep Git authoritative for the root, effective config, hooks and
         // references. A direct checkout uses a native first pass only if
-        // verify_switch will still ask Git about every nested worktree.
+        // verify_switch will still check every nested worktree.
         // No filter can run before rev-parse confirms the exact worktree.
         let mut native = None;
         let mut verified_tree = None;
@@ -373,7 +373,7 @@ impl Snapshot {
                 && location.common_dir == dot
                 && !location.bare;
             // A direct, hook-free switch already compared the native scan
-            // with a full Git status. Read the new index and worktree afresh.
+            // with Git and checked each child. Read the new state afresh.
             // Undo only records matching edits, and checks them with Git
             // again before any restore. Never carry a pre-switch index over.
             let (dirs, index) = if plain
@@ -1259,10 +1259,10 @@ pub(super) fn switch_status(
     let verify = || git.verify_checkout(before, name, tip);
     let (raw, tree) = command::read_pair(
         || {
-            let builtin = before
+            let scope = before
                 .checkout_builtin
                 .as_ref()
-                .is_some_and(|guard| guard.can_read_status(&git.root, &before.common));
+                .and_then(|guard| guard.status_scope(&git.root, &before.common));
             git.read_cmd(
                 &Cmd::new(&[
                     "status",
@@ -1272,10 +1272,14 @@ pub(super) fn switch_status(
                     "--branch",
                     "--no-ahead-behind",
                     "--untracked-files=all",
-                    "--ignore-submodules=none",
+                    if scope == Some(crate::read::native::ModuleStatus::Pristine) {
+                        "--ignore-submodules=dirty"
+                    } else {
+                        "--ignore-submodules=none"
+                    },
                     "--ignored=matching",
                 ])
-                .builtin_if(builtin),
+                .builtin_if(scope.is_some()),
             )
         },
         || {

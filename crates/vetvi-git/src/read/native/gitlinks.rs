@@ -2,7 +2,8 @@
 //! Accept only an empty checkout directory or an ordinary absorbed gitdir
 //! with a detached HEAD equal to the index. Never follow an arbitrary gitfile
 //! or resolve symbolic refs. Only a checkout checkpoint may look inside the
-//! child. Git checks the full status before a switch or its reversal.
+//! child. A switch may check small clean children byte for byte. All
+//! other children and Undo use the full Git status.
 use super::{Cancellation, Changes, Mode, Path, State};
 use crate::ops::{is_link, regular_file, validate_path};
 use std::{fs, io::Read, path::PathBuf};
@@ -76,13 +77,19 @@ pub(super) fn unchanged(
     Some(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ModuleStatus {
+    Pristine,
+    ScanWithGit,
+}
+
 /// Recheck the child just before invoking Git for Windows without its
 /// launcher. Only Git itself can run here. Leave includes, custom settings,
 /// attributes, further submodules and large indexes to the launcher.
-pub(crate) fn plain_module(root: &Path, name: &str) -> Option<()> {
+pub(crate) fn plain_module(root: &Path, name: &str) -> Option<ModuleStatus> {
     use gix::bstr::ByteSlice;
     let Some(dot) = module_dir(root, name)? else {
-        return Some(());
+        return Some(ModuleStatus::Pristine);
     };
     super::settings::Settings::ordinary_dir(&dot)?;
     let mut bytes = Vec::new();
@@ -165,11 +172,82 @@ pub(crate) fn plain_module(root: &Path, name: &str) -> Option<()> {
             }
         }
     }
-    Some(())
+    let raw = |key| {
+        settings
+            .raw_values(key)
+            .is_ok_and(|v| v.len() == 1 && v[0].as_bytes() == b"false")
+    };
+    Some(
+        if raw("core.filemode")
+            && raw("core.autocrlf")
+            && pristine(root, &dir, &dot, &index, directories).is_some()
+        {
+            ModuleStatus::Pristine
+        } else {
+            ModuleStatus::ScanWithGit
+        },
+    )
+}
+
+/// Prove there are no dirty bits to report. Check both sides of the index,
+/// even for a same-size save with an unchanged timestamp. An extra entry
+/// (including an ignored file), large module or any uncertainty leaves the
+/// child to Git. The parent Git status still checks the gitlink itself.
+fn pristine(
+    root: &Path,
+    dir: &Path,
+    dot: &Path,
+    index: &State,
+    mut directories: std::collections::BTreeSet<&Path>,
+) -> Option<()> {
+    use gix::bstr::ByteSlice;
+    if index.entries().len() > 128 {
+        return None;
+    }
+    let id = gix::ObjectId::from_hex(line(&dot.join("HEAD"))?.as_bytes()).ok()?;
+    let repo = super::settings::Settings::parse(root, &[])?.open_module(dir, dot)?;
+    let tree = repo.find_commit(id).ok()?.tree_id().ok()?.detach();
+    let committed = repo.index_from_tree(&tree).ok()?;
+    let cancel = Cancellation::current().unwrap_or_default();
+    if super::logical_index(&committed, &cancel)? != super::logical_index(index, &cancel)? {
+        return None;
+    }
+    let mut files = std::collections::BTreeSet::new();
+    let mut budget = 512 * 1024;
+    for entry in index.entries() {
+        let path = Path::new(entry.path(index).to_str().ok()?);
+        validate_path(dir, path).ok()?;
+        let mut bytes = Vec::new();
+        regular_file(&dir.join(path))
+            .ok()?
+            .take(budget + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        budget = budget.checked_sub(bytes.len() as u64)?;
+        if gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, &bytes).ok()?
+            != entry.id
+        {
+            return None;
+        }
+        files.insert(path);
+    }
+    directories.insert(Path::new(""));
+    for parent in &directories {
+        for entry in fs::read_dir(dir.join(parent)).ok()? {
+            let path = parent.join(entry.ok()?.file_name());
+            if path != Path::new(".git")
+                && !directories.contains(path.as_path())
+                && !files.remove(path.as_path())
+            {
+                return None;
+            }
+        }
+    }
+    files.is_empty().then_some(())
 }
 
 // Only predict Git's two dirty bits, never an object ID or a new gitlink.
-// Git checks its own per-module settings before any switch or reversal.
+// Git checks its own per-module settings for any potentially dirty child.
 fn nested_status(
     settings: &super::settings::Settings<'_>,
     dir: &Path,

@@ -303,10 +303,14 @@ fn checkout_checks_children_once_with_git_and_rejects_late_nested_edits() -> Res
         return Ok(());
     }
     let child = Fixture::new();
+    child.commit("token", "earlier\n", "previous");
     child.commit("token", "old\n", "base");
     let r = Fixture::new();
     r.git(&["submodule", "add", child.root().to_str().unwrap(), "module"]);
     r.git(&["-C", "module", "switch", "--detach"]);
+    for key in ["core.filemode", "core.autocrlf"] {
+        r.git(&["-C", "module", "config", key, "false"]);
+    }
     r.commit("tracked", "one", "base");
     r.git(&["branch", "topic"]);
     r.commit("tracked", "two", "current");
@@ -336,6 +340,31 @@ fn checkout_checks_children_once_with_git_and_rejects_late_nested_edits() -> Res
             fs::write(path, b"old\n")?;
         }
     }
+    // A clean worktree can still have a different index or detached tip.
+    let id = r.git(&["-C", "module", "rev-parse", "HEAD"]);
+    for change_tip in [false, true] {
+        let direct = request(&r, op.clone())?;
+        activity::clear(None);
+        let result = direct.run(&loc, || {
+            if change_tip {
+                r.git(&["-C", "module", "switch", "--detach", "HEAD^"]);
+            } else {
+                fs::write(&original, "staged\n")?;
+                r.git(&["-C", "module", "add", "token"]);
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(activity::events(None).iter().all(|e| e.command != "switch"));
+        assert_eq!(r.git(&["branch", "--show-current"]), "main");
+        if change_tip {
+            assert_eq!(r.git(&["-C", "module", "show", "HEAD:token"]), "earlier");
+            r.git(&["-C", "module", "switch", "--detach", &id]);
+        } else {
+            assert_eq!(r.git(&["-C", "module", "show", ":token"]), "staged");
+            r.git(&["-C", "module", "restore", "--staged", "--worktree", "token"]);
+        }
+    }
     let direct = request(&r, op)?;
     activity::clear(None);
     let mut verified = false;
@@ -344,8 +373,8 @@ fn checkout_checks_children_once_with_git_and_rejects_late_nested_edits() -> Res
         || Ok(()),
         |_| {
             let events = activity::events(None);
-            // One full status including ignored paths. Repository identity
-            // and the final branch tip are resolved together.
+            // One parent status including ignored paths. Each child is
+            // checked directly against its tree and files or by Git.
             for (command, count) in [("status", 1), ("ls-files", 0), ("rev-parse", 1)] {
                 assert_eq!(
                     events.iter().filter(|e| e.command == command).count(),
