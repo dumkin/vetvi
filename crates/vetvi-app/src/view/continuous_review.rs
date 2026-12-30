@@ -47,7 +47,8 @@ impl Vetvi {
                 .child(tool("refresh-cw", "Reload", "Refresh", c, cx));
         } else {
             if let Some(range) = list.selection() {
-                let rows = range.anchor.row.abs_diff(range.head.row) + 1;
+                let rows = range.row_range().len();
+                let unit = if rows == 1 { "row" } else { "rows" };
                 head = head.child(
                     tool_help(
                         "copy",
@@ -57,7 +58,7 @@ impl Vetvi {
                         c,
                         cx,
                     )
-                    .aria_label(format!("Copy selected code · {rows} rows")),
+                    .aria_label(format!("Copy selected code · {rows} {unit}")),
                 );
                 if width > 640.
                     && let Some(target) =
@@ -182,7 +183,7 @@ impl Vetvi {
         let file = &self.t.files[section.file];
         let selection = (list.current == i).then(|| list.selection()).flatten();
         let selected = row == list.cursor()
-            || offset > 0 && selection.is_some_and(|s| s.fragment(offset - 1, "").is_some());
+            || offset > 0 && selection.is_some_and(|s| s.row_range().contains(&(offset - 1)));
         let page = section.page.as_deref();
         let staged = file.mode == Some(Mode::Staged);
         let action_color = if staged { c.gold } else { c.green };
@@ -243,6 +244,15 @@ impl Vetvi {
             .cursor_pointer()
             .on_click(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
+                if offset > 0
+                    && s.t
+                        .reader
+                        .continuous
+                        .as_ref()
+                        .is_some_and(|list| list.current == i && list.selection().is_some())
+                {
+                    return;
+                }
                 s.inspect_row(Some((i, offset, seq)), w, cx);
             }));
         if offset == 0 {
@@ -462,16 +472,45 @@ impl Vetvi {
         let layout = text.layout().clone();
         let site = Rc::new(move |x| {
             let position = point(x, layout.bounds().center().y);
-            let shown = layout
-                .index_for_position(position)
-                .unwrap_or_else(|end| end);
+            let shown = if x <= layout.bounds().left() {
+                0
+            } else {
+                layout
+                    .index_for_position(position)
+                    .unwrap_or_else(|end| end)
+            };
             source::Site {
                 row: offset - 1,
                 byte: rendered.original(shown),
             }
         });
         let press = site.clone();
+        let released = site.clone();
         base.bg(rgb(background))
+            // Keep the row active when a drag ends in the line numbers.
+            // A fast drag may deliver the final position only on mouseup.
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if e.dragging()
+                    && s.patch_seq == seq
+                    && !s.t.stale
+                    && let Some(list) = &mut s.t.reader.continuous
+                    && list.drag_to(i, site(e.position.x))
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseUpEvent, _, cx| {
+                    if s.patch_seq == seq
+                        && !s.t.stale
+                        && let Some(list) = &mut s.t.reader.continuous
+                        && list.drag_to(i, released(e.position.x))
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             .when(c.reader, |v| {
                 v.aria_label(patch::spoken_line(
                     Some(code),
@@ -487,7 +526,6 @@ impl Vetvi {
             .child(mono(mark).text_color(rgb(color)).w(px(12.)))
             .child(
                 div()
-                    .id(("review-code", row))
                     .h_full()
                     .flex()
                     .items_center()
@@ -514,26 +552,6 @@ impl Vetvi {
                             cx.notify();
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
-                        if e.dragging()
-                            && s.patch_seq == seq
-                            && !s.t.stale
-                            && let Some(list) = &mut s.t.reader.continuous
-                            && list.drag_to(i, site(e.position.x))
-                        {
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if s.t
-                            .reader
-                            .continuous
-                            .as_ref()
-                            .is_some_and(|list| list.current == i && list.selection().is_some())
-                        {
-                            cx.stop_propagation();
-                        }
-                    }))
                     .font_family(mono_font())
                     .overflow_hidden()
                     .whitespace_nowrap()

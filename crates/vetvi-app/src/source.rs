@@ -84,6 +84,17 @@ pub fn code(diff: &Diff, split: bool, row: usize, right: bool) -> Option<&str> {
     (line.old.is_some() || line.new.is_some()).then(|| body(line))
 }
 impl Selection {
+    /// A drag ending at column zero on the next row includes a newline
+    /// but none of that row's content or patch metadata.
+    pub fn row_range(&self) -> Range<usize> {
+        let first = self.anchor.min(self.head).row;
+        let last = self.anchor.max(self.head);
+        let end = last
+            .row
+            .saturating_add(usize::from(last.byte != 0 || last.row == first));
+        first..end
+    }
+
     pub fn includes(&self, line: &Line) -> bool {
         !matches!(
             (self.only_side, line.kind),
@@ -98,17 +109,13 @@ impl Selection {
         diff: &Diff,
         split: bool,
     ) -> Result<(usize, Vec<usize>), &'static str> {
-        let first = self.anchor.min(self.head);
-        let end = self.anchor.max(self.head);
-        let last = end
-            .row
-            .saturating_sub(usize::from(end.byte == 0 && end.row > first.row));
-        if first == end || last >= diff.count(split) {
+        let rows = self.row_range();
+        if self.anchor == self.head || rows.end > diff.count(split) {
             return Err("Select changed lines first.");
         }
         let mut hunk = None;
         let mut lines = Vec::new();
-        for row in first.row..=last {
+        for row in rows {
             let Some(idx) = index(diff, split, row, self.right) else {
                 continue;
             };
@@ -187,14 +194,14 @@ impl Selection {
     }
     pub fn copy(&self, diff: &Diff, split: bool, raw: bool) -> String {
         let start = self.anchor.row.min(self.head.row);
-        let end = self
-            .anchor
-            .row
-            .max(self.head.row)
-            .min(diff.count(split).saturating_sub(1));
+        let end = if raw {
+            self.row_range().end
+        } else {
+            self.anchor.row.max(self.head.row).saturating_add(1)
+        };
         let mut result = String::new();
         let mut first = true;
-        for row in start..=end {
+        for row in start..end.min(diff.count(split)) {
             let Some(idx) = index(diff, split, row, self.right) else {
                 continue;
             };
@@ -226,14 +233,9 @@ impl Selection {
     /// A plain-text copy across hunks would silently join non-adjacent
     /// source lines. Detect that before touching the system clipboard.
     pub fn crosses_gap(&self, diff: &Diff, split: bool) -> bool {
-        let start = self.anchor.min(self.head).row;
-        let end = self
-            .anchor
-            .max(self.head)
-            .row
-            .min(diff.count(split).saturating_sub(1));
+        let rows = self.row_range();
         let mut hunk = None;
-        for row in start..=end {
+        for row in rows.start..rows.end.min(diff.count(split)) {
             let Some(idx) = index(diff, split, row, self.right) else {
                 continue;
             };
@@ -594,8 +596,11 @@ mod tests {
             right: false,
         };
         assert_eq!(mouse.changed_lines(&d, false), Ok((0, vec![2])));
+        assert_eq!(mouse.copy(&d, false, true), "-gone");
+        assert_eq!(mouse.copy(&d, false, false), "e\n");
         std::mem::swap(&mut mouse.anchor, &mut mouse.head);
         assert_eq!(mouse.changed_lines(&d, false), Ok((0, vec![2])));
+        assert_eq!(mouse.copy(&d, false, true), "-gone");
     }
     #[test]
     fn select_all_handles_new_and_deleted_files_without_a_click() {
