@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 /// Worktree positions are separate from immutable reviews. Store only the
 /// identity of the active checkout, file and index side and reader coordinates.
 /// The reader validates the actual patch again before applying a selection.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Working {
     checkout: [u8; 32],
     file: [u8; 32],
@@ -38,26 +38,31 @@ impl Working {
             .then(|| serde_json::from_str(&raw).ok())
             .flatten()
     }
-}
 
-impl Vetvi {
-    fn working_position(&self) -> Option<Working> {
-        let t = &self.t;
+    fn capture(t: &Tab, reader: impl FnOnce() -> Option<visits::Position>) -> Option<Self> {
         if !t.working || t.collision || t.linked.is_some() {
             return None;
+        }
+        // The user can leave again before status, the patch or the full
+        // file has arrived. Don't replace the destination with the temporary
+        // file-list view or with a cursor at the start of the compact diff.
+        if !t.viewing && t.focus == Focus::Files && t.work_resume.is_some() {
+            return t.work_resume.clone();
         }
         Some(Working {
             checkout: Working::checkout(t.status.as_ref()?),
             file: Working::file(t.item()?.mode?, &t.status_file()?.raw_path),
-            reader: self.reader_position(),
+            reader: reader(),
         })
     }
+}
 
+impl Vetvi {
     pub fn save_working_position(&mut self) {
         if self.t.key.is_empty() {
             return;
         }
-        let book = self.working_position();
+        let book = Working::capture(&self.t, || self.reader_position());
         self.save(
             format!("work-position/{}", self.t.key),
             book.as_ref()
@@ -351,6 +356,27 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Bookmark, Mode, Review, Working, read};
+    #[test]
+    fn leaving_before_status_keeps_the_requested_file_until_navigation() {
+        let mut t = super::Tab {
+            working: true,
+            focus: super::Focus::Files,
+            work_resume: Some(Working {
+                checkout: [3; 32],
+                file: [7; 32],
+                reader: None,
+            }),
+            ..Default::default()
+        };
+        let pending = Working::capture(&t, || panic!("no reader yet")).unwrap();
+        assert_eq!(pending.checkout, [3; 32]);
+        assert_eq!(pending.file, [7; 32]);
+        t.focus = super::Focus::Refs;
+        assert!(Working::capture(&t, || None).is_none());
+        t.focus = super::Focus::Files;
+        t.working = false;
+        assert!(Working::capture(&t, || None).is_none());
+    }
     #[test]
     fn working_position_distinguishes_index_and_checkout_and_preserves_raw_path() {
         let mut status = read::Status::default();

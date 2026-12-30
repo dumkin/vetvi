@@ -153,7 +153,7 @@ impl Visit {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Position {
     split: bool,
     #[serde(default)]
@@ -304,9 +304,14 @@ impl Caret {
         true
     }
 }
-impl Vetvi {
-    pub fn reader_position(&self) -> Option<Position> {
-        let t = &self.t;
+impl Position {
+    fn capture(t: &Tab, split: bool, ignore: bool, wrap: bool) -> Option<Self> {
+        if t.viewing
+            && !t.collision
+            && let Some(pending) = &t.reader.restore
+        {
+            return Some(pending.clone());
+        }
         t.patch
             .as_ref()
             .filter(|_| t.viewing && !t.collision)
@@ -318,11 +323,11 @@ impl Vetvi {
                     selection: t.reader.selection,
                     pan: t.pan,
                     scroll: t.code.0.borrow().base_handle.offset(),
-                    top: Viewport::capture(t, self.split),
+                    top: Viewport::capture(t, split),
                     source: if t.reader.full.is_some() {
-                        Some(t.source_position(self.split))
+                        Some(t.source_position(split))
                     } else {
-                        Caret::source_at(&t.diff, self.split, t.cursor, t.right)
+                        Caret::source_at(&t.diff, split, t.cursor, t.right)
                     },
                     extra: (t.reader.full.is_some() || t.reader.compact.is_some())
                         .then(|| visible_digest(&t.diff)),
@@ -353,7 +358,7 @@ impl Vetvi {
                         original.split,
                     )
                 } else {
-                    (current, None, self.split)
+                    (current, None, split)
                 };
                 Position {
                     split,
@@ -364,12 +369,18 @@ impl Vetvi {
                         .is_some_and(|v| v.annotating || v.origins.is_some()),
                     full,
                     patch,
-                    ignore: self.ignore,
-                    wrap: self.wrap,
+                    ignore,
+                    wrap,
                     context: t.reader.context,
                     digest: Sha256::digest(p.text.as_bytes()).into(),
                 }
             })
+    }
+}
+
+impl Vetvi {
+    pub fn reader_position(&self) -> Option<Position> {
+        Position::capture(&self.t, self.split, self.ignore, self.wrap)
     }
     pub(crate) fn visit(&self) -> Visit {
         let t = &self.t;
@@ -818,6 +829,44 @@ mod tests {
         assert!(code.deferred_scroll_to_item.is_none());
         assert_eq!(code.base_handle.offset().y, px(-51. * 24.));
         assert_eq!((tab.cursor, tab.anchor), (81, Some(81)));
+    }
+
+    #[test]
+    fn another_switch_during_restore_keeps_the_full_reader_instead_of_the_loading_patch() {
+        let mut tab = Tab {
+            viewing: true,
+            ..Default::default()
+        };
+        let caret = Caret {
+            cursor: 81,
+            source: Some((false, 82)),
+            right: false,
+            anchor: None,
+            pan: 9,
+            selection: None,
+            scroll: point(px(0.), px(-510.)),
+            top: None,
+            extra: None,
+        };
+        tab.reader.restore = Some(super::Position {
+            split: true,
+            authors: true,
+            ignore: false,
+            wrap: true,
+            context: 75,
+            digest: [8; 32],
+            patch: Caret { cursor: 1, ..caret },
+            full: Some(caret),
+        });
+        let saved = super::Position::capture(&tab, false, true, false).unwrap();
+        assert_eq!(saved.full.unwrap().cursor, 81);
+        assert_eq!(saved.patch.cursor, 1);
+        assert!(saved.authors && saved.split && saved.wrap && !saved.ignore);
+        tab.viewing = false;
+        assert!(super::Position::capture(&tab, false, true, false).is_none());
+        tab.viewing = true;
+        tab.collision = true;
+        assert!(super::Position::capture(&tab, false, true, false).is_none());
     }
 
     #[test]
