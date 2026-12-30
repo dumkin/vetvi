@@ -215,6 +215,9 @@ pub struct List {
     // Only the current section can complete the jump.
     pending_hunk: Option<(bool, usize)>,
     restore: Option<Spot>,
+    // A local Stage is expected to change the patch. Still verify it, but
+    // don't replace feedback from a successful write with a stale-file alert.
+    local_refresh: bool,
     // A jump near the end can be clamped while pages are placeholders.
     // Keep its requested screen row until the list fills or the user scrolls.
     jump_slot: Option<usize>,
@@ -252,6 +255,7 @@ impl List {
             pending: None,
             pending_hunk: None,
             restore: None,
+            local_refresh: false,
             jump_slot: None,
             lru: VecDeque::new(),
             bytes: 0,
@@ -347,7 +351,7 @@ impl List {
 
     /// Keep only geometry across a status refresh. Even a matching path and
     /// status can contain new bytes, so every preview must be read again.
-    fn restore_layout(&mut self, old: &List, map: impl Fn(usize) -> Option<usize>) {
+    fn restore_layout(&mut self, old: &List, spot: Spot, map: impl Fn(usize) -> Option<usize>) {
         let mut closest = None;
         for (i, before) in old.sections.iter().enumerate() {
             let Some(j) = map(before.file) else { continue };
@@ -364,7 +368,12 @@ impl List {
         }
         if let Some(((distance, _), j)) = closest {
             self.current = j;
-            self.offset = if distance == 0 { old.offset } else { 0 };
+            // A matching path and side say nothing about the text at an old
+            // offset. Reuse the geometry while loading, never the edit target.
+            if distance == 0 && spot.digest.is_some() && !spot.collapsed {
+                self.offset = old.offset;
+                self.restore = Some(spot);
+            }
         }
         self.align(old.visible_slot().unwrap_or(0));
     }
@@ -546,7 +555,8 @@ impl List {
                 self.offset = spot.offset;
                 self.align(spot.slot.min(256));
             } else {
-                changed_since_visit = true;
+                changed_since_visit = !self.local_refresh;
+                self.offset = 0;
                 self.align(0);
             }
         }
@@ -650,6 +660,15 @@ fn section_key<'a>(
 
 impl Vetvi {
     pub fn refresh_list(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
+        let external = self.t.stale;
+        let previous_view = self.t.reader.continuous.as_ref().and_then(|old| {
+            self.t
+                .reader
+                .excerpt
+                .clone()
+                .filter(|_| old.opening())
+                .or_else(|| view::Excerpt::capture_list(&self.t, old, self.prefs.tab).map(Arc::new))
+        });
         let files = Tab::working_files(&status);
         let old_files = std::mem::replace(&mut self.t.files, files);
         let old_status = self.t.status.replace(status);
@@ -660,24 +679,52 @@ impl Vetvi {
             self.run("Back to graph", w, cx);
             return;
         };
+        let mut excerpt = None;
         if let (Some(old), Some(previous), Some(now)) = (
             self.t.reader.continuous.as_ref(),
             old_status.as_ref(),
             self.t.status.as_ref(),
-        ) {
+        ) && previous.head == now.head
+            && previous.branch == now.branch
+        {
             let positions: HashMap<_, _> = list
                 .sections
                 .iter()
                 .enumerate()
                 .filter_map(|(i, s)| Some((section_key(&self.t.files, now, s.file)?, i)))
                 .collect();
-            list.restore_layout(old, |i| {
+            let spot = old.spot(self.ignore, self.t.focus == Focus::Files);
+            list.restore_layout(old, spot, |i| {
                 positions
                     .get(&section_key(&old_files, previous, i)?)
                     .copied()
             });
+            if list.restore.is_some() {
+                list.local_refresh = !external || spot.offset == 0;
+                excerpt = previous_view;
+            }
         }
         self.display_list(list, w, cx);
+        if let Some(excerpt) = excerpt {
+            self.show_list_excerpt(excerpt, w, cx);
+        }
+    }
+
+    pub(super) fn show_list_excerpt(
+        &mut self,
+        excerpt: Arc<view::Excerpt>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(list) = self.t.reader.continuous.as_ref()
+            && let Some(range) = list.opening_rows(excerpt.row_count())
+        {
+            // While a read-only copy occupies the viewport the normal
+            // list renderer cannot start this request for us.
+            let height = (self.density - 5.).max(self.font + 6.);
+            self.t.reader.excerpt = Some(excerpt);
+            self.read_visible(range, height, w, cx);
+        }
     }
 
     /// Rebuild section order from the current file versions and filters.
@@ -1470,7 +1517,7 @@ mod tests {
         before.sections[2].collapsed = true;
         before.viewport = 1..6;
         let mut after = List::new(vec![4, 3, 0, 1], 4).unwrap();
-        after.restore_layout(&before, |i| match i {
+        after.restore_layout(&before, before.spot(false, false), |i| match i {
             7 => Some(1),
             2 => Some(2),
             5 => Some(3),
@@ -1483,8 +1530,30 @@ mod tests {
         assert_eq!(after.bytes, 0);
         assert!(after.sections.iter().all(|s| s.page.is_none()));
         assert_eq!(after.request(2..after.len()), Some(2));
-        after.install(2, Page::message("File changed"));
-        assert_eq!(after.offset, 1);
+        assert!(after.install(2, Page::message("File changed")));
+        assert_eq!(after.offset, 0);
+    }
+
+    #[test]
+    fn the_same_row_in_a_different_patch_never_becomes_the_next_hunk_target() {
+        let mut before = List::new(vec![0], 0).unwrap();
+        before.install(0, Page::prepare(patch(EDIT), file(), false));
+        before.offset = 5;
+        before.viewport = 3..7;
+        for (external, changed) in [(true, true), (true, false), (false, true)] {
+            let mut after = List::new(vec![0], 0).unwrap();
+            after.restore_layout(&before, before.spot(false, false), Some);
+            after.local_refresh = !external;
+            let text = if changed {
+                EDIT.replace("+d", "+e")
+            } else {
+                EDIT.into()
+            };
+            let alert = after.install(0, Page::prepare(patch(&text), file(), false));
+            assert_eq!(alert, external && changed);
+            assert_eq!(after.offset, if changed { 0 } else { 5 });
+            assert_eq!(after.jump_slot, Some(if changed { 0 } else { 2 }));
+        }
     }
 
     #[test]
@@ -1492,7 +1561,7 @@ mod tests {
         let mut before = List::new(vec![0, 1, 2], 1).unwrap();
         before.offset = 1;
         let mut after = List::new(vec![0, 1, 2], 2).unwrap();
-        after.restore_layout(&before, |i| match i {
+        after.restore_layout(&before, before.spot(false, false), |i| match i {
             0 => Some(0),
             2 => Some(1),
             _ => None,

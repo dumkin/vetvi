@@ -66,7 +66,7 @@ impl Excerpt {
         self.rows.len()
     }
 
-    fn capture_list(t: &Tab, list: &continuous::List, tab: usize) -> Option<Self> {
+    pub(crate) fn capture_list(t: &Tab, list: &continuous::List, tab: usize) -> Option<Self> {
         let current = &list.sections[list.current];
         if current.file != t.file
             || current.collapsed

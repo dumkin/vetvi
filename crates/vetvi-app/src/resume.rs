@@ -119,15 +119,8 @@ impl Vetvi {
                 self.reopen_reading(i, pos, w, cx);
                 if self.t.viewing && self.t.reader.restore.is_some() {
                     self.t.reader.excerpt = book.excerpt;
-                } else if let Some(excerpt) = book.excerpt
-                    && let Some(list) = self.t.reader.continuous.as_ref()
-                    && let Some(range) = list.opening_rows(excerpt.row_count())
-                {
-                    // The normal list requests pages as it renders. While
-                    // showing a read-only copy we must start the load here.
-                    let height = (self.density - 5.).max(self.font + 6.);
-                    self.t.reader.excerpt = Some(excerpt);
-                    self.read_visible(range, height, w, cx);
+                } else if let Some(excerpt) = book.excerpt {
+                    self.show_list_excerpt(excerpt, w, cx);
                 }
             }
         } else if book.reader.is_some() {
