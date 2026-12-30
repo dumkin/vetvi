@@ -143,9 +143,11 @@ impl Direct {
             plan.op.index_only(),
             || {
                 if let Operation::Checkout {
-                    name, track: None, ..
+                    name,
+                    tip,
+                    track: None,
                 } = &plan.op
-                    && head_matches(&before.git_dir, name)
+                    && head_matches(location, name, tip)
                 {
                     switched(name);
                 }
@@ -155,17 +157,45 @@ impl Direct {
     }
 }
 
-fn head_matches(dir: &std::path::Path, name: &str) -> bool {
+// A post-checkout hook may have moved either HEAD or its target. Unsupported
+// ref stores simply wait for the normal refresh instead of guessing the tip.
+fn head_matches(location: &Location, name: &str, tip: &str) -> bool {
     use std::io::Read;
-    let Ok(file) = regular_file(&dir.join("HEAD")) else {
+    let matches = |path: &Path, expected: &str| {
+        let Ok(file) = regular_file(path) else {
+            return false;
+        };
+        let mut bytes = Vec::new();
+        file.take(expected.len() as u64 + 1)
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && bytes == expected.as_bytes()
+    };
+    let reference = format!("refs/heads/{name}");
+    let common = &location.common_dir;
+    if !matches(
+        &location.git_dir.join("HEAD"),
+        &format!("ref: {reference}\n"),
+    ) || safety::validate_path(common, Path::new(&reference)).is_err()
+        || common.join("reftable").exists()
+    {
+        return false;
+    }
+    let loose = common.join(&reference);
+    match std::fs::symlink_metadata(&loose) {
+        Ok(_) => return matches(&loose, &format!("{tip}\n")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(_) => return false,
+    }
+    let Ok(file) = regular_file(&common.join("packed-refs")) else {
         return false;
     };
-    let expected = format!("ref: refs/heads/{name}\n");
+    let expected = format!("{tip} {reference}");
     let mut bytes = Vec::new();
-    file.take(expected.len() as u64 + 1)
-        .read_to_end(&mut bytes)
-        .is_ok()
-        && bytes == expected.as_bytes()
+    file.take(2 * 1024 * 1024).read_to_end(&mut bytes).is_ok()
+        && bytes
+            .split_inclusive(|&b| b == b'\n')
+            .any(|line| line.strip_suffix(b"\n") == Some(expected.as_bytes()))
 }
 
 /// Recheck the exact tip and the worktree after preparation. In
@@ -246,4 +276,39 @@ fn fingerprint(location: &Location, branch: Option<&str>, op: &Operation) -> Res
         }
     }
     Ok(hash.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_requires_both_the_checkout_and_its_current_tip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let loc = Location {
+            root: dir.path().into(),
+            git_dir: dir.path().join("worktrees/linked"),
+            common_dir: dir.path().join("common"),
+            bare: false,
+        };
+        std::fs::create_dir_all(&loc.git_dir)?;
+        std::fs::create_dir_all(loc.common_dir.join("refs/heads"))?;
+        let head = loc.git_dir.join("HEAD");
+        let tip = "a".repeat(40);
+        std::fs::write(&head, "ref: refs/heads/main\n")?;
+        assert!(!head_matches(&loc, "main", &tip));
+        std::fs::write(
+            loc.common_dir.join("packed-refs"),
+            format!("{tip} refs/heads/main2\n{tip} refs/heads/main\n"),
+        )?;
+        assert!(head_matches(&loc, "main", &tip));
+        // A loose update shadows the packed tip even if HEAD is unchanged.
+        let moved = "b".repeat(40);
+        std::fs::write(loc.common_dir.join("refs/heads/main"), format!("{moved}\n"))?;
+        assert!(!head_matches(&loc, "main", &tip));
+        assert!(head_matches(&loc, "main", &moved));
+        std::fs::write(head, "ref: refs/heads/main2\n")?;
+        assert!(!head_matches(&loc, "main", &moved));
+        Ok(())
+    }
 }

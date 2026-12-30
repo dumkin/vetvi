@@ -153,7 +153,7 @@ impl Tab {
                         && self.history.start.visible_offset() == 0
                         && self.solo.is_none()
                         && self.hidden.is_empty()
-                        && self.repo.as_ref().and_then(|r| r.head.as_deref()) == Some(*id))
+                        && self.display_head() == Some(*id))
         });
         if self.graph.working_base() != base {
             let mut graph = base.map(Graph::with_working_base).unwrap_or_default();
@@ -478,6 +478,11 @@ mod tests {
         tab.work.get_mut(&tab.path).unwrap().count = 2;
         tab.sync_work_lane(&[]);
         assert_eq!(tab.graph.nodes.as_ptr(), dirty);
+        tab.note_checkout("topic".into(), "remote".into());
+        assert_eq!(tab.graph.working_join(), Some(0));
+        assert_eq!(tab.current_work().unwrap().branch, "topic");
+        assert_eq!(tab.current_work().unwrap().count, 2);
+        assert_eq!(tab.work_rows().visual(1), 2);
         tab.work.clear();
         tab.sync_work_lane(&[]);
         assert_eq!(tab.graph.nodes, clean);

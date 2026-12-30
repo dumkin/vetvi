@@ -85,6 +85,13 @@ struct FileItem {
     conflict: bool,
     collision: bool,
 }
+/// The write worker has seen Git switch HEAD. Use only for presentation
+/// until the session refresh replaces the authoritative command targets.
+struct Switched {
+    name: String,
+    tip: String,
+}
+
 #[derive(Default)]
 struct Tab {
     last_query: String,
@@ -94,9 +101,7 @@ struct Tab {
     path: PathBuf,
     key: String,
     repo: Option<read::Repo>,
-    // A completed switch can precede the refreshed refs and Undo journal.
-    // This label must never be used to choose an operation's destination.
-    switched: Option<String>,
+    switched: Option<Switched>,
     health: health::Health,
     refs: Vec<Reference>,
     labels: HashMap<String, Vec<usize>>,
@@ -314,8 +319,33 @@ impl Tab {
             }
         })
     }
+    fn display_branch(&self) -> Option<&str> {
+        self.switched
+            .as_ref()
+            .map(|v| v.name.as_str())
+            .or_else(|| self.branch_name())
+    }
+    fn display_head(&self) -> Option<&str> {
+        self.switched
+            .as_ref()
+            .map(|v| v.tip.as_str())
+            .or_else(|| self.repo.as_ref()?.head.as_deref())
+    }
     fn branch_label(&self) -> String {
-        self.switched.clone().unwrap_or_else(|| self.branch())
+        self.display_branch()
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.branch())
+    }
+    fn note_checkout(&mut self, name: String, tip: String) {
+        // Keep the working row on screen while the fresh file counts load.
+        // No branch operation reads its destination from this row.
+        if let Some(work) = self.work.get_mut(&self.path) {
+            work.branch.clone_from(&name);
+            work.head.clone_from(&tip);
+        }
+        self.switched = Some(Switched { name, tip });
+        self.push_default = None;
+        self.sync_work_lane(&[]);
     }
     fn head(&self) -> Option<String> {
         self.repo.as_ref()?.head.clone()
@@ -1061,8 +1091,10 @@ mod loading_tests {
             index: tab.path.join(".git/index"),
         });
         assert_eq!(tab.branch(), "main");
-        tab.switched = Some("feature/map".into());
+        tab.note_checkout("feature/map".into(), "b".repeat(40));
         assert_eq!(tab.branch_label(), "feature/map");
+        assert_eq!(tab.display_head(), Some("b".repeat(40).as_str()));
+        assert_eq!(tab.head(), Some("a".repeat(40)));
         assert_eq!(tab.branch_name(), Some("main"));
         assert_eq!(tab.branch(), "main");
         tab.switched = None;

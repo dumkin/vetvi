@@ -182,8 +182,9 @@ impl Vetvi {
                     details.push_str("   Switching to this branch…");
                     metric.push_str(if width >= 268. { "Switching…" } else { "…" });
                 } else if ref_active
-                    && self.t.switched.is_none()
                     && let Some(st) = self.t.status.as_ref()
+                    && st.branch.as_deref() == Some(branch)
+                    && st.head.as_deref() == self.t.display_head()
                 {
                     if st.behind > 0 {
                         metric.push_str(&format!("↓{}", st.behind))
@@ -219,7 +220,7 @@ impl Vetvi {
                 label = if current_tree {
                     format!(
                         "{label} · {}",
-                        self.t.switched.as_deref().unwrap_or(tree_branch)
+                        self.t.display_branch().unwrap_or(tree_branch)
                     )
                 } else {
                     format!("{tree_branch} · {label}")
@@ -292,17 +293,6 @@ impl Vetvi {
                     v.group_hover(group.clone(), |v| v.opacity(0.))
                 }));
             }
-        } else if active && !hidden && !solo {
-            gutter = gutter.child(
-                line()
-                    .justify_center()
-                    .size(px(15.))
-                    .rounded(px(3.))
-                    .bg(rgb(c.green))
-                    .text_color(rgb(c.bg))
-                    .child(icon("check"))
-                    .group_hover(group.clone(), |v| v.opacity(0.)),
-            );
         }
         if visible_in_graph {
             let eye = if solo {
@@ -366,11 +356,26 @@ impl Vetvi {
                         } else {
                             c.muted
                         }))
-                        .child(icon(if matches!(row.kind, Kind::Remote) && closed {
-                            "chevron-right"
-                        } else {
-                            ico
-                        })),
+                        // Hovering a row reveals the visibility control in the
+                        // gutter. Keep the checkout marker visible under the pointer.
+                        .when(active, |v| {
+                            v.child(
+                                line()
+                                    .justify_center()
+                                    .size(px(15.))
+                                    .rounded(px(3.))
+                                    .bg(rgb(c.green))
+                                    .text_color(rgb(c.bg))
+                                    .child(icon("check")),
+                            )
+                        })
+                        .when(!active, |v| {
+                            v.child(icon(if matches!(row.kind, Kind::Remote) && closed {
+                                "chevron-right"
+                            } else {
+                                ico
+                            }))
+                        }),
                 )
             })
             .child(

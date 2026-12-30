@@ -949,8 +949,12 @@ impl Vetvi {
             let key = self.t.key.clone();
             self.dismiss(w, cx);
             let revision = self.queue_revision();
-            let progress = matches!(op, Op::Checkout { track: None, .. })
-                .then(|| self.checkout_progress(w, cx));
+            let progress = match &op {
+                Op::Checkout {
+                    tip, track: None, ..
+                } => Some(self.checkout_progress(tip.clone(), w, cx)),
+                _ => None,
+            };
             self.write_task(
                 op,
                 move |location| {

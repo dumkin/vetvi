@@ -113,6 +113,7 @@ impl Writes {
 impl Vetvi {
     pub fn checkout_progress(
         &self,
+        tip: String,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> async_channel::Sender<String> {
@@ -132,7 +133,7 @@ impl Vetvi {
                 job.kind = "Refreshing checkout";
                 job.checkout = None;
                 if s.seq == generation && s.t.key == job.key {
-                    s.t.switched = Some(branch);
+                    s.t.note_checkout(branch, tip);
                     trace_load("switched");
                 }
                 cx.notify();

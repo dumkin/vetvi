@@ -235,7 +235,7 @@ impl Vetvi {
     /// The tab strip must never start a repository query while rendering.
     pub fn tab_branch(&self, path: &Path) -> String {
         if path == self.t.path
-            && let Some(branch) = self.t.switched.as_deref().or_else(|| self.t.branch_name())
+            && let Some(branch) = self.t.display_branch()
         {
             return branch.into();
         }

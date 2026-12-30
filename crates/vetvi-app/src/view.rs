@@ -387,6 +387,8 @@ impl Vetvi {
 
             if label == "Push"
                 && let Some(stat) = &self.t.status
+                && stat.branch.as_deref() == self.t.display_branch()
+                && stat.head.as_deref() == self.t.display_head()
                 && self
                     .t
                     .push_default

@@ -443,7 +443,7 @@ impl Vetvi {
                 read::discover_trusted(&loc)
             },
             |s, res, w, cx| {
-                s.t.switched = None;
+                let switched = s.t.switched.take();
                 let repo = match res {
                     Ok(r) => {
                         s.t.health.repository = None;
@@ -468,7 +468,20 @@ impl Vetvi {
                     .as_ref()
                     .is_some_and(|old| old.branch != repo.branch || old.head != repo.head)
                 {
-                    s.t.work.remove(&s.t.path);
+                    if switched.is_some_and(|v| {
+                        repo.head.as_ref() == Some(&v.tip) && repo.branch.as_ref() == Some(&v.name)
+                    }) {
+                        // The first click often already loaded the exact commit
+                        // that the second click checked out. Reuse only that
+                        // immutable entry, never a branch or working comparison.
+                        if let (Some(d), Some(c)) = (&s.t.detail, &s.t.comparison)
+                            && repo.head.as_ref() == Some(&d.commit.oid)
+                        {
+                            s.t.recent_commits.remember(d, c);
+                        }
+                    } else {
+                        s.t.work.remove(&s.t.path);
+                    }
                     s.amend = false;
                     if s.t.working && s.t.viewing {
                         s.t.viewing = false;
@@ -1272,7 +1285,18 @@ impl Vetvi {
                 ScrollStrategy::Nearest
             },
         );
-        self.review(Review::Commit { oid, parent }, w, cx);
+        let request = Review::Commit { oid, parent };
+        if self.t.request.as_ref() != Some(&request)
+            || self.t.review_loading
+            || self.t.trail.is_some()
+            || !self
+                .t
+                .comparison
+                .as_ref()
+                .is_some_and(|c| c.request == request && self.t.recent_commits.contains(c))
+        {
+            self.review(request, w, cx);
+        }
         self.reveal_lane(center);
     }
     pub fn working(&mut self, w: &mut Window, cx: &mut Context<Self>) {

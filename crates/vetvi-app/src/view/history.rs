@@ -24,7 +24,7 @@ fn kind_icon(kind: &RefKind) -> &'static str {
 // Resolve labels independently of the order Git emitted refs. A local tracking
 // pair shares a chip only when both refs actually point to this commit.
 fn primary_label(t: &Tab, indices: &[usize]) -> Option<(usize, bool, usize)> {
-    let branch = t.repo.as_ref().and_then(|r| r.branch.as_deref());
+    let branch = t.display_branch();
     let first = t.selected_ref.filter(|i| indices.contains(i)).or_else(|| {
         indices.iter().copied().min_by_key(|&i| {
             let r = &t.refs[i];
@@ -49,7 +49,7 @@ fn primary_label(t: &Tab, indices: &[usize]) -> Option<(usize, bool, usize)> {
 fn visible_trees<'a>(tab: &'a Tab, oid: &'a str) -> impl Iterator<Item = &'a read::Worktree> {
     tab.worktrees.iter().filter(move |tree| {
         !tree.bare
-            && tree.head.as_deref() == Some(oid)
+            && tab.tree_head(tree) == Some(oid)
             && tab.nav_visible(&crate::navigation::tree_key(&tree.path))
     })
 }
@@ -272,7 +272,7 @@ impl Vetvi {
             .unwrap_or_default();
         for (j, tree) in t.worktrees.iter().enumerate() {
             if tree.bare
-                || tree.head.as_ref() != Some(oid)
+                || t.tree_head(tree) != Some(oid)
                 || !t.nav_visible(&crate::navigation::tree_key(&tree.path))
             {
                 continue;
@@ -295,8 +295,7 @@ impl Vetvi {
                     t.refs[j].name.width() as f32 * 7.6
                         + 38.
                         + if t.refs[j].kind == RefKind::Local
-                            && t.repo.as_ref().and_then(|repo| repo.branch.as_ref())
-                                == Some(&t.refs[j].name)
+                            && t.display_branch() == Some(&t.refs[j].name)
                         {
                             18.
                         } else {
@@ -340,8 +339,7 @@ impl Vetvi {
                             Chip::Ref(j, paired) => {
                                 let r = s.t.refs.get(j)?;
                                 let current = r.kind == RefKind::Local
-                                    && s.t.repo.as_ref().and_then(|repo| repo.branch.as_ref())
-                                        == Some(&r.name);
+                                    && s.t.display_branch() == Some(&r.name);
                                 let mut el = chip(("expanded-ref", j), j, hue, current, c, cx)
                                     .w_full()
                                     .aria_label(r.full_name.clone())
@@ -369,7 +367,7 @@ impl Vetvi {
                             }
                             Chip::Tree(j) => {
                                 let tree = s.t.worktrees.get(j)?;
-                                let head = tree.head.as_deref()?;
+                                let head = s.t.tree_head(tree)?;
                                 button(("expanded-tree", j), tree_action(&s.t, tree, head), c, cx)
                                     .w_full()
                                     .h(px(21.))
@@ -451,8 +449,7 @@ fn labels_cell(
         return cell;
     };
     let r = &s.t.refs[index];
-    let current = r.kind == RefKind::Local
-        && s.t.repo.as_ref().and_then(|r| r.branch.as_deref()) == Some(&r.name);
+    let current = r.kind == RefKind::Local && s.t.display_branch() == Some(&r.name);
     let hue = c.color(s.t.graph.nodes[i].lane.color);
     // A tracking pair remains recognisable even in a narrow window. The
     // checkmark itself indicates a local branch when the monitor won't fit.
@@ -1547,7 +1544,7 @@ impl Vetvi {
             );
         }
         if let Some(scope) = self.t.history_scope() {
-            let head = self.t.repo.as_ref().and_then(|r| r.head.as_deref());
+            let head = self.t.display_head();
             let outside = head.is_some_and(|id| self.t.head_outside_scope(id));
             let label = if outside {
                 format!("{scope} · HEAD outside this history")
@@ -1703,8 +1700,7 @@ impl Vetvi {
                                     stash,
                                     row: i,
                                     connector: labels > 0. && s.t.labels.contains_key(&commit.oid),
-                                    current: s.t.repo.as_ref().and_then(|r| r.head.as_deref())
-                                        == Some(&commit.oid),
+                                    current: s.t.display_head() == Some(&commit.oid),
                                 },
                                 c,
                                 selected,
@@ -2027,6 +2023,10 @@ mod tests {
         assert_eq!(primary_label(&tab, &all), Some((0, false, 3)));
         assert_eq!(primary_label(&tab, &[3, 1]), Some((3, true, 0)));
         assert_eq!(primary_label(&tab, &[]), None);
+        tab.selected_ref = None;
+        tab.note_checkout("dev".into(), "a".repeat(40));
+        assert_eq!(primary_label(&tab, &all), Some((2, false, 3)));
+        assert_eq!(tab.branch_name(), Some("main"));
     }
 
     #[test]
@@ -2049,6 +2049,14 @@ mod tests {
         };
         assert_eq!(visible_trees(&tab, &oid).count(), 1);
         assert_eq!(visible_trees(&tab, &"b".repeat(40)).count(), 0);
+        tab.path = "here".into();
+        let mut current = tab.worktrees[0].clone();
+        current.path = tab.path.clone();
+        tab.worktrees.push(current);
+        tab.note_checkout("next".into(), "b".repeat(40));
+        assert_eq!(visible_trees(&tab, &oid).count(), 1);
+        assert_eq!(visible_trees(&tab, &"b".repeat(40)).count(), 1);
+        assert_eq!(tab.worktrees[1].head.as_ref(), Some(&oid));
         tab.hidden.insert(key.clone());
         assert_eq!(visible_trees(&tab, &oid).count(), 0);
         assert_eq!(primary_label(&tab, &[0]), Some((0, false, 0)));

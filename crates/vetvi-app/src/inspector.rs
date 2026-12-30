@@ -81,6 +81,10 @@ impl RecentPatches {
 pub struct RecentCommits(VecDeque<Entry>);
 
 impl RecentCommits {
+    pub fn contains(&self, cmp: &Arc<Comparison>) -> bool {
+        self.0.iter().any(|(_, other)| Arc::ptr_eq(other, cmp))
+    }
+
     pub fn lookup(&mut self, req: &Review) -> Option<Entry> {
         if !matches!(req, Review::Commit { .. }) {
             return None;
@@ -174,6 +178,16 @@ mod tests {
             filters_disabled: false,
         };
         (detail, Arc::new(comparison))
+    }
+
+    #[test]
+    fn a_reloaded_comparison_is_distinct_even_when_the_ids_match() {
+        let mut recent = RecentCommits::default();
+        let (details, cmp) = sample(9);
+        assert!(!recent.contains(&cmp));
+        recent.remember(&details, &cmp);
+        assert!(recent.contains(&cmp));
+        assert!(!recent.contains(&sample(9).1));
     }
 
     #[test]

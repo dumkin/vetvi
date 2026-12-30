@@ -531,6 +531,13 @@ impl Tab {
     pub fn current_tree(&self, tree: &read::Worktree) -> bool {
         same_path(&self.path, &tree.path)
     }
+    pub fn tree_head<'a>(&'a self, tree: &'a read::Worktree) -> Option<&'a str> {
+        if (self.switched.is_some() || self.repo.is_some()) && self.current_tree(tree) {
+            self.display_head()
+        } else {
+            tree.head.as_deref()
+        }
+    }
     /// The branch name can refresh before the ref snapshot. Our own
     /// checkout never means that a branch is occupied by another tree.
     pub(crate) fn other_checkout<'a>(&self, r: &'a Reference) -> Option<&'a Path> {
@@ -545,8 +552,9 @@ impl Tab {
             .then(|| Action::InspectTree(tree.path.clone()))
     }
     pub fn tree_description(&self, tree: &read::Worktree) -> String {
-        if let Some(next) = &self.switched
-            && self.current_tree(tree)
+        if self.current_tree(tree)
+            && let Some(next) = self.display_branch()
+            && (self.switched.is_some() || tree.branch.as_deref() != Some(next))
         {
             return format!("{next}   Checking…   {}", view::display_path(&tree.path));
         }
@@ -554,7 +562,7 @@ impl Tab {
             tree.branch
                 .as_deref()
                 .unwrap_or(if tree.bare { "Bare" } else { "Detached HEAD" });
-        let head = tree.head.as_deref().map(short).unwrap_or("—");
+        let head = self.tree_head(tree).map(short).unwrap_or("—");
         let state = self.tree_state(tree);
         let lock = if tree.locked { " · Locked" } else { "" };
         format!(
