@@ -1,0 +1,111 @@
+use super::{FileRow, Files};
+use anyhow::{Result, bail};
+use serde_json::json;
+use vetvi_forge::{Conversation, Kind, Provider, Session};
+
+fn fixture() -> Result<(Files, Conversation)> {
+    let server = Provider::GitLab.cloud();
+    let ticket = server
+        .project("team/widget")?
+        .ticket(Kind::Request, 9)
+        .unwrap();
+    let client = Session::simulated(server, |m, url, _| {
+        assert_eq!(m, "GET");
+        let data = match url.path().rsplit('/').next().unwrap() {
+            "user" => json!({"username":"casey","id":42}),
+            "9" => json!({"iid":9,"title":"Move files","state":"opened","changes_count":"3",
+                "diff_refs":{"head_sha":"a".repeat(40),"base_sha":"c".repeat(40),"start_sha":"b".repeat(40)}}),
+            "diffs" => json!([
+                {"old_path":"old.rs","new_path":"src/lib.rs","renamed_file":true,"diff":"@@ -7 +7 @@\n-before\n+some very long new code with 🦉 and a tab\tfor review"},
+                {"new_path":"src/test.rs","diff":"@@ -0,0 +1 @@\n+test"},
+                {"new_path":"diagram.png"}
+            ]),
+            "discussions" => json!([
+                {"id":"a","notes":[{"body":"Does this work?", "position":{"new_path":"src/lib.rs","new_line":7}}]},
+                {"id":"b","notes":[{"body":"Delete this?", "position":{"new_path":"src/lib.rs","old_line":7}}]}
+            ]),
+            _ => bail!("unexpected mock route"),
+        };
+        Ok((data, false))
+    })?;
+    let detail = client.detail(&ticket)?;
+    let mut files = Files::default();
+    files.append(client.files(&ticket, detail.revision.as_ref().unwrap(), 1)?);
+    let conversation = client.conversation(&ticket)?;
+    Ok((files, conversation))
+}
+
+#[test]
+fn thread_locations_follow_exact_wrapped_lines_and_survive_resize() -> Result<()> {
+    let (mut f, discussion) = fixture()?;
+    f.layout(13, 4, &discussion);
+    let replies = f
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, r)| match r {
+            FileRow::Comment(0, i) => Some((index, *i)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replies[0], (3, 1));
+    assert_eq!(replies[1].1, 0);
+    assert!(replies[1].0 >= 7);
+    f.selection = replies[1].0 - 1;
+    assert!(matches!(
+        f.rows[f.selection],
+        FileRow::Code {
+            file: 0,
+            line: 2,
+            ..
+        }
+    ));
+    let mut combined = String::new();
+    for row in &f.rows {
+        if let FileRow::Code {
+            file: 0,
+            line: 2,
+            start,
+            end,
+        } = *row
+        {
+            combined.push_str(&f.items[0].lines[2].text[start..end]);
+        }
+    }
+    assert_eq!(combined, f.items[0].lines[2].text);
+    f.layout(180, 4, &discussion);
+    assert_eq!(f.selection, 4);
+    assert_eq!(f.rows[5], FileRow::Comment(0, 0));
+    f.collapsed.insert(0);
+    f.invalidate();
+    f.layout(180, 4, &discussion);
+    assert_eq!(f.selection, 0);
+    assert_eq!(f.rows[1], FileRow::Header(1));
+    assert_eq!(f.rows.last(), Some(&FileRow::Notice(2)));
+    Ok(())
+}
+
+#[test]
+fn unviewed_navigation_wraps_and_filters_by_either_side_of_move() -> Result<()> {
+    let (mut f, discussion) = fixture()?;
+    f.layout(100, 4, &discussion);
+    f.viewed.insert(f.items[1].id);
+    f.next_unread();
+    assert_eq!(f.active(), 2);
+    f.next_unread();
+    assert_eq!(f.active(), 0);
+    f.unread = true;
+    f.relist();
+    assert_eq!(f.listed, vec![0, 2]);
+    for query in ["old.rs", "lib.rs"] {
+        f.query = query.into();
+        f.relist();
+        assert_eq!(f.listed, vec![0]);
+    }
+    f.viewed.insert(f.items[0].id);
+    f.relist();
+    assert!(f.listed.is_empty());
+    f.next_unread();
+    assert_eq!(f.active(), 0);
+    Ok(())
+}

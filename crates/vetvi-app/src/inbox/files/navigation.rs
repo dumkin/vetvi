@@ -1,0 +1,258 @@
+use super::*;
+
+impl Vetvi {
+    pub(in crate::inbox) fn init_file_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.edition() else { return };
+        let input = field("Filter files", String::new(), w, cx);
+        cx.subscribe_in(&input, w, |s, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(f) = s.hosted_item_mut().map(|r| &mut r.files)
+                && f.filter.as_ref() == Some(input)
+                && !input.read(cx).is_composing()
+            {
+                f.query = input.read(cx).value().trim().to_lowercase();
+                f.relist();
+                f.tree.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            }
+        })
+        .detach();
+        let viewed = self.hub.marks.get(&key).cloned().unwrap_or_default();
+        if let Some(r) = self.hosted_item_mut() {
+            r.files.viewed = viewed;
+            r.files.filter = Some(input);
+            r.files.relist();
+        }
+    }
+
+    pub fn prepare_hosted_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.hosted_item().filter(|r| r.section == Section::Files) else {
+            return;
+        };
+        if r.files.filter.is_none() {
+            self.init_file_search(w, cx);
+        }
+        let width = f32::from(w.viewport_size().width);
+        let gutter = 168.;
+        let available = width - Files::sidebar(width) - gutter;
+        let columns = (available / Files::char_width(self.font)).clamp(12., 600.) as usize;
+        let tab = self.prefs.tab;
+        if let Some(r) = self.hosted_item_mut() {
+            r.files.layout(columns, tab, &r.discussion.data);
+        }
+    }
+
+    pub fn track_hosted_scroll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self
+            .hosted_item_mut()
+            .filter(|r| r.section == Section::Files)
+        else {
+            return;
+        };
+        let f = &mut r.files;
+        let top = f.top().min(f.rows.len().saturating_sub(1));
+        if f.rows.get(top).is_some_and(|v| v.file() != f.active()) {
+            f.selection = top;
+            f.reveal_file();
+            cx.notify();
+        }
+        if f.load.more && !f.load.loading() && f.load.error.is_none() && top + 55 >= f.rows.len() {
+            self.fetch_section(Section::Files, true, w, cx);
+        }
+    }
+
+    pub(in crate::inbox) fn review_file_action(
+        &mut self,
+        action: FileAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.edition() else { return };
+        self.focus.focus(w, cx);
+        if let FileAction::Thread(index) = action {
+            let Some(r) = self.hosted_item_mut() else {
+                return;
+            };
+            let Some(t) = r.discussion.data.threads.get(index) else {
+                return;
+            };
+            r.files.thread = Some(index);
+            if t.location.as_ref().is_some_and(|p| !p.outdated) {
+                r.files.seek = Some(index);
+                if let Some(file) = r
+                    .files
+                    .items
+                    .iter()
+                    .position(|f| t.location.as_ref().is_some_and(|l| l.matches_file(f)))
+                {
+                    r.files.collapsed.remove(&file);
+                }
+                r.files.invalidate();
+            }
+            self.show_section(Section::Files, w, cx);
+            return;
+        }
+        let Some(r) = self
+            .hosted_item_mut()
+            .filter(|r| r.section == Section::Files)
+        else {
+            return;
+        };
+        let f = &mut r.files;
+        let i = f.active();
+        match action {
+            FileAction::Jump(i) => f.jump(i),
+            FileAction::Pick(row) => f.select(row, ScrollStrategy::Nearest),
+            FileAction::CopyLine(row) => {
+                if let Some(&FileRow::Code { file, line, .. }) = f.rows.get(row) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        f.items[file].lines[line].text.clone(),
+                    ));
+                }
+            }
+            FileAction::Collapse(i) => {
+                if i >= f.items.len() {
+                    return;
+                }
+                if !f.collapsed.remove(&i) {
+                    f.collapsed.insert(i);
+                }
+                f.invalidate();
+            }
+            FileAction::Move(delta) => {
+                let row = f
+                    .selection
+                    .saturating_add_signed(delta)
+                    .min(f.rows.len().saturating_sub(1));
+                f.select(row, ScrollStrategy::Nearest);
+                if row + 35 >= f.rows.len() && f.load.more && f.load.error.is_none() {
+                    self.fetch_section(Section::Files, true, w, cx);
+                }
+            }
+            FileAction::NextFile(delta) => {
+                let j = if delta > 0 {
+                    f.listed.get(f.listed.partition_point(|&n| n <= i))
+                } else {
+                    f.listed
+                        .partition_point(|&n| n < i)
+                        .checked_sub(1)
+                        .and_then(|p| f.listed.get(p))
+                };
+                if let Some(&n) = j {
+                    f.jump(n);
+                } else if delta > 0 && f.load.more {
+                    self.fetch_section(Section::Files, true, w, cx);
+                }
+            }
+            FileAction::Viewed(index) => {
+                let Some(id) = f.items.get(index).map(|file| file.id) else {
+                    return;
+                };
+                let now = !f.viewed.remove(&id);
+                if now {
+                    f.viewed.insert(id);
+                }
+                f.relist();
+                if now && i == index {
+                    f.next_unread();
+                }
+                let needs_more = f.load.more && f.viewed_count() == f.items.len();
+                let marks = f.viewed.clone();
+                self.hub.marks.insert(key, marks);
+                if needs_more {
+                    self.fetch_section(Section::Files, true, w, cx);
+                }
+            }
+            FileAction::Unread => {
+                f.unread = !f.unread;
+                f.relist();
+                if f.unread && !f.listed.contains(&i) {
+                    f.next_unread();
+                }
+            }
+            FileAction::NextUnread => f.next_unread(),
+            FileAction::CloseThread => {
+                f.thread = None;
+                f.seek = None;
+            }
+            FileAction::Thread(_) => {}
+        }
+    }
+
+    pub(in crate::inbox) fn review_file_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(f) = self.hosted_item().map(|r| &r.files) else {
+            return false;
+        };
+        let key = e.keystroke.key.as_str();
+        let m = e.keystroke.modifiers;
+        let ctrl = m.control || cfg!(target_os = "macos") && m.platform;
+        if let Some(input) = &f.filter
+            && input.read(cx).focus_handle(cx).is_focused(w)
+        {
+            if input.read(cx).is_composing() {
+                return false;
+            }
+            match key {
+                "escape" => self.focus.focus(w, cx),
+                "enter" if !e.is_held => {
+                    if let Some(&index) = f.listed.first() {
+                        self.review_file_action(FileAction::Jump(index), w, cx);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if ctrl && key == "f" || key == "/" {
+            if let Some(input) = &f.filter {
+                input.read(cx).focus_handle(cx).focus(w, cx);
+            }
+            return true;
+        }
+        if ctrl || m.alt {
+            return false;
+        }
+        let action = match key {
+            "escape" if f.thread.is_some() => FileAction::CloseThread,
+            "escape" => {
+                self.show_section(Section::Overview, w, cx);
+                return true;
+            }
+            "f5" if !e.is_held => {
+                self.inbox_action(Action::Refresh, w, cx);
+                return true;
+            }
+            "down" | "j" => FileAction::Move(1),
+            "up" | "k" => FileAction::Move(-1),
+            "pagedown" => FileAction::Move(18),
+            "pageup" => FileAction::Move(-18),
+            "end" => FileAction::Move(isize::MAX),
+            "home" => FileAction::Move(isize::MIN),
+            "n" | "]" => FileAction::NextFile(1),
+            "p" | "[" => FileAction::NextFile(-1),
+            "v" if !e.is_held => FileAction::Viewed(f.active()),
+            "u" if !e.is_held => FileAction::NextUnread,
+            "enter" if !e.is_held => match f.rows.get(f.selection) {
+                Some(FileRow::Comment(_, t)) => FileAction::Thread(*t),
+                _ => FileAction::Collapse(f.active()),
+            },
+            _ => return false,
+        };
+        self.review_file_action(action, w, cx);
+        true
+    }
+}
+
+impl Files {
+    pub fn sidebar(width: f32) -> f32 {
+        (width * 0.24).clamp(252., 402.)
+    }
+    pub fn char_width(font: f32) -> f32 {
+        (font - 1.).clamp(11., 24.) * 0.63
+    }
+}

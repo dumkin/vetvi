@@ -7,6 +7,7 @@ use vetvi_forge::{Checks, Commit as HostCommit, Conversation, Page, Server};
 pub enum Section {
     #[default]
     Overview,
+    Files,
     Commits,
     Checks,
 }
@@ -93,6 +94,7 @@ pub struct Reading {
     pub only_open: bool,
     pub limit: usize,
     pub discussion: Feed<Conversation>,
+    pub files: Files,
     pub checks: Feed<Checks>,
     pub commits: Feed<Vec<HostCommit>>,
 }
@@ -110,6 +112,7 @@ impl Reading {
             only_open: false,
             limit: 30,
             discussion: Default::default(),
+            files: Default::default(),
             checks: Default::default(),
             commits: Default::default(),
         }
@@ -118,6 +121,8 @@ impl Reading {
     pub(super) fn received(&mut self, detail: Detail) {
         if self.detail.as_ref().and_then(|d| d.revision.as_ref()) != detail.revision.as_ref() {
             self.commits = Default::default();
+            self.files = Default::default();
+            self.discussion = Default::default();
         }
         if detail.revision.is_none() {
             self.section = Section::Overview;
@@ -130,6 +135,7 @@ impl Reading {
     fn load_mut(&mut self, tab: Section) -> &mut Load {
         match tab {
             Section::Overview => &mut self.discussion.load,
+            Section::Files => &mut self.files.load,
             Section::Checks => &mut self.checks.load,
             Section::Commits => &mut self.commits.load,
         }
@@ -138,6 +144,7 @@ impl Reading {
 
 enum Data {
     Conversation(Conversation),
+    Files(Page<vetvi_forge::File>),
     Checks(Checks),
     Commits(Page<HostCommit>),
 }
@@ -178,6 +185,9 @@ impl Vetvi {
             return;
         }
         r.section = tab;
+        if tab == Section::Files && r.files.filter.is_none() {
+            self.init_file_search(w, cx);
+        }
         self.focus.focus(w, cx);
         self.fetch_section(tab, false, w, cx);
     }
@@ -219,11 +229,12 @@ impl Vetvi {
                 };
                 Ok(match tab {
                     Section::Overview => Data::Conversation(client.conversation(ticket)?),
+                    Section::Files => Data::Files(client.files(ticket, revision()?, page)?),
                     Section::Commits => Data::Commits(client.commits(ticket, revision()?, page)?),
                     Section::Checks => Data::Checks(client.checks(&detail)?),
                 })
             },
-            move |s, res, _, _| {
+            move |s, res, w, cx| {
                 let Some(r) = s.hub.desks.get_mut(&space).and_then(|d| d.reading.as_mut()) else {
                     return;
                 };
@@ -231,7 +242,16 @@ impl Vetvi {
                     return;
                 };
                 match data {
-                    Data::Conversation(data) => r.discussion.data = data,
+                    Data::Conversation(data) => {
+                        r.discussion.data = data;
+                        r.files.invalidate();
+                    }
+                    Data::Files(page) => {
+                        r.files.append(page);
+                        if s.active_source().is_some_and(|a| a.space == space) {
+                            s.prepare_hosted_files(w, cx);
+                        }
+                    }
                     Data::Checks(data) => r.checks.data = data,
                     Data::Commits(page) => {
                         r.commits.load.more = page.more;

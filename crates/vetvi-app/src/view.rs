@@ -2119,6 +2119,7 @@ impl Render for Vetvi {
         let c = self.paint(w);
         self.keyboard_anchor.set(None);
         let width: f32 = w.viewport_size().width.into();
+        self.prepare_hosted_files(w, cx);
         let mut root = col()
             .id("workspace")
             .size_full()

@@ -3,6 +3,7 @@ use crate::inbox::Section;
 use crate::inbox::{Action as Do, Desk, Queue, Reading, Source};
 use vetvi_forge::{Kind, Provider, Scope, State, Summary};
 mod activity;
+mod changes;
 
 fn control(
     id: impl Into<ElementId>,
@@ -234,13 +235,22 @@ impl Vetvi {
         let (Some(source), Some(desk)) = (self.active_source(), self.desk()) else {
             return div();
         };
-        let sidebar = (width * 0.24).clamp(266., 360.);
+        let files = self.hosted_item().filter(|r| r.section == Section::Files);
+        let sidebar = if files.is_some() {
+            crate::inbox::Files::sidebar(width)
+        } else {
+            (width * 0.24).clamp(266., 360.)
+        };
         div()
             .flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .child(self.queue_view(source, desk, kind, sidebar, c, cx))
+            .child(if let Some(r) = files {
+                changes::tree(r, sidebar, c, cx)
+            } else {
+                self.queue_view(source, desk, kind, sidebar, c, cx)
+            })
             .child(self.ticket_view(source, desk, kind, width - sidebar, c, cx))
     }
 
@@ -484,6 +494,7 @@ impl Vetvi {
             }
             match reading.section {
                 Section::Overview => {}
+                Section::Files => return main.child(changes::patch(reading, width, c, cx)),
                 Section::Commits => return main.child(activity::commits(reading, c, cx)),
                 Section::Checks => return main.child(activity::checks(reading, c, cx)),
             }

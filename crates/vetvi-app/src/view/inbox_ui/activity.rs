@@ -13,6 +13,7 @@ pub(super) fn tabs(r: &Reading, d: &Detail, width: f32, c: Paint, cx: &Context<V
     let has_rev = d.revision.is_some();
     let mut tabs = vec![(Section::Overview, "messages-square", "Overview", None)];
     if has_rev {
+        tabs.push((Section::Files, "files", "Files", d.files));
         tabs.push((
             Section::Commits,
             "git-commit-horizontal",
@@ -266,7 +267,13 @@ pub(super) fn timeline(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Div {
         }
         matching += 1;
         if matching <= r.limit {
-            result = result.child(thread_card(thread, i, c));
+            result = result.child(thread_card(
+                thread,
+                i,
+                c,
+                cx,
+                r.ticket.kind() == Kind::Request,
+            ));
         }
     }
     if matching > r.limit {
@@ -294,7 +301,13 @@ pub(super) fn timeline(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Div {
     result.child(progress(&r.discussion.load, c, cx))
 }
 
-fn thread_card(thread: &Thread, i: usize, c: Paint) -> Stateful<Div> {
+pub(super) fn thread_card(
+    thread: &Thread,
+    i: usize,
+    c: Paint,
+    cx: &Context<Vetvi>,
+    jump: bool,
+) -> Stateful<Div> {
     let mut card = col()
         .id(("conversation", i))
         .flex_shrink_0()
@@ -311,6 +324,20 @@ fn thread_card(thread: &Thread, i: usize, c: Paint) -> Stateful<Div> {
             .border_color(rgb(c.edge));
         if let Some(loc) = &thread.location {
             header = header.child(mono(loc.label()).text_color(rgb(c.link)).flex_1());
+            if jump && !loc.outdated {
+                header = header.child(
+                    control(
+                        ("go-to-diff", i),
+                        Do::Files(crate::inbox::FileAction::Thread(i)),
+                        "View code",
+                        c,
+                        cx,
+                    )
+                    .text_color(rgb(c.link))
+                    .child(icon("code"))
+                    .child("View code"),
+                );
+            }
             if loc.outdated {
                 header = header.child(txt("Outdated").text_size(px(12.)).text_color(rgb(c.gold)));
             }

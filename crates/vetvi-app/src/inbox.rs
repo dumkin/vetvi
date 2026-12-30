@@ -3,7 +3,9 @@
 use super::*;
 use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
+mod files;
 mod reader;
+pub use files::{FileAction, FileRow, Files};
 pub use reader::{Load, Reading, Section};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +92,7 @@ pub struct Hub {
     pub desks: HashMap<Space, Desk>,
     pub shown: Option<Kind>,
     pub search: Option<Entity<InputState>>,
+    marks: HashMap<Edition, HashSet<[u8; 32]>>,
     next: u64,
 }
 
@@ -100,6 +103,7 @@ impl Hub {
     }
 
     fn remove_disconnected(&mut self, accounts: &integrations::Accounts) {
+        self.marks.retain(|key, _| key.connected(accounts));
         self.desks.retain(|space, _| {
             space.account.is_none_or(|id| {
                 accounts
@@ -108,6 +112,23 @@ impl Hub {
                     .any(|a| a.id == id && &a.server == space.project.server())
             })
         });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Edition {
+    pub ticket: Ticket,
+    pub account: Option<u64>,
+    pub revision: Option<vetvi_forge::Revision>,
+}
+impl Edition {
+    pub fn connected(&self, accounts: &integrations::Accounts) -> bool {
+        self.account.is_none_or(|id| {
+            accounts
+                .items
+                .iter()
+                .any(|a| a.id == id && &a.server == self.ticket.project().server())
+        })
     }
 }
 
@@ -262,9 +283,19 @@ pub enum Action {
     MoreThreads,
     ExternalCheck(usize),
     CommitPage(usize),
+    Files(FileAction),
 }
 
 impl Vetvi {
+    pub fn edition(&self) -> Option<Edition> {
+        let r = self.hosted_item()?;
+        Some(Edition {
+            ticket: r.ticket.clone(),
+            account: self.active_source()?.space.account,
+            revision: r.detail.as_ref()?.revision.clone(),
+        })
+    }
+
     pub fn inbox_key(
         &mut self,
         event: &KeyDownEvent,
@@ -277,6 +308,12 @@ impl Vetvi {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let ctrl = modifiers.control || cfg!(target_os = "macos") && modifiers.platform;
+        if self
+            .hosted_item()
+            .is_some_and(|r| r.section == Section::Files)
+        {
+            return self.review_file_key(event, w, cx);
+        }
         if let Some(input) = &self.hub.search
             && input.read(cx).focus_handle(cx).is_focused(w)
         {
@@ -644,6 +681,7 @@ impl Vetvi {
     pub fn inbox_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Open(kind) => self.open_inbox(kind, w, cx),
+            Action::Files(action) => self.review_file_action(action, w, cx),
             Action::Show(tab) => self.show_section(tab, w, cx),
             Action::NextSectionPage => {
                 if let Some(tab) = self.hosted_item().map(|r| r.section) {

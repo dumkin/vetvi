@@ -1,0 +1,515 @@
+use super::*;
+use crate::inbox::{FileAction as F, FileRow, Files};
+use vetvi_forge::{Change, File};
+
+fn command(
+    id: impl Into<ElementId>,
+    action: F,
+    tip: impl Into<SharedString>,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
+    control(id, Do::Files(action), tip, c, cx)
+}
+
+fn change(kind: Change, c: Paint) -> (&'static str, u32) {
+    match kind {
+        Change::Added => ("plus", c.green),
+        Change::Deleted => ("minus", c.red),
+        Change::Modified => ("pencil", c.gold),
+        Change::Renamed => ("move-right", c.link),
+        Change::Copied => ("copy", c.link),
+    }
+}
+
+fn status(file: &File, c: Paint) -> Div {
+    let mut stats = line().gap_1();
+    if let Some(n) = file.additions
+        && n > 0
+    {
+        stats = stats.child(mono(format!("+{n}")).text_color(rgb(c.green)));
+    }
+    if let Some(n) = file.deletions
+        && n > 0
+    {
+        stats = stats.child(mono(format!("−{n}")).text_color(rgb(c.red)));
+    }
+    stats
+}
+
+fn file_name(file: &File) -> String {
+    match &file.previous {
+        Some(old) => format!("{old} → {}", file.path),
+        _ => file.path.clone(),
+    }
+}
+
+fn viewed(
+    f: &Files,
+    i: usize,
+    where_: &'static str,
+    caption: bool,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
+    let checked = f.viewed.contains(&f.items[i].id);
+    let tip = if checked {
+        "Mark as unviewed · V"
+    } else {
+        "Mark viewed and advance · V"
+    };
+    command((where_, i), F::Viewed(i), tip, c, cx)
+        .px_1()
+        .aria_selected(checked)
+        .text_color(rgb(if checked { c.green } else { c.muted }))
+        .child(icon(if checked { "square-check" } else { "square" }))
+        .when(caption, |b| b.child("Viewed"))
+}
+
+pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
+    let f = &r.files;
+    let count = f
+        .load
+        .total
+        .or_else(|| r.detail.as_ref()?.files)
+        .map_or_else(
+            || format!("{}{}", f.items.len(), if f.load.more { "+" } else { "" }),
+            |n| n.to_string(),
+        );
+    let mut panel = col()
+        .w(px(width))
+        .flex_shrink_0()
+        .bg(rgb(c.panel))
+        .border_r_1()
+        .border_color(rgb(c.edge))
+        .child(
+            line()
+                .px_2()
+                .gap_1()
+                .h(px(42.))
+                .child(
+                    control(
+                        "back-to-review",
+                        Do::Show(Section::Overview),
+                        "Overview and review queue · Esc",
+                        c,
+                        cx,
+                    )
+                    .child(icon("arrow-left"))
+                    .child("Overview"),
+                )
+                .child(fill())
+                .child(
+                    control("reread-review", Do::Refresh, "Refresh · F5", c, cx)
+                        .child(icon("refresh-cw")),
+                )
+                .child(
+                    control("close-review", Do::Close, "Back to repository", c, cx)
+                        .child(icon("x")),
+                ),
+        )
+        .child(
+            line()
+                .px_3()
+                .h(px(38.))
+                .gap_1()
+                .child(
+                    txt(format!("{} / {count} viewed", f.viewed_count()))
+                        .flex_1()
+                        .text_color(rgb(c.muted)),
+                )
+                .child(selected(
+                    f.unread,
+                    c,
+                    command(
+                        "unread",
+                        F::Unread,
+                        "Filter the list to unviewed files",
+                        c,
+                        cx,
+                    )
+                    .px_1()
+                    .child(icon("list-filter"))
+                    .child("Unviewed"),
+                )),
+        );
+    if let Some(filter) = &f.filter {
+        panel = panel.child(div().px_2().pb_2().child(Input::new(filter)));
+    }
+    if f.listed.is_empty() && f.load.page > 0 {
+        panel = panel.child(
+            txt(if f.unread && f.viewed_count() == f.items.len() {
+                "All loaded files viewed"
+            } else {
+                "No matching files"
+            })
+            .p_3()
+            .text_color(rgb(c.muted)),
+        );
+    }
+    let rows = uniform_list(
+        "review-files",
+        f.listed.len(),
+        cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+            let Some(f) = s.hosted_item().map(|r| &r.files) else {
+                return Vec::new();
+            };
+            range
+                .filter_map(|n| {
+                    let i = *f.listed.get(n)?;
+                    let file = &f.items[i];
+                    let active = i == f.active();
+                    let (glyph, fg) = change(file.change, c);
+                    let (parent, leaf) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+                    let mut name = col().flex_1().gap(px(1.)).child(
+                        txt(leaf.to_string())
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(!active && f.viewed.contains(&file.id), |v| {
+                                v.text_color(rgb(c.muted))
+                            }),
+                    );
+                    if let Some(from) = &file.previous {
+                        name = name.child(
+                            txt(format!("← {from}"))
+                                .text_size(px(11.))
+                                .text_color(rgb(c.muted)),
+                        );
+                    } else if !parent.is_empty() {
+                        name = name.child(
+                            txt(parent.to_owned())
+                                .text_size(px(11.))
+                                .text_color(rgb(c.muted)),
+                        );
+                    }
+                    Some(
+                        line()
+                            .h(px(44.))
+                            .pr_2()
+                            .pl_1()
+                            .border_l_2()
+                            .border_color(rgb(if active { c.accent } else { c.panel }))
+                            .when(active, |v| v.bg(rgb(c.select)))
+                            .child(viewed(f, i, "viewed-file", false, c, cx))
+                            .child(
+                                command(
+                                    ("pick-path", i),
+                                    F::Jump(i),
+                                    format!("{} · {}", file.change.label(), file_name(file)),
+                                    c,
+                                    cx,
+                                )
+                                .h_full()
+                                .px_1()
+                                .flex_1()
+                                .aria_selected(active)
+                                .child(line().text_color(rgb(fg)).child(icon(glyph)))
+                                .child(name)
+                                .when(width > 318., |v| v.child(status(file, c))),
+                            ),
+                    )
+                })
+                .collect()
+        }),
+    );
+    panel = panel
+        .child(controls::list_viewport(
+            "review-files-scroll",
+            rows,
+            &f.tree,
+            c,
+        ))
+        .child(activity::progress(&f.load, c, cx).px_2());
+    if f.items.len() > 1 {
+        panel = panel.child(
+            line()
+                .h(px(39.))
+                .border_t_1()
+                .border_color(rgb(c.edge))
+                .px_2()
+                .child(
+                    command(
+                        "next-unread",
+                        F::NextUnread,
+                        "Next unviewed file · U",
+                        c,
+                        cx,
+                    )
+                    .text_color(rgb(c.link))
+                    .child("Next unviewed"),
+                )
+                .child(fill())
+                .child(
+                    command("prev-file", F::NextFile(-1), "Previous file · P", c, cx)
+                        .child(icon("chevron-up")),
+                )
+                .child(
+                    command("next-file", F::NextFile(1), "Next file · N", c, cx)
+                        .child(icon("chevron-down")),
+                ),
+        );
+    }
+    panel
+}
+
+pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
+    let f = &r.files;
+    let current = f.active();
+    let mut panel = col().flex_1();
+    if let Some(message) = f.message {
+        panel = panel.child(
+            div()
+                .p_2()
+                .text_size(px(12.))
+                .text_color(rgb(c.gold))
+                .child(message),
+        );
+    }
+    if let Some(file) = f.items.get(current) {
+        panel = panel.child(
+            line()
+                .h(px(36.))
+                .px_3()
+                .gap_2()
+                .bg(rgb(c.panel))
+                .child(txt(file_name(file)).flex_1().text_size(px(13.)))
+                .child(status(file, c))
+                .child(
+                    button("copy-file", Action::Copy(file.path.clone()), c, cx)
+                        .aria_label("Copy file path")
+                        .child(icon("copy"))
+                        .tooltip(|w, cx| Tooltip::new("Copy file path").build(w, cx)),
+                )
+                .child(viewed(f, current, "viewed-sticky", true, c, cx)),
+        );
+    } else {
+        let empty = if f.load.loading() {
+            "Loading changes…"
+        } else if f.load.error.is_some() {
+            "Files are unavailable"
+        } else {
+            "No file changes"
+        };
+        panel = panel.child(txt(empty).p_4().text_color(rgb(c.muted)));
+    }
+    let rows = uniform_list(
+        "hosted-changes",
+        f.rows.len(),
+        cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+            let Some(r) = s.hosted_item() else {
+                return Vec::new();
+            };
+            range
+                .filter_map(|n| row(r, n, s.font, s.prefs.tab, c, cx))
+                .collect()
+        }),
+    );
+    let area = controls::list_viewport("hosted-changes-scroll", rows, &f.code, c).on_scroll(
+        cx.listener(|s, e: &ScrollEvent, w, cx| {
+            if e.delta.pixel_delta(px(24.)).y != px(0.) {
+                s.track_hosted_scroll(w, cx);
+            }
+        }),
+    );
+    panel = panel.child(area);
+    if let Some((i, thread)) = f
+        .thread
+        .and_then(|i| Some((i, r.discussion.data.threads.get(i)?)))
+    {
+        panel = panel.child(
+            col()
+                .flex_shrink_0()
+                .max_h(px(if width > 800. { 286. } else { 205. }))
+                .px_3()
+                .pb_2()
+                .border_t_1()
+                .border_color(rgb(c.edge))
+                .child(
+                    line()
+                        .h(px(32.))
+                        .gap_2()
+                        .text_color(rgb(c.muted))
+                        .child(icon("messages-square"))
+                        .child("Discussion")
+                        .child(fill())
+                        .child(
+                            command(
+                                "close-conversation",
+                                F::CloseThread,
+                                "Close discussion · Esc",
+                                c,
+                                cx,
+                            )
+                            .child(icon("x")),
+                        ),
+                )
+                .child(
+                    col()
+                        .id(("open-thread", i))
+                        .overflow_y_scroll()
+                        .child(activity::thread_card(thread, i, c, cx, false)),
+                ),
+        );
+    }
+    panel
+}
+
+fn row(r: &Reading, n: usize, font: f32, tab: usize, c: Paint, cx: &Context<Vetvi>) -> Option<Div> {
+    let f = &r.files;
+    let row = *f.rows.get(n)?;
+    let i = row.file();
+    let file = f.items.get(i)?;
+    let chosen = f.selection == n;
+    let mut base = line()
+        .h(px((font + 10.).max(24.)))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden();
+    match row {
+        FileRow::Header(_) => {
+            let open = !f.collapsed.contains(&i);
+            let (glyph, color) = change(file.change, c);
+            base = base
+                .bg(rgb(tint(c.panel, c.link, 9)))
+                .pr_2()
+                .child(
+                    command(
+                        ("fold-file", i),
+                        F::Collapse(i),
+                        if open { "Collapse file" } else { "Expand file" },
+                        c,
+                        cx,
+                    )
+                    .h_full()
+                    .flex_1()
+                    .child(icon(if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    }))
+                    .child(line().text_color(rgb(color)).child(icon(glyph)))
+                    .child(
+                        txt(file_name(file))
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_1(),
+                    )
+                    .when(file.generated, |v| {
+                        v.child(txt("Generated").text_color(rgb(c.muted)))
+                    })
+                    .child(status(file, c)),
+                )
+                .child(viewed(f, i, "viewed-change", false, c, cx));
+        }
+        FileRow::Notice(_) => {
+            let message = file.notice?;
+            base = base.child(
+                txt(message)
+                    .id(("patch-notice", i))
+                    .text_color(rgb(c.gold))
+                    .px_3()
+                    .text_size(px(12.))
+                    .tooltip(move |w, cx| Tooltip::new(message).build(w, cx)),
+            );
+        }
+        FileRow::Comment(_, j) => {
+            let t = r.discussion.data.threads.get(j)?;
+            let note = t.notes.first()?;
+            let fg = if t.resolved == Some(true) {
+                c.muted
+            } else {
+                c.link
+            };
+            base = base.bg(rgb(tint(c.panel, fg, 10))).pl_4().child(
+                command(("review-note", j), F::Thread(j), "Open discussion", c, cx)
+                    .h_full()
+                    .flex_1()
+                    .text_color(rgb(fg))
+                    .child(icon("message-square"))
+                    .child(format!("@{}", note.author))
+                    .child(
+                        txt(note.body.lines().next().unwrap_or_default().to_string())
+                            .text_color(rgb(c.txt))
+                            .flex_1(),
+                    )
+                    .when(t.resolved == Some(true), |v| v.child("Resolved"))
+                    .child(mono(t.notes.len().to_string())),
+            );
+        }
+        FileRow::Code {
+            line: index,
+            start,
+            end,
+            ..
+        } => {
+            let code = file.lines.get(index)?;
+            let color = match code.sign {
+                '+' => c.green,
+                '-' => c.red,
+                '@' => c.link,
+                _ => c.bg,
+            };
+            let bg = tint(c.bg, color, if chosen { 24 } else { 11 });
+            let number = |n: Option<u32>| {
+                mono(
+                    n.filter(|_| start == 0)
+                        .map(|n| n.to_string())
+                        .unwrap_or_default(),
+                )
+                .w(px(48.))
+                .text_color(rgb(c.muted))
+                .text_right()
+            };
+            let text = source::DisplayLine::fragment(&code.text, start..end, 0, tab);
+            let sign = if start != 0 {
+                "↳".into()
+            } else if code.sign == '@' || code.sign == '\\' {
+                " ".into()
+            } else {
+                code.sign.to_string()
+            };
+            let code_text = txt(text.text)
+                .font_family(mono_font())
+                .flex_1()
+                .text_size(px((font - 1.).clamp(11., 24.)))
+                .when(code.sign == '@', |v| v.text_color(rgb(c.link)));
+            let clickable = button_base(
+                ("review-line", n),
+                Action::Inbox(Box::new(Do::Files(F::Pick(n)))),
+                c,
+                cx,
+            )
+            .h_full()
+            .min_w_0()
+            .rounded_none()
+            .flex_1()
+            .px_0()
+            .gap_0()
+            .aria_selected(chosen)
+            .hover(move |v| v.bg(rgb(tint(bg, c.link, 10))))
+            .child(number(code.old))
+            .child(number(code.new))
+            .child(
+                mono(sign)
+                    .text_center()
+                    .w(px(24.))
+                    .text_color(rgb(if color == c.bg { c.muted } else { color })),
+            )
+            .child(code_text);
+            base = base
+                .bg(rgb(bg))
+                .border_l_2()
+                .border_color(rgb(if chosen { c.accent } else { bg }))
+                .pr_2()
+                .child(
+                    command(("copy-code", n), F::CopyLine(n), "Copy line", c, cx)
+                        .h_full()
+                        .w(px(26.))
+                        .px_1()
+                        .text_color(rgb(c.link))
+                        .when(!chosen, |v| v.opacity(0.).hover(|style| style.opacity(1.)))
+                        .child(icon("copy")),
+                )
+                .child(clickable);
+        }
+    }
+    Some(base)
+}

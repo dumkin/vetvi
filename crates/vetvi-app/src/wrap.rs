@@ -18,7 +18,7 @@ struct Fragment {
     ranges: [Option<Range<usize>>; 2],
     first: [usize; 2],
 }
-fn chunks(s: &str, columns: usize, tab: usize) -> Vec<Range<usize>> {
+pub(crate) fn chunks(s: &str, columns: usize, tab: usize) -> Vec<Range<usize>> {
     if s.len() <= columns / 2 && !s.contains('\t') {
         return vec![];
     }
