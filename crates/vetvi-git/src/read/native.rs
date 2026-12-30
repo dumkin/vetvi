@@ -1,7 +1,7 @@
 //! Fast path for ordinary worktrees. Keep the byte format consumed by
 //! staged_proof and Undo identical to Git. A verified logical index is also
 //! useful when Git needs to compute status (e.g. submodules or renames).
-//! Only immutable HEAD trees are cached. Always reopen the live
+//! Only immutable commit trees are cached. Always reopen the live
 //! index and compare it with the filesystem, including on a cache hit.
 mod gitlinks;
 mod settings;
@@ -40,13 +40,21 @@ struct CachedTree {
     state: Arc<State>,
 }
 
-static LAST_TREE: Mutex<Option<CachedTree>> = Mutex::new(None);
+// A checkout alternates between the old and new tree. Limit the combined
+// cache to the same budget as one large tree and never retain a live index.
+static TREES: Mutex<Vec<CachedTree>> = Mutex::new(Vec::new());
+
+fn tree_bytes(state: &State) -> usize {
+    std::mem::size_of_val(state.entries()) + state.path_backing().len()
+}
 
 fn base(repo: &Repository, id: ObjectId) -> Option<Arc<State>> {
     let root = repo.git_dir();
-    if let Some(hit) = LAST_TREE.lock().ok()?.as_ref()
-        && hit.id == id
-        && hit.root == root
+    if let Some(hit) = TREES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|t| t.id == id && t.root == root)
     {
         return Some(hit.state.clone());
     }
@@ -55,14 +63,74 @@ fn base(repo: &Repository, id: ObjectId) -> Option<Arc<State>> {
     if state.entries().iter().any(|e| !supported(e)) {
         return None;
     }
-    if std::mem::size_of_val(state.entries()) + state.path_backing().len() <= 16 * 1024 * 1024 {
-        *LAST_TREE.lock().ok()? = Some(CachedTree {
-            root: root.into(),
-            id,
-            state: state.clone(),
-        });
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let size = tree_bytes(&state);
+    if size <= LIMIT {
+        let mut trees = TREES.lock().ok()?;
+        trees.retain(|t| t.root == root && t.id != id && size + tree_bytes(&t.state) <= LIMIT);
+        trees.truncate(1);
+        trees.insert(
+            0,
+            CachedTree {
+                root: root.into(),
+                id,
+                state: state.clone(),
+            },
+        );
     }
     Some(state)
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct SwitchPaths {
+    pub tree: Vec<u8>,
+    pub changed: Vec<u8>,
+}
+
+/// Match ls-tree -r and diff --name-only --no-renames for full commit IDs.
+/// The live destination ref and the entire worktree are still checked by Git.
+pub(crate) fn switch_paths(
+    root: &Path,
+    config: &[u8],
+    from: &str,
+    to: &str,
+    compare: bool,
+) -> Option<SwitchPaths> {
+    let cancel = Cancellation::current().unwrap_or_default();
+    let repo = settings::Settings::parse(root, config)?.open(root)?;
+    let _permit = Query::acquire().ok()?;
+    let load = |oid: &str| {
+        let id = ObjectId::from_hex(oid.as_bytes()).ok()?;
+        base(&repo, repo.find_commit(id).ok()?.tree_id().ok()?.detach())
+    };
+    let target = load(to)?;
+    // Leave large or unusual trees to Git instead of building another
+    // potentially large list of paths beside the index.
+    if tree_bytes(&target) > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut tree = Vec::with_capacity(target.path_backing().len() + target.entries().len());
+    for entry in target.entries() {
+        if cancel.canceled() {
+            return None;
+        }
+        tree.extend_from_slice(entry.path(&target));
+        tree.push(0);
+    }
+    let mut changed = Vec::new();
+    if compare {
+        let source = load(from)?;
+        if tree_bytes(&source) > 16 * 1024 * 1024 {
+            return None;
+        }
+        let mut delta = Changes::default();
+        delta.staged(&source, &target, &cancel)?;
+        for path in delta.tracked.into_keys() {
+            changed.extend_from_slice(&path);
+            changed.push(0);
+        }
+    }
+    Some(SwitchPaths { tree, changed })
 }
 
 fn plain(entry: &Entry) -> bool {

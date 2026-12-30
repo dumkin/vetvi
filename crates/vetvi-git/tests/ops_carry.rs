@@ -36,10 +36,14 @@ fn switch(r: &Fixture) -> Result<()> {
             assert_eq!(branch, "topic");
             switched = true;
             let events = activity::events(None);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e.command, "ls-tree" | "diff"))
+            );
             for command in [
                 "switch",
                 "status",
-                "ls-tree",
                 "for-each-ref",
                 "check-ref-format",
                 "config",

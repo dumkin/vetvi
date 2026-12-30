@@ -38,6 +38,62 @@ fn parity(fx: &Fixture) {
 }
 
 #[test]
+fn checkout_paths_match_git_for_both_directions_and_warm_trees() {
+    if !isolated(Some(
+        "read::native::tests::checkout_paths_match_git_for_both_directions_and_warm_trees",
+    )) {
+        return;
+    }
+    let fx = Fixture::new();
+    let root = fx.root().canonicalize().unwrap();
+    fx.commit("old name", "moved", "base");
+    fx.commit("keep", "executable", "mode");
+    fx.commit("edit", "old", "before");
+    let a = fx.git(&["rev-parse", "HEAD"]);
+    fx.git(&["mv", "old name", "renamed"]);
+    fx.git(&["update-index", "--chmod=+x", "keep"]);
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("nested/new file"), "new").unwrap();
+    fx.git(&["add", "nested"]);
+    fx.commit("edit", "new", "after");
+    let b = fx.git(&["rev-parse", "HEAD"]);
+    let config = git(&root, ["config", "--null", "--list"]).unwrap();
+    for (from, to) in [(&a, &b), (&b, &a), (&a, &a), (&a, &b)] {
+        let paths = switch_paths(&root, &config, from, to, true).unwrap();
+        assert_eq!(
+            paths.tree,
+            git(&root, ["ls-tree", "-r", "-z", "--name-only", to]).unwrap()
+        );
+        assert_eq!(
+            paths.changed,
+            git(
+                &root,
+                ["diff", "--name-only", "--no-renames", "-z", from, to, "--"]
+            )
+            .unwrap()
+        );
+        assert!(
+            switch_paths(&root, &config, from, to, false)
+                .unwrap()
+                .changed
+                .is_empty()
+        );
+    }
+    // A non-regular destination stays on Git's recursive tree reader.
+    let blob = fx.git(&["rev-parse", "HEAD:edit"]);
+    fx.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "120000",
+        &blob,
+        "link",
+    ]);
+    fx.git(&["commit", "-m", "link"]);
+    assert!(switch_paths(&root, &config, &b, &fx.git(&["rev-parse", "HEAD"]), true).is_none());
+}
+
+#[test]
 fn parent_status_matches_git_for_detached_and_empty_submodules() {
     if !isolated(Some(
         "read::native::tests::parent_status_matches_git_for_detached_and_empty_submodules",

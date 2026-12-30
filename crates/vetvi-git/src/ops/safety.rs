@@ -65,6 +65,7 @@ pub(super) struct Snapshot {
     pub index_attributes: Option<Vec<u8>>,
     pub verified_patch: Option<index::VerifiedPatch>,
     pub verified_branch: Option<(String, String)>,
+    switch_paths: Option<crate::read::native::SwitchPaths>,
     digest: [u8; 32],
 }
 
@@ -398,6 +399,7 @@ impl Snapshot {
             index_attributes,
             verified_patch: None,
             verified_branch: None,
+            switch_paths: None,
             digest: [0; 32],
         };
         // A plain fetch never checks out files or integrates a commit. Keep
@@ -575,6 +577,19 @@ impl Snapshot {
             // Full ref names and object IDs come from the same Git snapshot
             // as Undo. The final check still peels the branch as a commit,
             // rejects ambiguous names and verifies it against the selected tip.
+            if let Some(head) = &s.head
+                && !refs
+                    .split(|&b| b == 0)
+                    .any(|r| r.trim_ascii_start().starts_with(b"refs/replace/"))
+            {
+                s.switch_paths = crate::read::native::switch_paths(
+                    &git.root,
+                    &config,
+                    head,
+                    tip,
+                    !s.dirty.is_empty() || !s.staged.is_empty(),
+                );
+            }
             s.verified_branch = Some((name.clone(), tip.to_owned()));
         }
         if display {
@@ -1186,21 +1201,31 @@ pub(super) fn switch_status(
     before: &Snapshot,
     status: &[&str],
 ) -> Result<Vec<u8>> {
-    let ([raw, ignored], (tree, ())) = command::read_pair(
+    let verify = || {
+        let target = git.commit_oid(&format!("refs/heads/{name}"))?;
+        ensure!(target == tip, "Branch moved. Refresh before switching.");
+        Ok(())
+    };
+    let ([raw, ignored], tree) = command::read_pair(
         || git.read_batch([status, IGNORED]),
         || {
-            command::read_pair(
+            if let Some(paths) = &before.switch_paths {
+                verify()?;
+                check_overlap(git, before, &paths.changed)?;
+                return Ok(Cow::Borrowed(paths.tree.as_slice()));
+            }
+            let (tree, ()) = command::read_pair(
                 || {
                     let tree = git.read(&["ls-tree", "-r", "-z", "--name-only", tip])?;
-                    let target = git.commit_oid(&format!("refs/heads/{name}"))?;
-                    ensure!(target == tip, "Branch moved. Refresh before switching.");
+                    verify()?;
                     Ok(tree)
                 },
                 || check_local_changes(git, before, tip),
-            )
+            )?;
+            Ok(Cow::Owned(tree))
         },
     )?;
-    check_incoming(git, tree, before.untracked.clone(), ignored)?;
+    check_incoming(git, &tree, before.untracked.clone(), ignored)?;
     Ok(raw)
 }
 
@@ -1210,17 +1235,11 @@ pub(super) fn incoming(git: &Git, target: &str) -> Result<()> {
         OTHERS,
         IGNORED,
     ])?;
-    check_incoming(git, tree, list_paths(&untracked)?, ignored)
+    check_incoming(git, &tree, list_paths(&untracked)?, ignored)
 }
 
-fn check_incoming(
-    git: &Git,
-    tree: Vec<u8>,
-    mut local: Vec<PathBuf>,
-    ignored: Vec<u8>,
-) -> Result<()> {
-    let files = list_paths(&tree)?;
-    drop(tree);
+fn check_incoming(git: &Git, tree: &[u8], mut local: Vec<PathBuf>, ignored: Vec<u8>) -> Result<()> {
+    let files = list_paths(tree)?;
     check_names(&git.root, &files, &[])?;
     local.extend(list_paths(&ignored)?);
     if local.is_empty() {
@@ -1270,18 +1289,22 @@ fn check_local_changes(git: &Git, s: &Snapshot, target: &str) -> Result<()> {
         ])
         .builtin_if(true),
     )?;
+    check_overlap(git, s, &diff)
+}
+
+fn check_overlap(_git: &Git, s: &Snapshot, diff: &[u8]) -> Result<()> {
     let local: HashSet<_> = s
         .dirty
         .iter()
         .chain(&s.staged)
         .map(PathBuf::as_path)
         .collect();
-    let incoming = list_paths(&diff)?;
+    let incoming = list_paths(diff)?;
     #[cfg(any(windows, target_os = "macos"))]
     {
         let mut candidates = incoming.clone();
         candidates.extend(local.iter().map(|p| p.to_path_buf()));
-        check_names(&git.root, &candidates, &[])?;
+        check_names(&_git.root, &candidates, &[])?;
     }
     let parents: HashSet<_> = local.iter().flat_map(|p| p.ancestors().skip(1)).collect();
     let changed = incoming

@@ -190,7 +190,12 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
         Attempt::Applied(_, None)
     ));
     assert_eq!(switched.as_deref(), Some("topic"));
-    for command in ["check-ref-format", "ls-tree", "switch"] {
+    assert!(
+        !activity::events(None)
+            .iter()
+            .any(|e| e.command == "ls-tree")
+    );
+    for command in ["check-ref-format", "switch"] {
         assert_eq!(
             activity::events(None)
                 .iter()
