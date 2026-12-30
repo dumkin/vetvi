@@ -251,7 +251,7 @@ pub enum RefKind {
     Tag,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub name: String,
     pub full_name: String,

@@ -286,6 +286,7 @@ impl Vetvi {
         self.ui_seq += 1;
         self.context = None;
         self.file_target = None;
+        self.ref_target = None;
         self.menu_focus = None;
         self.menu = None;
         self.plan = None;
@@ -305,6 +306,7 @@ impl Vetvi {
         self.expanded_refs = None;
         self.context = None;
         self.file_target = None;
+        self.ref_target = None;
         self.menu = Some(m);
         self.dialog_scroll = ScrollHandle::new();
         self.pick = 0;
@@ -1449,7 +1451,13 @@ impl Vetvi {
                         self.remember_help(title, cx);
                     }
                     let target = self.file_target.take();
+                    let reference = self.ref_target.take();
                     self.dismiss(w, cx);
+                    if reference.is_some() && reference != self.t.ref_target(!self.preview) {
+                        self.message =
+                            "The selected reference or worktree changed. Reopen the menu.".into();
+                        return;
+                    }
                     if let Some(target) = target
                         && !self.activate_file_target(target, &a, w, cx)
                     {

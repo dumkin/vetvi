@@ -8,6 +8,18 @@ pub enum BranchIntent {
     Checkout,
 }
 
+/// A context menu can stay open across a background refresh. Re-evaluate
+/// both its address and the action a click would perform before dispatch.
+#[derive(PartialEq, Eq)]
+pub struct RefTarget {
+    key: String,
+    index: usize,
+    reference: Reference,
+    head: Option<String>,
+    branch: Option<String>,
+    intent: BranchIntent,
+}
+
 #[derive(Clone)]
 pub struct BranchChoice {
     pub index: usize,
@@ -24,6 +36,24 @@ impl BranchChoice {
 }
 
 impl Tab {
+    pub fn ref_target(&self, verified: bool) -> Option<Box<RefTarget>> {
+        if self.focus != Focus::Refs {
+            return None;
+        }
+        let Kind::Ref(index) = self.explorer.rows.get(self.explorer.row)?.kind else {
+            return None;
+        };
+        let reference = self.refs.get(index)?;
+        Some(Box::new(RefTarget {
+            key: self.key.clone(),
+            index,
+            reference: reference.clone(),
+            head: self.head(),
+            branch: self.branch_name().map(str::to_owned),
+            intent: self.branch_intent(reference, verified),
+        }))
+    }
+
     fn branch_intent(&self, r: &Reference, verified: bool) -> BranchIntent {
         if !verified
             || r.kind != RefKind::Local
@@ -282,10 +312,10 @@ impl Tab {
     }
 
     pub(crate) fn command_oid(&self) -> Option<&str> {
-        if let Some(trail) = &self.trail {
-            return Some(&trail.current().commit.oid);
-        }
         if self.focus != Focus::Refs {
+            if let Some(trail) = &self.trail {
+                return Some(&trail.current().commit.oid);
+            }
             return Some(&self.commits.get(self.row)?.oid);
         }
         match self.explorer.rows.get(self.explorer.row)?.kind {
@@ -1415,7 +1445,10 @@ impl Vetvi {
                 add("Show all", Action::Run("Show all"))
             }
         }
-        self.context_menu(title, options, w, cx)
+        self.context_menu(title, options, w, cx);
+        if self.context.is_some() {
+            self.ref_target = self.t.ref_target(!self.preview);
+        }
     }
 }
 
@@ -1659,6 +1692,30 @@ mod tests {
         tag.raw_name.push(0xff);
         assert!(ref_operation("Delete tag", tag).is_none());
     }
+    #[test]
+    fn open_ref_menus_reject_moved_rows_tips_and_new_worktree_owners() {
+        let mut t = fixture();
+        t.focus = Focus::Refs;
+        t.explorer.row = index(&t, "Local/feature/b");
+        let original = t.ref_target(true).unwrap();
+        assert!(original.intent == super::BranchIntent::Checkout);
+        assert!(t.ref_target(true).as_ref() == Some(&original));
+        t.worktrees[0].branch = Some("feature/b".into());
+        let linked = t.ref_target(true).unwrap();
+        assert!(matches!(linked.intent, super::BranchIntent::Open(_)));
+        assert!(linked != original);
+        t.refs[2].oid = "new".into();
+        assert!(t.ref_target(true).unwrap() != linked);
+        t.refs[2].oid = "cc".into();
+        t.explorer.row = index(&t, "Local/feature/a");
+        assert!(t.ref_target(true).unwrap() != linked);
+        t.explorer.row = index(&t, "Local/feature/b");
+        t.refs.swap(0, 2);
+        assert!(t.ref_target(true).unwrap() != linked);
+        t.focus = Focus::Graph;
+        assert!(t.ref_target(true).is_none());
+    }
+
     #[test]
     fn branch_commands_use_the_focused_name_even_when_two_tips_coincide() {
         let mut t = fixture();
