@@ -93,6 +93,14 @@ fn review_from_sidebar_through_files_and_drafts_on_both_hosts(cx: &mut TestAppCo
             let r = s.hosted_item().unwrap();
             assert_eq!(r.section, Section::Files);
             assert_eq!(r.files.items.len(), 3);
+            assert!(
+                r.files.styles.spans(0, 1).len() > 1,
+                "Missing syntax on a visible Rust line"
+            );
+            assert!(
+                !r.files.styles.changes(0, 2).is_empty(),
+                "Missing replacement emphasis"
+            );
             assert_eq!(r.discussion.data.open_threads(), 1);
             assert_eq!(r.files.viewed_count(), 0);
             assert!(s.paper().is_none_or(|p| p.review.comments.is_empty()));

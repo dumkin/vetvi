@@ -455,7 +455,7 @@ pub fn changed(a: &str, b: &str) -> Option<Range<usize>> {
 // Keep unchanged words between two edits legible. A bounded word alignment
 // avoids the quadratic worst case on generated lines. The fallback is a
 // single changed span between the common prefix and suffix.
-fn word_changes(a: &str, b: &str) -> Vec<Range<usize>> {
+pub fn word_changes(a: &str, b: &str) -> Vec<Range<usize>> {
     let Some(bounds) = changed(a, b) else {
         return Vec::new();
     };

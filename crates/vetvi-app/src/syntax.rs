@@ -157,10 +157,42 @@ fn colorize(
     forced: Option<&str>,
     cancel: &AtomicBool,
 ) -> Ink {
+    let rows = diff.lines.iter().map(|line| Code {
+        old: line.old,
+        new: line.new,
+        kind: line.kind,
+        text: body(line),
+    });
+    colorize_rows(rows, path, old_path, forced, cancel)
+}
+
+pub fn hosted(file: &vetvi_forge::File, cancel: &AtomicBool) -> Ink {
+    let rows = file.lines.iter().map(|line| Code {
+        old: line.old.map(|n| n as usize),
+        new: line.new.map(|n| n as usize),
+        kind: line.sign,
+        text: &line.text,
+    });
+    colorize_rows(rows, &file.path, file.previous.as_deref(), None, cancel)
+}
+
+struct Code<'a> {
+    old: Option<usize>,
+    new: Option<usize>,
+    kind: char,
+    text: &'a str,
+}
+
+fn colorize_rows<'a>(
+    lines: impl Iterator<Item = Code<'a>> + Clone,
+    path: &str,
+    old_path: Option<&str>,
+    forced: Option<&str>,
+    cancel: &AtomicBool,
+) -> Ink {
     let syntax = |path, old| {
-        let first = diff
-            .lines
-            .iter()
+        let first = lines
+            .clone()
             .take(256)
             .find(|l| {
                 if old {
@@ -169,7 +201,7 @@ fn colorize(
                     l.new == Some(1)
                 }
             })
-            .map(body);
+            .map(|l| l.text);
         forced
             .and_then(|s| LANGUAGES.find_syntax_by_name(s))
             .unwrap_or_else(|| detect(path, first))
@@ -185,7 +217,7 @@ fn colorize(
     let themes = [Highlighter::new(&THEMES[0]), Highlighter::new(&THEMES[1])];
     let mut parsers: [Option<Parser>; 2] = [None, None];
     let mut count = 0;
-    for (i, line) in diff.lines.iter().enumerate() {
+    for (i, line) in lines.enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -198,7 +230,7 @@ fn colorize(
             ink.rows.push(vec![]);
             continue;
         }
-        let text = body(line);
+        let text = line.text;
         let mut parse = |side: usize| {
             if text.len() <= MAX_LINE
                 && let Some(tokens) = parsers[side]

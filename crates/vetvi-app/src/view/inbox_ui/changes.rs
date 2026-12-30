@@ -1,6 +1,7 @@
 use super::*;
 use crate::inbox::{FileAction as F, FileRow, Files};
 use vetvi_forge::{Change, File};
+mod code;
 
 fn command(
     id: impl Into<ElementId>,
@@ -491,7 +492,12 @@ fn row(
             } else {
                 code.sign.to_string()
             };
-            let code_text = txt(text.text)
+            let snippet = code::styled(text, &f.styles, i, index, bg, color, c);
+            let code_text = div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .min_w_0()
+                .child(snippet)
                 .font_family(mono_font())
                 .flex_1()
                 .text_size(px((font - 1.).clamp(11., 24.)))

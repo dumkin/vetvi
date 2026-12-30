@@ -4,6 +4,8 @@ use super::*;
 use vetvi_forge::{Conversation, File, Page};
 
 mod navigation;
+mod styles;
+pub use styles::Styles;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -64,6 +66,7 @@ impl FileRow {
 pub struct Files {
     pub load: Load,
     pub items: Vec<Arc<File>>,
+    pub styles: Styles,
     pub listed: Vec<usize>,
     pub filter: Option<Entity<InputState>>,
     query: String,

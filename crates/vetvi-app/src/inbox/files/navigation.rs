@@ -40,6 +40,7 @@ impl Vetvi {
         if let Some(r) = self.hosted_item_mut() {
             r.files.layout(columns, tab, &r.discussion.data);
         }
+        self.highlight_visible_changes(w, cx);
     }
 
     pub fn track_hosted_scroll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
