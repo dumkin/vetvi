@@ -211,22 +211,7 @@ fn head_matches(location: &Location, name: &str, tip: &str) -> bool {
 /// Git still enforces checkout exclusions, worktree occupancy and
 /// --no-overwrite-ignore at the actual switch.
 fn verify_switch(git: &Git, name: &str, tip: &str, before: &Snapshot) -> Result<()> {
-    let status = safety::switch_status(
-        git,
-        name,
-        tip,
-        before,
-        &[
-            "status",
-            "--porcelain=v2",
-            "--no-renames",
-            "-z",
-            "--branch",
-            "--no-ahead-behind",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        ],
-    )?;
+    let status = safety::switch_status(git, name, tip, before)?;
     let oid = format!("# branch.oid {}", before.oid()?);
     let branch = format!("# branch.head {}", before.branch()?);
     let mut records = status.split(|&b| b == 0).filter(|r| !r.is_empty());

@@ -104,6 +104,46 @@ fn local_checkout_checks_late_ignored_paths_before_preview_and_before_switching(
 }
 
 #[test]
+fn checkout_protects_ignored_directories_created_during_preparation() -> Result<()> {
+    if !isolated(Some(
+        "checkout_protects_ignored_directories_created_during_preparation",
+    )) {
+        return Ok(());
+    }
+    for (rule, private) in [
+        ("/incoming folder/\n", "local.txt"),
+        ("*.tmp\n", "local.tmp"),
+    ] {
+        let r = Fixture::new();
+        let root = r.root();
+        r.commit(".gitignore", rule, "ignore generated files");
+        r.git(&["switch", "-c", "topic"]);
+        let dir = root.join("incoming folder");
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("public"), "theirs")?;
+        r.git(&["add", "-f", "--", "incoming folder/public"]);
+        r.git(&["commit", "-m", "add file"]);
+        let op = Checkout {
+            name: "topic".into(),
+            tip: r.git(&["rev-parse", "HEAD"]),
+            track: None,
+        };
+        r.git(&["switch", "main"]);
+        let result = request(&r, op.clone())?.run(&read::locate(root)?, || {
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join(private), "local")?;
+            Ok(())
+        });
+        assert!(result.is_err_and(|e| e.to_string().contains("untracked or ignored")));
+        assert!(ops::plan(root, op).is_err());
+        assert_eq!(r.git(&["branch", "--show-current"]), "main");
+        assert_eq!(fs::read(dir.join(private))?, b"local");
+        assert!(!dir.join("public").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Result<()> {
     if !isolated(Some(
         "clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files",
@@ -264,7 +304,7 @@ fn checkout_reads_children_once_before_switching_and_never_carries_a_nested_edit
             let events = activity::events(None);
             // One full status, one ignored-path check, plus the repository
             // identity and a final check of the selected branch tip.
-            for (command, count) in [("status", 1), ("ls-files", 1), ("rev-parse", 2)] {
+            for (command, count) in [("status", 1), ("ls-files", 0), ("rev-parse", 2)] {
                 assert_eq!(
                     events.iter().filter(|e| e.command == command).count(),
                     count,

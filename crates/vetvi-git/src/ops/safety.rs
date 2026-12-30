@@ -710,7 +710,7 @@ impl Snapshot {
         let mut hash = Sha256::new();
         for row in raw
             .split(|&b| b == 0)
-            .filter(|r| !r.is_empty() && !r.starts_with(b"# "))
+            .filter(|r| !r.is_empty() && !r.starts_with(b"# ") && !r.starts_with(b"! "))
         {
             feed(&mut hash, row);
         }
@@ -1200,23 +1200,52 @@ pub(super) fn check_index_tree(git: &Git, target: &str) -> Result<()> {
 const OTHERS: &[&str] = &["ls-files", "-o", "--exclude-standard", "-z"];
 const IGNORED: &[&str] = &["ls-files", "-oi", "--exclude-standard", "--directory", "-z"];
 
-/// The final status must match the original list of untracked paths.
-/// Only ignored paths need a separate scan. Compare both commit trees
-/// concurrently with the slower nested worktree read.
+// Matching mode gives us ignored root files and directories in the same
+// worktree scan. For nested matches ls-files may also protect a parent
+// directory (e.g. one containing only *.tmp files). Keep that behavior.
+fn ignored_for_switch(git: &Git, status: &[u8]) -> Result<Vec<u8>> {
+    let mut paths = Vec::new();
+    for path in status
+        .split(|&b| b == 0)
+        .filter_map(|r| r.strip_prefix(b"! "))
+    {
+        ensure!(!path.is_empty(), "Empty ignored path in git status.");
+        if path.strip_suffix(b"/").unwrap_or(path).contains(&b'/') {
+            return git.read(IGNORED);
+        }
+        paths.extend_from_slice(path);
+        paths.push(0);
+    }
+    Ok(paths)
+}
+
+/// Recheck the worktree, including untracked and ignored paths, in
+/// parallel with the immutable trees and the destination ref.
 pub(super) fn switch_status(
     git: &Git,
     name: &str,
     tip: &str,
     before: &Snapshot,
-    status: &[&str],
 ) -> Result<Vec<u8>> {
     let verify = || {
         let target = git.commit_oid(&format!("refs/heads/{name}"))?;
         ensure!(target == tip, "Branch moved. Refresh before switching.");
         Ok(())
     };
-    let ([raw, ignored], tree) = command::read_pair(
-        || git.read_batch([status, IGNORED]),
+    let (raw, tree) = command::read_pair(
+        || {
+            git.read(&[
+                "status",
+                "--porcelain=v2",
+                "--no-renames",
+                "-z",
+                "--branch",
+                "--no-ahead-behind",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+                "--ignored=matching",
+            ])
+        },
         || {
             if let Some(paths) = &before.switch_paths {
                 verify()?;
@@ -1234,7 +1263,12 @@ pub(super) fn switch_status(
             Ok(Cow::Owned(tree))
         },
     )?;
-    check_incoming(git, &tree, before.untracked.clone(), ignored)?;
+    check_incoming(
+        git,
+        &tree,
+        before.untracked.clone(),
+        ignored_for_switch(git, &raw)?,
+    )?;
     Ok(raw)
 }
 
