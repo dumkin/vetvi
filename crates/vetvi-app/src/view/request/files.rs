@@ -10,6 +10,16 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
         .tooltip(|w, cx| Tooltip::new("Back to request · Esc").build(w, cx));
     let mut header = line().gap_2().child(overview).child(fill());
     if let Some(page) = &browser.page {
+        if page.files.is_empty() {
+            let note = "The host returned no files for this revision.";
+            return col().gap_3().child(header).child(
+                txt(note)
+                    .id("empty-request")
+                    .role(Role::Status)
+                    .aria_label(note)
+                    .text_color(rgb(c.muted)),
+            );
+        }
         header = header
             .when(!browser.loading && page.page > 1, |h| {
                 h.child(
@@ -82,6 +92,10 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
                 _ => ("~", c.gold),
             };
             let label = format!("{} · {}", entry.status, entry.path);
+            let (folder, name) = entry
+                .path
+                .rsplit_once('/')
+                .unwrap_or(("", entry.path.as_str()));
             button(
                 ("request-path", i),
                 Action::Browse(Browse::Select(i)),
@@ -92,8 +106,20 @@ pub(super) fn display(card: &forge::Card, height: f32, c: Paint, cx: &Context<Ve
             .aria_selected(i == browser.selected)
             .when(i == browser.selected, |r| r.bg(rgb(c.select)))
             .w_full()
+            .h(px(44.))
             .child(mono(mark).text_color(rgb(color)).flex_none())
-            .child(txt(entry.path.clone()).min_w_0())
+            .child(
+                col()
+                    .flex_1()
+                    .child(txt(name.to_owned()).font_weight(FontWeight::MEDIUM))
+                    .when(!folder.is_empty(), |v| {
+                        v.child(
+                            txt(folder.to_owned())
+                                .text_color(rgb(c.muted))
+                                .text_size(px(11.)),
+                        )
+                    }),
+            )
             .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
         }));
     let pane = col()
@@ -174,6 +200,18 @@ fn patch(file: &File, browser: &Browser, c: Paint, cx: &Context<Vetvi>) -> Div {
                             .pr(px(12.))
                             .pl_1()
                             .child(
+                                mono(code.old.map(|n| n.to_string()).unwrap_or_default())
+                                    .w(px(44.))
+                                    .text_right()
+                                    .text_color(rgb(c.muted)),
+                            )
+                            .child(
+                                mono(code.new.map(|n| n.to_string()).unwrap_or_default())
+                                    .w(px(44.))
+                                    .text_right()
+                                    .text_color(rgb(c.muted)),
+                            )
+                            .child(
                                 mono(if code.continued { "↳" } else { "" })
                                     .w(px(16.))
                                     .text_color(rgb(c.muted)),
@@ -182,7 +220,7 @@ fn patch(file: &File, browser: &Browser, c: Paint, cx: &Context<Vetvi>) -> Div {
                                 mono(code.text.clone())
                                     .min_w_0()
                                     .id(("public-line", i))
-                                    .role(Role::Label)
+                                    .role(Role::ListItem)
                                     .aria_label(code.text.clone())
                                     .text_color(rgb(if code.sign == '@' { c.link } else { c.txt }))
                                     .tooltip({

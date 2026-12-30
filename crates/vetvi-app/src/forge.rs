@@ -61,7 +61,7 @@ fn local_review(root: &Path, key: &str, range: Option<&Range>) -> Result<Review>
     for (side, id) in [("Head", head), ("Base", base)] {
         anyhow::ensure!(
             read::resolve(root, id).as_deref().is_ok_and(|s| s == id),
-            "{side} {} is unavailable in this repository. Fetch the missing history and reopen this link.",
+            "{side} {} is missing locally. Select Load files for a read-only preview from the host.",
             short(id)
         );
     }

@@ -27,6 +27,8 @@ pub(crate) struct Line {
     pub text: String,
     pub sign: char,
     pub continued: bool,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
 }
 
 impl Link {
@@ -100,7 +102,7 @@ fn decode_page(
         .map(|row| file(host, row, columns))
         .collect::<Result<Vec<_>>>()?;
     ensure!(
-        !files.is_empty(),
+        !files.is_empty() || page == 1 && !more,
         "The host did not return any files for this page. Open a local diff for the full comparison."
     );
     Ok(Changes { page, files, more })
@@ -185,6 +187,7 @@ fn display_path(name: &str) -> String {
 // Bound the cost of a very long or all-combining-character line. Preserve
 // the original diff sign on every continuation, even when code starts with +.
 fn wrap(rows: &mut Vec<Line>, patch: &str, columns: usize) -> bool {
+    let mut positions = None;
     for raw in patch.lines() {
         let sign = match raw.as_bytes().first() {
             Some(b'+') => '+',
@@ -192,10 +195,25 @@ fn wrap(rows: &mut Vec<Line>, patch: &str, columns: usize) -> bool {
             Some(b'@') => '@',
             _ => ' ',
         };
+        let (mut old, mut new) = (None, None);
+        if sign == '@' {
+            positions = vetvi_core::diff::hunk_start(raw);
+        } else if let Some((left, right)) = &mut positions {
+            if matches!(raw.as_bytes().first(), Some(b' ' | b'-')) {
+                old = Some(*left);
+                *left = left.saturating_add(1);
+            }
+            if matches!(raw.as_bytes().first(), Some(b' ' | b'+')) {
+                new = Some(*right);
+                *right = right.saturating_add(1);
+            }
+        }
         let mut line = Line {
             text: String::new(),
             sign,
             continued: false,
+            old,
+            new,
         };
         let mut width = 0;
         for c in raw.chars() {
@@ -215,6 +233,8 @@ fn wrap(rows: &mut Vec<Line>, patch: &str, columns: usize) -> bool {
                     text: String::new(),
                     sign,
                     continued: true,
+                    old: None,
+                    new: None,
                 };
                 width = 0;
             }
@@ -264,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn file_pages_require_the_same_request_version_and_a_bounded_nonempty_list() -> Result<()> {
+    fn file_pages_require_the_same_request_version_and_a_bounded_list() -> Result<()> {
         let expect = Range::Branch {
             base: "3".repeat(40),
             head: "4".repeat(40),
@@ -292,6 +312,16 @@ mod tests {
             "@-+"
         );
         assert!(view.more);
+        let empty = decode_page(
+            Host::GitHub,
+            1,
+            false,
+            50,
+            json!([]),
+            &expect,
+            Some(&expect),
+        )?;
+        assert!(empty.files.is_empty());
         assert!(load(json!([]), Some(&expect)).is_err());
         assert!(load(json!([{"filename":false}]), Some(&expect)).is_err());
         assert!(
@@ -302,6 +332,29 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn numbers_follow_the_host_hunks_across_wrapped_lines() {
+        let mut lines = vec![];
+        assert!(!wrap(
+            &mut lines,
+            "@@ -7,2 +9,2 @@\n context\n-old line longer than ten\n+new\n@@ -8 +42 @@\n+last",
+            16
+        ));
+        let numbers = lines.iter().map(|l| (l.old, l.new)).collect::<Vec<_>>();
+        assert_eq!(
+            numbers,
+            vec![
+                (None, None),
+                (Some(7), Some(9)),
+                (Some(8), None),
+                (None, None),
+                (None, Some(10)),
+                (None, None),
+                (None, Some(42))
+            ]
+        );
     }
 
     #[test]

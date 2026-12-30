@@ -104,7 +104,7 @@ impl Vetvi {
         files.error = None;
         files.loading = true;
 
-        let columns = ((Browser::width(w) * 0.7 - 100.) / 7.8) as usize;
+        let columns = ((Browser::width(w) * 0.7 - 155.) / 7.8) as usize;
         let expected = expected.clone();
         let link = card.link.clone();
         let cancel = card.cancel.clone();
