@@ -19,6 +19,7 @@ pub struct RefTarget {
     head: Option<String>,
     branch: Option<String>,
     intent: BranchIntent,
+    remote: Option<String>,
 }
 
 #[derive(Clone)]
@@ -52,6 +53,12 @@ impl Tab {
             head: self.head(),
             branch: self.branch_name().map(str::to_owned),
             intent: self.branch_intent(reference, verified),
+            remote: if reference.kind == RefKind::Remote {
+                commands::remote_branch(&self.remotes, &reference.name)
+                    .map(|(remote, _)| remote.to_owned())
+            } else {
+                None
+            },
         }))
     }
 
@@ -79,7 +86,10 @@ impl Tab {
             }
             return BranchIntent::Open(path.clone());
         }
-        if self.bare() || self.linked.is_some() || commands::ref_operation("Switch", r).is_none() {
+        if self.bare()
+            || self.linked.is_some()
+            || commands::ref_operation("Switch", r, &self.remotes).is_none()
+        {
             return BranchIntent::Locate;
         }
         BranchIntent::Checkout
@@ -743,26 +753,16 @@ impl Vetvi {
                         .map(|tree| tree.path.clone())
                 }) {
                     self.open(path, w, cx);
-                } else if let Some(op) = commands::ref_operation("Switch", r) {
+                } else if let Some(op) = commands::ref_operation("Switch", r, &self.t.remotes) {
                     self.plan_action(op, false, w, cx);
                 } else {
                     self.message = "Choose a verified local branch.".into();
                 }
             }
             RefKind::Remote => {
-                let Some((remote, branch)) = self
-                    .t
-                    .remotes
-                    .iter()
-                    .filter_map(|rmt| {
-                        r.name
-                            .strip_prefix(rmt)?
-                            .strip_prefix('/')
-                            .map(|branch| (rmt, branch))
-                    })
-                    .max_by_key(|(r, _)| r.len())
+                let Some((remote, branch)) = commands::remote_branch(&self.t.remotes, &r.name)
                 else {
-                    self.message = "This remote is not configured.".into();
+                    self.message = "This tracking branch has no unique configured remote.".into();
                     return;
                 };
                 if let Some((i, _)) = self.t.refs.iter().enumerate().find(|(_, l)| {
@@ -1552,8 +1552,52 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_remote_names_never_redirect_a_review_or_destructive_action() {
+        use super::{Action, Review, commands};
+        let mut t = fixture();
+        let short = "origin/feature/a";
+        t.request = Some(Review::Push {
+            source: "refs/heads/a".into(),
+            destination: format!("refs/remotes/{short}"),
+        });
+        let target = t.reviewed_target().unwrap();
+        assert_eq!(
+            (target.remote.as_str(), target.branch.as_str()),
+            ("origin", "feature/a")
+        );
+        t.focus = Focus::Refs;
+        t.explorer.row = index(&t, "Remote/origin/feature/a");
+        let original = t.ref_target(true);
+        t.remotes.push("origin/feature".into());
+        assert!(t.ref_target(true) != original);
+        for remotes in [t.remotes.clone(), vec!["upstream".to_owned()]] {
+            t.remotes = remotes;
+            assert!(t.reviewed_target().is_none());
+            for verb in ["Push with lease", "Delete remote branch"] {
+                assert!(ref_operation(verb, &t.refs[3], &t.remotes).is_none());
+            }
+            assert!(
+                !t.reference_options(3, true, true)
+                    .iter()
+                    .any(|(_, a)| matches!(
+                        a,
+                        Action::Checkout(_)
+                            | Action::Plan(Op::DeleteRemoteBranch { .. } | Op::Fetch(_))
+                    ))
+            );
+        }
+        assert_eq!(
+            commands::remote_branch(&["origin/feature".into()], short),
+            Some(("origin/feature", "a"))
+        );
+        assert_eq!(commands::remote_branch(&["ori".into()], short), None);
+        assert_eq!(commands::remote_branch(&["origin".into()], "origin/"), None);
+    }
+
+    #[test]
     fn confirmation_targets_are_scoped_to_the_chosen_reference() {
         let mut t = fixture();
+        let ref_operation = |command, r: &Reference| ref_operation(command, r, &t.remotes);
         let local = &mut t.refs[0];
         assert!(matches!(
             ref_operation("Switch", local),

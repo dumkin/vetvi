@@ -9,17 +9,9 @@ impl Tab {
             return None;
         };
         let full = destination.strip_prefix("refs/remotes/")?;
-        let remote = self
-            .remotes
-            .iter()
-            .filter(|r| {
-                full.strip_prefix(r.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-            })
-            .max_by_key(|r| r.len())?;
-        let branch = &full[remote.len() + 1..];
+        let (remote, branch) = commands::remote_branch(&self.remotes, full)?;
         Some(PushTarget {
-            remote: remote.clone(),
+            remote: remote.to_owned(),
             branch: branch.into(),
         })
     }

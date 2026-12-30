@@ -30,14 +30,14 @@ impl Tab {
                     }
                 }
                 BranchIntent::Checkout => {
-                    if let Some(op) = commands::ref_operation("Switch", r) {
+                    if let Some(op) = commands::ref_operation("Switch", r, &self.remotes) {
                         add(&format!("Switch to {}", r.name), Action::Plan(op));
                     }
                 }
                 BranchIntent::Locate => {}
             }
             if r.kind == RefKind::Remote
-                && let Some((remote, branch)) = r.name.split_once('/')
+                && let Some((remote, branch)) = commands::remote_branch(&self.remotes, &r.name)
             {
                 add(&format!("Check out {}…", r.name), Action::Checkout(i));
                 add(
@@ -145,7 +145,7 @@ impl Tab {
             RefKind::Remote => "Delete remote branch",
         };
         if (r.kind != RefKind::Local || intent == BranchIntent::Checkout)
-            && let Some(op) = commands::ref_operation(delete, r)
+            && let Some(op) = commands::ref_operation(delete, r, &self.remotes)
         {
             add(&format!("{delete} {}", r.name), Action::Plan(op));
         }

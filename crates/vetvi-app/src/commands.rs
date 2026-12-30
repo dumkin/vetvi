@@ -94,7 +94,22 @@ pub enum Menu {
 
 /// Resolve the highlighted ref once. In particular, a remote write must use
 /// the observed tracking tip, never an editable or newly fetched expectation.
-pub(super) fn ref_operation(command: &str, r: &Reference) -> Option<Op> {
+/// Only resolve a tracking label when exactly one configured remote owns
+/// its prefix. An orphaned ref or overlapping remote names must never
+/// redirect a pull, a push or a deletion to a different remote.
+pub(super) fn remote_branch<'a>(
+    remotes: &'a [String],
+    label: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    let mut matches = remotes.iter().filter_map(|remote| {
+        let branch = label.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+        (!remote.is_empty() && !branch.is_empty()).then_some((remote.as_str(), branch))
+    });
+    let pair = matches.next()?;
+    matches.next().is_none().then_some(pair)
+}
+
+pub(super) fn ref_operation(command: &str, r: &Reference, remotes: &[String]) -> Option<Op> {
     if r.symbolic.is_some() || r.raw_name != r.full_name.as_bytes() {
         return None;
     }
@@ -111,7 +126,7 @@ pub(super) fn ref_operation(command: &str, r: &Reference) -> Option<Op> {
         }
         ("Delete tag", RefKind::Tag) => Some(Op::DeleteTag(r.name.clone())),
         ("Delete remote branch" | "Push with lease", RefKind::Remote) => {
-            let (remote, branch) = r.name.split_once('/')?;
+            let (remote, branch) = remote_branch(remotes, &r.name)?;
             let (remote, branch, expected) = (remote.into(), branch.into(), r.oid.clone());
             Some(if command == "Delete remote branch" {
                 Op::DeleteRemoteBranch {
@@ -586,7 +601,7 @@ impl Vetvi {
                 .refs
                 .iter()
                 .filter(|r| r.name == a0)
-                .find_map(|r| ref_operation(k, r))
+                .find_map(|r| ref_operation(k, r, &self.t.remotes))
                 .unwrap_or(Op::Switch(a0)),
             "Track remote branch" => {
                 let remote = self
@@ -2168,14 +2183,18 @@ impl Vetvi {
                 self.focus.focus(w, cx);
             }
             "Pull" => {
-                let source = self
-                    .t
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.upstream.as_ref())
-                    .and_then(|u| u.split_once('/'))
-                    .map(|(r, _)| r.to_owned())
-                    .unwrap_or(remote);
+                let source =
+                    if let Some(up) = self.t.status.as_ref().and_then(|s| s.upstream.as_deref()) {
+                        let Some((source, _)) = remote_branch(&self.t.remotes, up) else {
+                            self.message = format!(
+                                "Cannot identify a unique remote for {up}. Check the upstream."
+                            );
+                            return;
+                        };
+                        source.to_owned()
+                    } else {
+                        remote
+                    };
                 self.prepare(self.prefs.pull.operation(source), w, cx);
             }
             "Dark" | "Light" => {
@@ -2806,15 +2825,22 @@ impl Vetvi {
             "Rename remote" => prompt(self, vec![("Remote", remote), ("New name", blank)]),
             "Repository identity" => prompt(self, vec![("Name", blank.clone()), ("Email", blank)]),
             "Delete branch" | "Delete tag" | "Push with lease" | "Delete remote branch" => {
-                if let Some(op) = reference.and_then(|r| ref_operation(k, r)) {
+                if let Some(op) = reference.and_then(|r| ref_operation(k, r, &self.t.remotes)) {
                     self.prepare(op, w, cx);
+                } else if matches!(k, "Push with lease" | "Delete remote branch")
+                    && let Some(r) = reference.filter(|r| r.kind == RefKind::Remote)
+                {
+                    self.message = format!(
+                        "Cannot verify the destination of {}. Check its remote.",
+                        r.name
+                    );
                 } else {
                     let choices: Vec<_> = self
                         .t
                         .refs
                         .iter()
                         .filter_map(|r| {
-                            let op = ref_operation(k, r)?;
+                            let op = ref_operation(k, r, &self.t.remotes)?;
                             Some((format!("{}    {}", r.name, short(&r.oid)), Action::Plan(op)))
                         })
                         .collect();
