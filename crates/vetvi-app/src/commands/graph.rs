@@ -261,7 +261,7 @@ impl Vetvi {
             self.context_menu("Stash actions", entries, w, cx);
         } else {
             let (title, labels) = self.t.row_commands();
-            let entries = labels
+            let mut entries: Vec<_> = labels
                 .into_iter()
                 .filter(|&k| self.t.operation_block(k).is_none())
                 .filter_map(|k| match k {
@@ -274,6 +274,11 @@ impl Vetvi {
                     _ => Some((self.binding_label(k), Action::Run(k))),
                 })
                 .collect();
+            if title == "Commit actions"
+                && let Some(oid) = self.t.command_oid()
+            {
+                entries.extend(self.hosted_links(None, oid));
+            }
             self.context_menu(title, entries, w, cx);
         }
         if self.context.is_some() {

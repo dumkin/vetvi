@@ -55,7 +55,70 @@ fn destination(sources: &[Source], text: &str) -> Option<(Source, Ticket)> {
     ))
 }
 
+/// A remote label names a specific host, even on a fork where the review
+/// queue follows another remote. Never use pasted ticket URLs as a fallback.
+fn links(
+    sources: &[Source],
+    remote: Option<(&str, &str)>,
+    oid: &str,
+) -> Vec<(String, crate::Action)> {
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let mut commits = Vec::new();
+    for s in sources {
+        if remote.is_some_and(|(name, _)| s.remote != name) || !seen.insert(&s.remote) {
+            continue;
+        }
+        let project = &s.space.project;
+        if let Some((_, name)) = remote
+            && let Some(link) = project.branch_link(name)
+        {
+            items.push((
+                format!("Copy branch link on {}", s.remote),
+                crate::Action::Copy(link),
+            ));
+        }
+        if let Some(link) = project.commit_link(oid) {
+            commits.push((
+                format!("Copy commit link on {}", s.remote),
+                crate::Action::Copy(link),
+            ));
+        }
+    }
+    if commits.len() > 1 {
+        items.push(("Copy commit link".into(), crate::Action::Submenu(commits)));
+    } else {
+        items.extend(commits);
+    }
+    items
+}
+
 impl Vetvi {
+    pub fn hosted_links(
+        &self,
+        reference: Option<&Reference>,
+        oid: &str,
+    ) -> Vec<(String, crate::Action)> {
+        if self.hub.repo != self.t.key || self.t.key.is_empty() {
+            return Vec::new();
+        }
+        let label = match reference {
+            Some(r) if r.kind == RefKind::Remote => Some(r.name.as_str()),
+            Some(r) if r.kind == RefKind::Local => r.upstream.as_deref(),
+            _ => None,
+        };
+        let remote = match label {
+            Some(name) => {
+                let Some(pair) = commands::remote_branch(&self.t.remotes, name) else {
+                    return Vec::new();
+                };
+                Some(pair)
+            }
+            None => None,
+        };
+        links(&self.hub.sources, remote, oid)
+    }
+
     pub fn review_destination(&self, text: &str) -> Option<(Source, Ticket)> {
         if self.hub.repo != self.t.key || self.t.key.is_empty() {
             return None;
@@ -139,6 +202,34 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{Kind, Provider, Source, Space, destination};
+    #[test]
+    fn copy_links_respect_the_clicked_remote_and_escape_branch_names() {
+        let make = |name: &str, provider: Provider| Source {
+            remote: name.to_owned(),
+            space: Space {
+                project: provider.cloud().project("team/atlas").unwrap(),
+                account: Some(5),
+            },
+            login: None,
+        };
+        let sources = [
+            make("origin", Provider::GitHub),
+            make("upstream", Provider::GitLab),
+            make("upstream", Provider::GitLab),
+        ];
+        let oid = "a".repeat(40);
+        let options = super::links(&sources, Some(("upstream", "feat/issue#7")), &oid);
+        assert_eq!(options.len(), 2);
+        assert!(
+            matches!(&options[0].1,crate::Action::Copy(url) if url=="https://gitlab.com/team/atlas/-/tree/feat/issue%237")
+        );
+        assert!(
+            matches!(&options[1].1,crate::Action::Copy(url) if url==&format!("https://gitlab.com/team/atlas/-/commit/{oid}"))
+        );
+        assert!(super::links(&sources, Some(("absent", "main")), &oid).is_empty());
+        let options = super::links(&sources, None, &oid);
+        assert!(matches!(&options[0].1,crate::Action::Submenu(links) if links.len()==2));
+    }
     #[test]
     fn only_a_matching_project_can_use_a_saved_account() {
         let source = Source {

@@ -1318,6 +1318,12 @@ impl Vetvi {
                 {
                     add(&label, action);
                 }
+                let r = &self.t.refs[i];
+                if r.object_type == "commit" && r.raw_name == r.full_name.as_bytes() {
+                    for (label, action) in self.hosted_links(Some(r), &r.oid) {
+                        add(&label, action);
+                    }
+                }
             }
         }
         self.t.add_visibility_options(row.key, &mut options);
