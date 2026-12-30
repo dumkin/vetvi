@@ -111,6 +111,78 @@ fn batched_previews_match_literal_patches_in_display_order() {
 }
 
 #[test]
+fn untracked_batches_match_git_without_touching_the_index() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "tracked", "original\n");
+    fs::create_dir(root.join("sub")).unwrap();
+    for (name, body) in [
+        ("-new.md", "one\n"),
+        ("sub/hello.rs", "αβ\n界\n"),
+        ("list[1]", "\n\n"),
+        ("missing.txt", "no newline"),
+        ("sub/header", "diff --git a/a b/a\n@@ -1 +1 @@\n+z\n-a"),
+    ] {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let mode = WorktreeMode::Untracked;
+    let mut rows = status(root).unwrap().files;
+    rows.reverse();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let batch = preview_batch(root, PreviewBatch::Working(mode, &rows)).unwrap();
+    assert_eq!(batch.len(), 5);
+    for (file, (p, f)) in rows.iter().zip(batch) {
+        let (single, change) = working_patch(root, mode, file, false, 3).unwrap();
+        assert_eq!(f, change);
+        assert_eq!(p.bytes, single.bytes, "{}", file.path);
+        assert_eq!(p.additions, single.additions);
+        assert_eq!(p.filters_disabled, single.filters_disabled);
+    }
+    assert_eq!(index, fs::read(root.join(".git/index")).unwrap());
+}
+
+#[test]
+fn untracked_batches_reject_stale_ignored_converted_or_non_text_additions() {
+    let dir = repo();
+    let root = dir.path();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(root.join(name), "untracked\n").unwrap();
+    }
+    let mode = WorktreeMode::Untracked;
+    let rows = status(root).unwrap().files;
+    let verify = || preview_batch(root, PreviewBatch::Working(mode, &rows));
+    assert!(verify().is_ok());
+    assert!(
+        preview_batch(
+            root,
+            PreviewBatch::Working(mode, &[rows[0].clone(), rows[0].clone()])
+        )
+        .is_err()
+    );
+    fs::write(root.join(".gitignore"), "b.txt\n").unwrap();
+    assert!(verify().is_err());
+    fs::write(root.join(".gitignore"), "").unwrap();
+    fs::write(root.join(".gitattributes"), "b.txt -diff\n").unwrap();
+    assert!(verify().is_err());
+    fs::write(root.join(".gitattributes"), "").unwrap();
+    for bytes in [b"hello\0binary".as_slice(), b"hello\r\n", b"hi\xff", b""] {
+        fs::write(root.join("b.txt"), bytes).unwrap();
+        assert!(verify().is_err());
+    }
+    fs::write(root.join("b.txt"), "text\n").unwrap();
+    assert!(verify().is_ok());
+    run(root, &["config", "core.bigFileThreshold", "8"]);
+    assert!(verify().is_err());
+    run(root, &["config", "--unset", "core.bigFileThreshold"]);
+    fs::write(root.join("b.txt"), vec![b'x'; 128 * 1024 + 1]).unwrap();
+    assert!(verify().is_err());
+    fs::write(root.join("b.txt"), "text\n").unwrap();
+    assert!(verify().is_ok());
+    run(root, &["add", "--", "a.txt"]);
+    assert!(verify().is_err());
+}
+
+#[test]
 fn unborn_index_and_untracked_without_side_effects() {
     let dir = repo();
     let root = dir.path();

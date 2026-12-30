@@ -2,6 +2,7 @@
 //! reader remains authoritative for special paths and oversized batches.
 use super::*;
 use crate::read::StatusFile;
+mod additions;
 
 pub const PREVIEW_BATCH: usize = 8;
 
@@ -10,7 +11,7 @@ pub enum PreviewBatch<'a> {
     Comparison(&'a Comparison, &'a [usize]),
 }
 
-/// Read a bounded set of tracked changes with three lines of context. On
+/// Read a bounded set of changes with three lines of context. On
 /// failure, retry the requested file individually. No partial result can be
 /// installed under another file's heading.
 pub fn preview_batch(root: &Path, source: PreviewBatch<'_>) -> Result<Vec<(Patch, Change)>> {
@@ -22,6 +23,9 @@ pub fn preview_batch(root: &Path, source: PreviewBatch<'_>) -> Result<Vec<(Patch
                 (2..=PREVIEW_BATCH).contains(&files.len()),
                 "Invalid preview batch"
             );
+            if mode == WorktreeMode::Untracked {
+                return additions::read(root, files);
+            }
             for file in files {
                 ensure!(!file.conflict, "Open the conflict editor for this file.");
                 let expected = match mode {

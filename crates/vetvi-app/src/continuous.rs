@@ -503,7 +503,7 @@ impl List {
             && !f.collision
             && !f.conflict
             && f.mode == files[self.sections[i].file].mode
-            && matches!(f.status, 'A' | 'D' | 'M')
+            && (matches!(f.status, 'A' | 'D' | 'M') || f.mode == Some(Mode::Untracked))
     }
 
     /// Look through folded sections without unfolding them. Do not skip
