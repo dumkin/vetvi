@@ -320,6 +320,19 @@ impl List {
         })
     }
 
+    /// Start a fresh read while a passive excerpt occupies the viewport.
+    /// At this point a file can still be only a two-row placeholder.
+    pub fn opening_rows(&self, count: usize) -> Option<Range<usize>> {
+        let spot = self.restore?;
+        let cursor = self.cursor();
+        let start = cursor.saturating_sub(spot.slot.min(256));
+        Some(start..(start + count.max(2)).max(cursor + 1).min(self.len()))
+    }
+
+    pub fn opening(&self) -> bool {
+        self.restore.is_some() && self.pending == Some(self.current)
+    }
+
     // Until the fresh page arrives the cursor stays on the confirmed file
     // heading. Never interpret a saved offset as an action on unseen code.
     pub fn resume(&mut self, spot: Spot) {
@@ -887,6 +900,7 @@ impl Vetvi {
                         }
                     }
                 }
+                s.t.reader.excerpt = None;
             },
         );
     }
@@ -1092,6 +1106,34 @@ mod tests {
         list.offset = 6;
         t.reader.continuous = Some(list);
         t
+    }
+
+    #[test]
+    fn a_warm_list_shows_only_inert_rows_while_fresh_bytes_arrive() {
+        let page = || Page::prepare(patch(EDIT), file(), false);
+        let mut t = editing(false, page());
+        let list = t.reader.continuous.as_mut().unwrap();
+        list.viewport = 4..7;
+        list.row_height = 22.;
+        let saved = list.spot(false, false);
+        let excerpt = crate::view::Excerpt::capture(&t, true, false, 4).unwrap();
+        assert_eq!(excerpt.row_count(), 3);
+        t.reader.excerpt = Some(std::sync::Arc::new(excerpt));
+        let mut cold = List::new(vec![0], 0).unwrap();
+        cold.resume(saved);
+        let range = cold.opening_rows(3).unwrap();
+        assert_eq!(range, 0..2);
+        assert_eq!(cold.request(range), Some(0));
+        t.reader.continuous = Some(cold);
+        assert!(t.opening_excerpt().is_some());
+        assert!(t.review_edit(0, 2, Scope::Line, false).is_none());
+        t.stale = true;
+        assert!(t.opening_excerpt().is_none());
+        t.stale = false;
+        let list = t.reader.continuous.as_mut().unwrap();
+        assert!(!list.install(0, page()));
+        assert_eq!(list.offset, 6);
+        assert!(t.opening_excerpt().is_none());
     }
 
     #[test]

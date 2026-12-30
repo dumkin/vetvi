@@ -7,10 +7,16 @@ const MAX_BYTES: usize = 64 * 1024;
 
 pub(crate) struct Excerpt {
     path: SharedString,
-    mode: &'static str,
+    mode: ModeLabel,
     edit_gutter: bool,
     fraction: f32,
     rows: Vec<Vec<Cell>>,
+}
+
+#[derive(Clone, Copy)]
+enum ModeLabel {
+    File(&'static str),
+    Continuous,
 }
 
 struct Cell {
@@ -35,7 +41,17 @@ impl Tab {
                 .reader
                 .excerpt
                 .as_deref()
-                .filter(|_| self.patch.is_none() && self.reader.restore.is_some());
+                .filter(|excerpt| match excerpt.mode {
+                    ModeLabel::File(_) => self.patch.is_none() && self.reader.restore.is_some(),
+                    ModeLabel::Continuous => {
+                        !self.stale
+                            && self
+                                .reader
+                                .continuous
+                                .as_ref()
+                                .is_some_and(continuous::List::opening)
+                    }
+                });
         }
         self.work_resume
             .as_ref()?
@@ -46,15 +62,87 @@ impl Tab {
 }
 
 impl Excerpt {
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn capture_list(t: &Tab, list: &continuous::List, tab: usize) -> Option<Self> {
+        let current = &list.sections[list.current];
+        if current.file != t.file
+            || current.collapsed
+            || current.page.is_none()
+            || !list.viewport.contains(&list.cursor())
+            || list.row_height <= 0.
+        {
+            return None;
+        }
+        let path = t.file_label(t.item()?);
+        let mut budget = MAX_BYTES.checked_sub(path.len())?;
+        let mut rows = Vec::new();
+        let top = -f32::from(list.scroll.0.borrow().base_handle.offset().y);
+        for row in list
+            .viewport
+            .clone()
+            .take(MAX_ROWS)
+            .take_while(|i| *i < list.len())
+        {
+            let (section, offset) = list.locate(row);
+            let section = &list.sections[section];
+            let mut cell = Cell {
+                kind: ' ',
+                selected: row == list.cursor(),
+                numbers: vec![],
+                text: "".into(),
+            };
+            if offset == 0 {
+                cell.kind = 'F';
+                let file = t.files.get(section.file)?;
+                budget = budget.checked_sub(file.path.len())?;
+                cell.text = file.path.clone().into();
+            } else if let Some(code) = section
+                .page
+                .as_ref()
+                .and_then(|p| p.diff.lines.get(offset - 1))
+            {
+                let text = if code.kind == '@' {
+                    &code.text
+                } else {
+                    source::body(code)
+                };
+                if text.len() > 8192 {
+                    return None;
+                }
+                let body = source::DisplayLine::new(text, t.pan, tab).text;
+                budget = budget.checked_sub(body.len())?;
+                cell.kind = code.kind;
+                cell.text = body.into();
+                cell.numbers = [code.old, code.new]
+                    .into_iter()
+                    .map(|n| n.map(|n| n.to_string()).unwrap_or_default().into())
+                    .collect();
+            }
+            rows.push(vec![cell]);
+        }
+        (!rows.is_empty()).then_some(Self {
+            path: path.into(),
+            mode: ModeLabel::Continuous,
+            edit_gutter: false,
+            fraction: (top / list.row_height).max(0.).fract(),
+            rows,
+        })
+    }
+
     pub fn capture(t: &Tab, split: bool, ignore: bool, tab: usize) -> Option<Self> {
         if t.stale
             || t.reader.summary.image.is_some()
-            || t.reader.continuous.is_some()
             || t.reader.return_list.is_some()
             || t.reader.find.is_some()
             || t.reader.full.as_ref().is_some_and(|f| f.origins.is_some())
         {
             return None;
+        }
+        if let Some(list) = &t.reader.continuous {
+            return Self::capture_list(t, list, tab);
         }
         let path = t.file_label(t.item()?);
         let mut budget = MAX_BYTES.checked_sub(path.len())?;
@@ -115,13 +203,13 @@ impl Excerpt {
         }
         (!rows.is_empty()).then_some(Self {
             path: path.into(),
-            mode: if full {
+            mode: ModeLabel::File(if full {
                 "File"
             } else if split {
                 "Split"
             } else {
                 "Unified"
-            },
+            }),
             edit_gutter: t.show_hunk_controls(ignore),
             fraction: at.fract(),
             rows,
@@ -129,7 +217,8 @@ impl Excerpt {
     }
 
     pub(super) fn view(&self, app: &Vetvi, c: Paint, cx: &Context<Vetvi>) -> Div {
-        let height = (app.density - 5.).max(app.font + 5.);
+        let list = matches!(self.mode, ModeLabel::Continuous);
+        let height = (app.density - 5.).max(app.font + if list { 6. } else { 5. });
         let bar = || {
             line()
                 .h(px(40.))
@@ -150,7 +239,15 @@ impl Excerpt {
                         _ => c.bg,
                     };
                     let mut part = line().flex_1().flex_shrink(1.).h_full().overflow_hidden();
-                    if cell.kind == '@' {
+                    if cell.kind == 'F' {
+                        return part
+                            .pl_2()
+                            .gap_2()
+                            .bg(rgb(c.panel))
+                            .child(icon("file"))
+                            .child(txt(cell.text.clone()));
+                    }
+                    if cell.kind == '@' && !list {
                         return part
                             .bg(rgb(tint(c.bg, color, 15)))
                             .pl(px(35.))
@@ -167,6 +264,24 @@ impl Excerpt {
                         '-' => "-",
                         _ => "",
                     };
+                    if list {
+                        return part
+                            .bg(rgb(bg))
+                            .gap_2()
+                            .children(cell.numbers.iter().map(|n| {
+                                mono(n.clone())
+                                    .w(px(50.))
+                                    .text_right()
+                                    .text_color(rgb(c.muted))
+                            }))
+                            .child(mono(sign).text_color(rgb(color)).w(px(12.)))
+                            .child(
+                                txt(cell.text.clone())
+                                    .text_size(px(app.font))
+                                    .when(cell.kind == '@', |v| v.text_color(rgb(c.link)))
+                                    .flex_1(),
+                            );
+                    }
                     part = part
                         .bg(rgb(bg))
                         .when(self.edit_gutter, |v| v.pl(px(patch::EDIT_GUTTER)));
@@ -200,20 +315,34 @@ impl Excerpt {
             .child(
                 bar()
                     .bg(rgb(c.panel))
-                    .child(icon("file"))
+                    .child(icon(if list { "book-open" } else { "file" }))
+                    .when(list, |v| {
+                        v.child(txt("Continuous review").text_color(rgb(c.link)))
+                    })
                     .child(
                         txt(self.path.clone())
                             .flex_1()
                             .font_weight(FontWeight::MEDIUM),
                     )
+                    .when(list, |v| {
+                        v.child(txt("Checking for changes…").text_color(rgb(c.muted)))
+                    })
                     .child(tool("x", "", "Back to graph", c, cx).aria_label("Close diff")),
             )
-            .child(
-                bar()
-                    .text_color(rgb(c.muted))
-                    .child(self.mode)
-                    .child(icon("refresh-cw"))
-                    .child(txt("Checking for changes…").text_color(rgb(c.link))),
+            .when_some(
+                match self.mode {
+                    ModeLabel::File(mode) => Some(mode),
+                    ModeLabel::Continuous => None,
+                },
+                |v, mode| {
+                    v.child(
+                        bar()
+                            .text_color(rgb(c.muted))
+                            .child(mode)
+                            .child(icon("refresh-cw"))
+                            .child(txt("Checking for changes…").text_color(rgb(c.link))),
+                    )
+                },
             )
             .child(
                 col().flex_1().overflow_hidden().child(
