@@ -3,6 +3,7 @@
 use super::*;
 use vetvi_forge::{Anchor, Inline, Receipt, Review as Draft, ThreadRef, Verdict};
 mod storage;
+mod suggestions;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +29,7 @@ impl Target {
 #[derive(Clone)]
 pub enum Feedback {
     Begin(Target),
+    Suggest(u64),
     Decide(Verdict),
     Keep(u64),
     Post(u64),
@@ -44,6 +46,7 @@ pub struct Editor {
     pub id: u64,
     pub target: Target,
     pub field: Entity<TextareaState>,
+    pub suggestion: Option<String>,
 }
 
 #[derive(Default)]
@@ -274,11 +277,28 @@ impl Vetvi {
             return;
         }
         let stale = self.hosted_item().is_some_and(Reading::changed_revision);
+        let suggestion = match &action {
+            Feedback::Begin(Target::Inline(anchor)) => self.hosted_item().and_then(|r| {
+                r.files
+                    .items
+                    .iter()
+                    .find_map(|file| file.suggestion_source(anchor))
+            }),
+            _ => None,
+        };
         let paper = self.hub.papers.entry(key.clone()).or_default();
         if paper.pending.is_some() {
             return;
         }
         match action {
+            Feedback::Suggest(id) => {
+                if let Some(editor) = paper.editor.as_ref().filter(|e| e.id == id) {
+                    paper.error = editor
+                        .insert_suggestion(key.ticket.provider(), w, cx)
+                        .err()
+                        .map(|e| e.to_string());
+                }
+            }
             Feedback::Earlier => unreachable!(),
             Feedback::Begin(target) => {
                 let target = if let Target::Reply(thread) = target {
@@ -317,6 +337,7 @@ impl Vetvi {
                     id: serial,
                     target,
                     field,
+                    suggestion,
                 });
                 paper.error = None;
                 paper.success = None;

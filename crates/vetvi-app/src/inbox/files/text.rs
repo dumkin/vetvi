@@ -4,6 +4,16 @@ use super::*;
 use source::{Selection, Site};
 
 impl Files {
+    /// Return the inclusive lines implied by the selection. Ending at byte
+    /// zero of a following line must not include that line in a suggestion.
+    pub fn selected_anchor(&self) -> Option<vetvi_forge::Anchor> {
+        let (file, selection) = self.text?;
+        if self.collapsed.contains(&file) || selection.anchor == selection.head {
+            return None;
+        }
+        self.items.get(file)?.range_anchor(selection.row_range())
+    }
+
     pub(super) fn clear_text(&mut self) {
         self.text = None;
         self.dragging = false;

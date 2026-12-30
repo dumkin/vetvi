@@ -300,6 +300,30 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
         }
     }
     let text = editor.field.read(cx).value();
+    let has_suggestion = editor.contains_suggestion(cx);
+    if editor.suggestion.is_some() && !has_suggestion {
+        panel = panel.child(
+            line()
+                .gap_2()
+                .child(
+                    action(
+                        "suggest-change",
+                        Op::Suggest(id),
+                        "Insert the original code and edit its replacement",
+                        c,
+                        cx,
+                    )
+                    .text_color(rgb(c.link))
+                    .child(icon("pencil"))
+                    .child("Suggest change"),
+                )
+                .child(
+                    txt("Insert an editable replacement")
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted)),
+                ),
+        );
+    }
     let command = if cfg!(target_os = "macos") {
         "⌘ Enter"
     } else {
@@ -358,6 +382,12 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
         );
     }
     panel
-        .child(Textarea::new(&editor.field).h(px(if summary { 96. } else { 84. })))
+        .child(Textarea::new(&editor.field).h(px(if has_suggestion {
+            144.
+        } else if summary {
+            96.
+        } else {
+            84.
+        })))
         .child(footer)
 }

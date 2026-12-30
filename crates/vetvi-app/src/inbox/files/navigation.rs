@@ -288,9 +288,14 @@ impl Vetvi {
                 return true;
             }
             "c" if !e.is_held => {
-                if let Some(FileRow::Code { file, line, .. }) = f.rows.get(f.selection)
-                    && let Some(anchor) = f.items[*file].anchor(*line)
-                {
+                let anchor = if f.text.is_some_and(|(_, sel)| sel.anchor != sel.head) {
+                    f.selected_anchor()
+                } else if let Some(FileRow::Code { file, line, .. }) = f.rows.get(f.selection) {
+                    f.items[*file].anchor(*line)
+                } else {
+                    None
+                };
+                if let Some(anchor) = anchor {
                     self.feedback_action(Feedback::Begin(Target::Inline(anchor)), w, cx);
                 }
                 return true;

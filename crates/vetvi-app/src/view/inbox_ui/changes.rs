@@ -302,6 +302,43 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                 .gap_2()
                 .bg(rgb(c.panel))
                 .child(txt(file_name(file)).flex_1().text_size(px(13.)))
+                .when_some(
+                    f.text.filter(|(file, sel)| {
+                        *file == current
+                            && sel.anchor != sel.head
+                            && r.detail.as_ref().is_some_and(|d| d.summary.state.open())
+                    }),
+                    |v, _| {
+                        use crate::inbox::{Feedback, Target};
+                        if let Some(anchor) = f.selected_anchor() {
+                            let n = anchor.line_count();
+                            let tip = format!("Comment on {} · C", anchor.label());
+                            v.child(
+                                control(
+                                    "comment-selection",
+                                    Do::Feedback(Feedback::Begin(Target::Inline(anchor))),
+                                    tip,
+                                    c,
+                                    cx,
+                                )
+                                .bg(rgb(c.select))
+                                .text_color(rgb(c.link))
+                                .child(icon("message-square"))
+                                .child(if n == 1 {
+                                    "Comment".to_string()
+                                } else {
+                                    format!("Comment · {n} lines")
+                                }),
+                            )
+                        } else {
+                            v.child(
+                                txt("Select up to 101 new lines")
+                                    .text_color(rgb(c.muted))
+                                    .text_size(px(12.)),
+                            )
+                        }
+                    },
+                )
                 .when(!f.threads.is_empty(), |v| {
                     let n = f.threads.len();
                     let label = f
@@ -725,8 +762,17 @@ fn row(
             let mut gutter = line().w(px(26.)).h_full().justify_center();
             if let Some(anchor) = anchor {
                 use crate::inbox::{Feedback, Target};
-                let saved =
-                    paper.is_some_and(|p| p.review.comments.iter().any(|d| d.anchor == anchor));
+                let saved = paper.and_then(|p| {
+                    p.review
+                        .comments
+                        .iter()
+                        .find(|d| d.anchor.matches(file, code))
+                });
+                let anchor = saved
+                    .map(|d| d.anchor.clone())
+                    .or_else(|| f.selected_anchor().filter(|a| a.matches(file, code)))
+                    .unwrap_or(anchor);
+                let saved = saved.is_some();
                 let label = if saved {
                     "Edit draft · C"
                 } else {

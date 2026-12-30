@@ -6,6 +6,42 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut TestAppContext) {
+    use gpui::{MouseButton::Left, point};
+    let mut ui = Screen::new(cx, 1290.);
+    ui.click("review-open-0");
+    for host in [Provider::GitHub, Provider::GitLab] {
+        ui.click("review-section-1");
+        let a = ui.cx.debug_bounds("hosted-text-4").unwrap();
+        let b = ui.cx.debug_bounds("hosted-text-5").unwrap();
+        let start = point(a.left() + px(1.), a.center().y);
+        let end = point(b.right() - px(2.), b.center().y);
+        ui.cx.simulate_mouse_down(start, Left, Default::default());
+        ui.flush();
+        ui.cx.simulate_mouse_up(end, Left, Default::default());
+        ui.flush();
+        ui.click("comment-selection");
+        ui.cx.simulate_input("Simplify this");
+        ui.click("suggest-change");
+        ui.cx.simulate_input("        self.lookup(id)");
+        ui.click("save-line");
+        ui.read(|s| {
+            let note = &s.paper().unwrap().review.comments[0];
+            assert_eq!(note.anchor.line_count(), 2);
+            assert!(note.body.starts_with("Simplify this\n\n```"));
+            assert!(note.body.contains("\n        self.lookup(id)\n```"));
+            assert!(!note.body.contains("self.entries"));
+            assert_eq!(note.body.contains(":-1+0"), host == Provider::GitLab);
+        });
+        if host == Provider::GitHub {
+            ui.action(Action::Show(Section::Overview));
+            let other = ui.read(|s| s.hub.sources[1].clone());
+            ui.action(Action::Source(other));
+        }
+    }
+}
+
+#[gpui::test]
 fn dragging_code_copies_source_without_gutters_threads_or_wraps(cx: &mut TestAppContext) {
     use gpui::{MouseButton::Left, point};
     let mut ui = Screen::new(cx, 1290.);
