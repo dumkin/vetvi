@@ -222,6 +222,39 @@ fn five_branch_commits_two_outgoing_four_dirty_paths() {
 }
 
 #[test]
+fn selected_tag_details_do_not_confuse_the_target_with_the_tag() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "a", "first");
+    run(
+        root,
+        &[
+            "tag",
+            "-a",
+            "release/v2",
+            "-m",
+            "Stable",
+            "-m",
+            "Line one\nLine two",
+        ],
+    );
+    run(root, &["tag", "v1"]);
+    let targets = refs(root).unwrap();
+    let annotated = targets.iter().find(|r| r.name == "release/v2").unwrap();
+    let light = targets.iter().find(|r| r.name == "v1").unwrap();
+    let detail = tag_details(root, annotated).unwrap();
+    assert_eq!(detail.message, "Stable\n\nLine one\nLine two");
+    assert_eq!(detail.tagger.as_deref(), Some("Fixture User"));
+    assert!(!detail.date.is_empty());
+    assert!(!detail.truncated);
+    let target = tag_details(root, light).unwrap();
+    assert!(target.tagger.is_none() && target.message.is_empty());
+    assert!(!target.date.is_empty());
+    run(root, &["tag", "-f", "-a", "release/v2", "-m", "Replaced"]);
+    assert!(tag_details(root, annotated).is_err());
+}
+
+#[test]
 fn graph_pages_match_git_and_preserve_parent_order() {
     let dir = repo();
     let root = dir.path();

@@ -9,6 +9,7 @@ mod process;
 mod reviews;
 mod search;
 mod state;
+mod tags;
 
 pub use files::*;
 pub use graph::*;
@@ -19,6 +20,7 @@ pub use process::{Cancellation, command};
 pub use reviews::*;
 pub use search::*;
 pub use state::*;
+pub use tags::*;
 
 use anyhow::{Result, bail, ensure};
 use std::{
