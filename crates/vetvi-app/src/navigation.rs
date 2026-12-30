@@ -248,7 +248,7 @@ pub fn ref_key(r: &Reference) -> String {
 fn inside(key: &str, group: &str) -> bool {
     key == group || key.strip_prefix(group).is_some_and(|p| p.starts_with('/'))
 }
-fn same_path(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
     #[cfg(windows)]
     {
         if left == right {
@@ -508,7 +508,7 @@ impl Tab {
         let lock = if tree.locked { " · Locked" } else { "" };
         format!(
             "{branch}   {head}   {state}{lock}   {}",
-            tree.path.display()
+            view::display_path(&tree.path)
         )
     }
     pub fn tree_state(&self, tree: &read::Worktree) -> String {

@@ -90,7 +90,7 @@ fn date(s: &str) -> String {
         s.into()
     }
 }
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let s = path.to_string_lossy();
     if cfg!(windows) {
         if let Some(tail) = s.strip_prefix(r"\\?\UNC\") {
@@ -1773,6 +1773,11 @@ impl Vetvi {
             }
             Menu::List(title) => {
                 accept = false;
+                let row_height = if *title == "Repositories" {
+                    quick_open::HEIGHT
+                } else {
+                    32.
+                };
                 if *title == "Find branch" {
                     box_ui = box_ui.child(txt("Enter runs the action shown. Shift+Enter locates the tip in the graph.").text_color(rgb(c.muted)));
                 }
@@ -1812,7 +1817,7 @@ impl Vetvi {
                 } else {
                     box_ui = box_ui.child(
                         div()
-                            .h(px((count as f32 * 32.).min(height - 270.).min(450.)))
+                            .h(px((count as f32 * row_height).min(height - 270.).min(450.)))
                             .child(
                                 uniform_list(
                                     "choices",
@@ -1827,6 +1832,9 @@ impl Vetvi {
                                                     );
                                                 }
                                                 let (label, action) = s.options.get(i)?;
+                                            if let Action::Recent(item) = action {
+                                                return Some(s.recent_row(&hits, n, item, c, cx));
+                                            }
                                                 let offer_locate = matches!(action, Action::FindBranch(choice) if choice.intent != crate::navigation::BranchIntent::Locate);
                                                 Some(
                                                     button(("choice", n), Action::Choose(i), c, cx)

@@ -9,6 +9,69 @@ impl Render for TabDrag {
 }
 
 impl Vetvi {
+    pub(super) fn recent_row(
+        &self,
+        hits: &[usize],
+        n: usize,
+        item: &quick_open::Destination,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let i = hits[n];
+        let nested = n > 0
+            && matches!(&self.options[hits[n - 1]].1,
+            Action::Recent(previous) if previous.group == item.group);
+        let current = item.path == self.t.path;
+        let path = display_path(&item.path);
+        let mut lead = item.repo.clone();
+        if !item.branch.is_empty() {
+            lead.push_str("  ·  ");
+            lead.push_str(&item.branch);
+        }
+        let glyph = if current {
+            "check"
+        } else if item.pinned {
+            "pin"
+        } else if nested {
+            "network"
+        } else {
+            "folder"
+        };
+        button(("choice", n), Action::Choose(i), c, cx)
+            .aria_label(self.options[i].0.clone())
+            .aria_selected(self.pick == n)
+            .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+            .w_full()
+            .h(px(quick_open::HEIGHT))
+            .gap_2()
+            .when(self.pick == n, |v| {
+                v.bg(rgb(c.select)).aria_active_descendant()
+            })
+            .when(nested, |v| v.pl_6())
+            .child(
+                div()
+                    .text_color(rgb(if current { c.accent } else { c.muted }))
+                    .child(icon(glyph)),
+            )
+            .child(
+                col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(txt(lead).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        txt(item.folder.clone())
+                            .text_size(px(12.))
+                            .text_color(rgb(c.muted)),
+                    ),
+            )
+            .child(
+                txt(item.status.clone())
+                    .text_size(px(12.))
+                    .text_color(rgb(if item.conflicts { c.gold } else { c.muted })),
+            )
+            .when(n == self.pick, |v| v.child(icon("corner-down-left")))
+    }
+
     pub(super) fn tab_bar(&self, c: Paint, cx: &Context<Self>) -> Stateful<Div> {
         let mut tabs = line()
             .id("tabs")

@@ -101,6 +101,26 @@ pub struct Projects {
 }
 
 impl Projects {
+    // Use the shortest distinguishing suffix. The picker shows at least one
+    // parent, while the tab strip can use just the folder name.
+    pub fn short_label(path: &Path, paths: &[PathBuf], parent_required: bool) -> String {
+        let mut label = name(path);
+        for parent in path.ancestors().skip(1) {
+            let suffix = path.strip_prefix(parent).unwrap_or(path);
+            if (!parent_required || suffix.components().count() > 1)
+                && !paths
+                    .iter()
+                    .any(|other| path != other && other.ends_with(suffix))
+            {
+                break;
+            }
+            let Some(folder) = parent.file_name() else {
+                return view::display_path(path);
+            };
+            label = format!("{}/{label}", folder.to_string_lossy());
+        }
+        label
+    }
     pub fn load(db: &Profile, tabs: &mut [PathBuf]) -> Self {
         let order: Vec<PathBuf> =
             serde_json::from_str(&db.get("tabs/position")).unwrap_or_default();
@@ -196,21 +216,7 @@ impl Projects {
         tabs.sort_by_key(|p| !self.pin(p));
         self.labels = tabs
             .iter()
-            .map(|p| {
-                let mut label = name(p);
-                // Shortest distinguishing parent suffix, even for nested clones.
-                for parent in p.ancestors().skip(1) {
-                    let suffix = p.strip_prefix(parent).unwrap_or(p);
-                    if !tabs
-                        .iter()
-                        .any(|other| p != other && other.ends_with(suffix))
-                    {
-                        break;
-                    }
-                    label = format!("{}/{}", name(parent), label);
-                }
-                (p.clone(), label)
-            })
+            .map(|p| (p.clone(), Self::short_label(p, tabs, false)))
             .collect();
     }
     pub fn stop(&mut self) {

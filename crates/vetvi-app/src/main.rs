@@ -21,6 +21,7 @@ mod profile;
 mod progress;
 mod projects;
 mod publish;
+mod quick_open;
 mod raster;
 mod reader;
 mod reads;

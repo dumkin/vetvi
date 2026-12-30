@@ -32,6 +32,7 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 
 ## Browse and review
 
+- **Ctrl+P** groups recent worktrees by their open repository tab. Search by folder, full path or a known branch name. Hover over a short path to see the full path.
 - **/** in the sidebar filters local branches, remote branches and tags by name. Use **Up** and **Down** to highlight a match and **Enter** to locate it. **Esc** or the clear button restores the folders. The filter leaves the graph unchanged.
 - **Tags** lists higher version numbers first. Select an annotated tag to see the tagger, date and subject above the commit. Open **Tag details** for the full message. Lightweight tags show the target date. **Push tag** lists the configured remotes so you can pick the destination for that specific tag.
 - **Ctrl+B** finds a branch across the repository. **Enter** runs the action shown next to it. **Open** goes to the worktree using the branch, **Checkout** switches branches in your current worktree and **Locate** jumps to the tip in the graph. **Shift+Enter** always locates the tip without switching.

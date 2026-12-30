@@ -16,6 +16,7 @@ pub enum Action {
     ProjectError(PathBuf),
     Forget(PathBuf),
     Open(PathBuf),
+    Recent(Box<quick_open::Destination>),
     Close(PathBuf),
     Ref(usize),
     TagDetails(tags::Key),
@@ -173,7 +174,10 @@ fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Ve
     let mut hits: Vec<_> = options
         .iter()
         .enumerate()
-        .filter_map(|(i, (label, _))| {
+        .filter_map(|(i, (label, action))| {
+            if let Action::Recent(item) = action {
+                return item.matches(label, &query).then_some(i);
+            }
             let label = label.to_lowercase();
             query
                 .split_whitespace()
@@ -1452,6 +1456,11 @@ impl Vetvi {
                 }
             }
             Action::Open(p) | Action::Worktree(p) => self.open(p, w, cx),
+            Action::Recent(item) => {
+                if item.path != self.t.path {
+                    self.open(item.path, w, cx);
+                }
+            }
             Action::OpenWorktree(path, mode) => self.open_mode(path, mode, w, cx),
             Action::CloseOthers(p) => self.close_others(p, w, cx),
             Action::EditGroup(p) => {
@@ -1944,16 +1953,7 @@ impl Vetvi {
                 w,
                 cx,
             ),
-            "Repositories" => self.list(
-                k,
-                self.db
-                    .paths(false)
-                    .into_iter()
-                    .map(|p| (format!("{}    {}", name(&p), p.display()), Action::Open(p)))
-                    .collect(),
-                w,
-                cx,
-            ),
+            "Repositories" => self.list(k, self.recent_destinations(), w, cx),
             "Refresh" => {
                 if self.t.working && self.t.viewing {
                     if self.t.collision {
