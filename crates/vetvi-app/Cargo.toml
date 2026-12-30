@@ -38,6 +38,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[dev-dependencies]
+vetvi-forge = { workspace = true, features = ["test-support"] }
+
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 

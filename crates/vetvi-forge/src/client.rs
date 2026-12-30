@@ -333,6 +333,28 @@ impl Session {
     }
 }
 
+/// An in-memory transport for cross-crate UI tests. These sessions cannot
+/// make HTTP requests or access credentials, even on an unhandled route.
+#[cfg(feature = "test-support")]
+impl Session {
+    pub fn simulated<F>(server: Server, responder: F) -> Result<Self>
+    where
+        F: Fn(Method, Url, Option<Value>) -> Result<(Value, bool)> + Send + Sync + 'static,
+    {
+        struct Offline<F>(F);
+        impl<F> Transport for Offline<F>
+        where
+            F: Fn(Method, Url, Option<Value>) -> Result<(Value, bool)> + Send + Sync,
+        {
+            fn send(&self, method: Method, url: Url, body: Option<Value>) -> Result<Reply> {
+                let (json, next) = (self.0)(method, url, body)?;
+                Ok(Reply { json, next })
+            }
+        }
+        Self::authenticate(server, Arc::new(Offline(responder)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
