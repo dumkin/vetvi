@@ -1482,7 +1482,7 @@ impl Vetvi {
                     let graph = self.graph_target.take();
                     self.dismiss(w, cx);
                     if let Some(graph) = graph
-                        && *graph != GraphTarget::capture(&self.t)
+                        && !graph.still_valid(&self.t)
                     {
                         self.message =
                             "The graph selection or HEAD changed. Reopen the menu.".into();

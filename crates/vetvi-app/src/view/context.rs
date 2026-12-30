@@ -49,7 +49,10 @@ fn quick(a: &Action) -> Option<Tile> {
         Action::Run("Squash selection") => ("git-merge", "Squash"),
         Action::Run("Fixup selection") => ("git-commit-horizontal", "Fixup"),
         Action::Nav(Command::Pin(_)) | Action::Run("Pin base") => ("pin", "Pin base"),
-        Action::Worktree(_) => ("folder-open", "Open"),
+        Action::Worktree(_) | Action::OpenWorktree(_, session::OpenMode::Changes) => {
+            ("folder-open", "Open")
+        }
+        Action::InspectTree(_) => ("eye", "Preview"),
         Action::Go(_) => ("map-pin", "Locate"),
         Action::Nav(Command::Check(_)) => ("circle-check", "Status"),
         _ => return None,

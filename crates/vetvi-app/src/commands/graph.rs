@@ -12,6 +12,7 @@ pub(crate) struct GraphTarget {
     review: Option<Review>,
     working: bool,
     preview: Option<PathBuf>,
+    linked_row: Option<wip::Work>,
     pub(crate) heading: Option<(String, String)>,
 }
 
@@ -26,9 +27,63 @@ impl GraphTarget {
             review: t.request.clone(),
             working: t.working,
             preview: t.linked.as_ref().map(|p| p.work.path.clone()),
+            linked_row: None,
             heading: t.graph_heading(),
         }
     }
+    fn for_worktree(t: &Tab, work: &wip::Work) -> Self {
+        Self {
+            heading: Some((name(&work.path), work.caption())),
+            linked_row: Some(work.clone()),
+            ..Self::capture(t)
+        }
+    }
+    pub(super) fn still_valid(&self, t: &Tab) -> bool {
+        if let Some(work) = &self.linked_row {
+            // Right-click does not start a preview or move the commit cursor.
+            // Resolve the exact advertised checkout, never a nearby graph row.
+            return self.key == t.key
+                && t.path != work.root
+                && t.work.get(&work.path) == Some(work)
+                && t.worktrees.iter().any(|tree| work.matches_tree(tree));
+        }
+        *self == Self::capture(t)
+    }
+}
+
+fn worktree_actions(work: &wip::Work, groups: bool) -> Vec<(String, Action)> {
+    let mut actions = vec![
+        (
+            "Preview changes".into(),
+            Action::InspectTree(work.path.clone()),
+        ),
+        (
+            "Open changes".into(),
+            Action::OpenWorktree(work.path.clone(), session::OpenMode::Changes),
+        ),
+        (
+            format!("Locate HEAD   {}", short(&work.head)),
+            Action::Go(work.head.clone()),
+        ),
+    ];
+    if groups {
+        actions.push((
+            "Open in new tab".into(),
+            Action::OpenWorktree(work.path.clone(), session::OpenMode::Separate),
+        ));
+    }
+    actions.extend([
+        (
+            "Copy worktree path".into(),
+            Action::Copy(work.path.to_string_lossy().into_owned()),
+        ),
+        (
+            "Check working tree status".into(),
+            Action::Nav(navigation::Command::Check(work.path.clone())),
+        ),
+        ("Worktrees".into(), Action::Run("Worktrees")),
+    ]);
+    actions
 }
 
 impl Tab {
@@ -62,12 +117,6 @@ impl Tab {
     }
 
     fn row_commands(&self) -> (&'static str, Vec<&'static str>) {
-        if self.linked.is_some() {
-            return (
-                "Worktree actions",
-                vec!["Open previewed worktree", "Worktrees", "Refresh worktrees"],
-            );
-        }
         if self.working {
             let mut list = vec!["Working tree", "Edit commit message", "All tracked changes"];
             if self.head().is_some() {
@@ -136,7 +185,29 @@ impl Tab {
 }
 
 impl Vetvi {
+    pub(crate) fn linked_actions(
+        &mut self,
+        work: &wip::Work,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = GraphTarget::for_worktree(&self.t, work);
+        if !target.still_valid(&self.t) {
+            self.message = "The worktree changed. Refresh the graph.".into();
+            cx.notify();
+            return;
+        }
+        let entries = worktree_actions(work, self.prefs.groups);
+        self.context_menu("Worktree actions", entries, w, cx);
+        if self.context.is_some() {
+            self.graph_target = Some(Box::new(target));
+        }
+    }
+
     pub(crate) fn graph_actions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(preview) = &self.t.linked {
+            return self.linked_actions(&preview.work.clone(), w, cx);
+        }
         if let Some(i) = self.t.current_stash() {
             let mut entries = self.t.stash_options(i, false);
             let key = format!("Stashes/{}", self.t.stashes[i].oid);
@@ -238,6 +309,49 @@ mod tests {
         assert!(t.operation_block("Rebase selection").is_none());
         t.repo.as_mut().unwrap().branch = None;
         assert!(t.operation_block("Rebase selection").is_some());
+    }
+
+    #[test]
+    fn linked_menu_targets_the_named_checkout_without_changing_the_current_view() {
+        use super::{Action, session::OpenMode, wip::Work, worktree_actions};
+        let mut t = fixture();
+        let path = std::path::PathBuf::from("satellite");
+        let mut work = Work::new(&path, &path, "other", &read::Status::default());
+        work.count = 2;
+        work.head = "aa112233".into();
+        t.work.insert(path.clone(), work.clone());
+        t.worktrees.push(read::Worktree {
+            path: path.clone(),
+            head: Some(work.head.clone()),
+            branch: None,
+            bare: false,
+            locked: true,
+            prunable: false,
+        });
+        let menu = GraphTarget::for_worktree(&t, &work);
+        assert!(menu.still_valid(&t));
+        let actions = worktree_actions(&work, true);
+        assert!(matches!(&actions[0].1, Action::InspectTree(p) if p == &path));
+        assert!(matches!(&actions[1].1, Action::OpenWorktree(p, OpenMode::Changes) if p == &path));
+        assert!(matches!(&actions[2].1, Action::Go(oid) if oid == &work.head));
+        assert!(matches!(&actions[3].1, Action::OpenWorktree(p, OpenMode::Separate) if p == &path));
+        assert!(
+            !worktree_actions(&work, false)
+                .iter()
+                .any(|(_, a)| matches!(a, Action::OpenWorktree(_, OpenMode::Separate)))
+        );
+        t.working = true;
+        assert!(menu.still_valid(&t));
+        t.worktrees[0].prunable = true;
+        assert!(!menu.still_valid(&t));
+        t.worktrees[0].prunable = false;
+        t.worktrees[0].head = Some("ff112233".into());
+        assert!(!menu.still_valid(&t));
+        t.worktrees[0].head = Some(work.head.clone());
+        t.work.get_mut(&path).unwrap().key = "recreated".into();
+        assert!(!menu.still_valid(&t));
+        t.work.remove(&path);
+        assert!(!menu.still_valid(&t));
     }
 
     #[test]

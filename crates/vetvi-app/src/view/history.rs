@@ -907,10 +907,20 @@ fn work_row(
     .w(px(graph))
     .h_full();
     let project = name(&work.path);
+    let target = work.clone();
     line()
         .id(("dirty-tree", visual))
         .role(Role::ListItem)
         .aria_label(format!("{} {}", project, work.caption()))
+        .aria_selected(selected)
+        .when(c.reader, |v| {
+            v.accessibility_id(format!("graph.worktree.{visual}"))
+        })
+        .when(selected && c.focus == Some(Focus::Graph), |v| {
+            v.aria_active_descendant()
+                .relative()
+                .child(context::anchor(cx))
+        })
         .w_full()
         .h(px(s.density))
         .cursor_pointer()
@@ -921,6 +931,13 @@ fn work_row(
         }))
         .hover(move |el| el.bg(rgb(c.hover)))
         .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                s.linked_actions(&target, w, cx);
+            }),
+        )
         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
             if e.click_count() >= 2 {
                 s.open_mode(path.clone(), session::OpenMode::Changes, w, cx);

@@ -2,7 +2,7 @@
 //! indices, selection, range endpoints and the graph stream stay unchanged.
 use super::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Work {
     pub path: PathBuf,
     pub root: PathBuf,
@@ -19,6 +19,14 @@ pub struct Preview {
 }
 
 impl Work {
+    pub(crate) fn matches_tree(&self, tree: &read::Worktree) -> bool {
+        !tree.bare
+            && !tree.prunable
+            && tree.path == self.path
+            && tree.head.as_ref() == Some(&self.head)
+            && tree.branch.as_deref().unwrap_or("Detached HEAD") == self.branch
+    }
+
     pub fn new(path: &Path, root: &Path, key: &str, status: &read::Status) -> Self {
         let mut changes = explorer::Changes::default();
         for f in status.changed_paths() {
@@ -84,13 +92,7 @@ impl Tab {
     pub fn retain_linked_work(&mut self) {
         self.work.retain(|path, work| {
             work.root == self.path
-                || self.worktrees.iter().any(|t| {
-                    !t.bare
-                        && !t.prunable
-                        && &t.path == path
-                        && t.head.as_ref() == Some(&work.head)
-                        && t.branch.as_deref().unwrap_or("Detached HEAD") == work.branch
-                })
+                || (&work.path == path && self.worktrees.iter().any(|tree| work.matches_tree(tree)))
         });
     }
 
