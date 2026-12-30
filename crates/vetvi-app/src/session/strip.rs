@@ -66,6 +66,28 @@ impl TabStrip {
         serde_json::to_string(&self.sites).ok()
     }
 
+    /// Splitting or joining the already active worktree changes only the strip.
+    /// The caller has rechecked the directory and its trust identity.
+    pub fn regroup_active(
+        &mut self,
+        active: &Path,
+        loc: &read::Location,
+        key: &str,
+        mode: OpenMode,
+    ) -> bool {
+        if !matches!(mode, OpenMode::Separate | OpenMode::Join)
+            || active != loc.root
+            || loc.bare
+            || !self.sites.iter().any(|site| {
+                site.root == loc.root && site.common == loc.common_dir && site.key == key
+            })
+        {
+            return false;
+        }
+        self.record(loc, key, mode);
+        true
+    }
+
     pub fn record(&mut self, loc: &read::Location, key: &str, mode: OpenMode) {
         let separate = match mode {
             OpenMode::Normal | OpenMode::Changes | OpenMode::History(_) => self
@@ -256,6 +278,34 @@ mod tests {
         assert!(!db.trusted(&paths[1], "b"));
         db.set("tabs/worktrees", "invalid").unwrap();
         assert_eq!(TabStrip::load(&db, &paths, true).groups.len(), 3);
+    }
+
+    #[test]
+    fn regroup_only_reuses_the_verified_active_checkout() {
+        let a = loc("atlas", "atlas/.git");
+        let b = loc("map", "atlas/.git");
+        let paths = [a.root.clone(), b.root.clone()];
+        let mut strip = TabStrip::default();
+        strip.record(&a, "a", OpenMode::Normal);
+        strip.record(&b, "b", OpenMode::Normal);
+        let original = strip.encode();
+        for (candidate, key, mode) in [
+            (&a, "a", OpenMode::Separate),
+            (&b, "new", OpenMode::Join),
+            (&loc("map", "other/.git"), "b", OpenMode::Separate),
+            (&b, "b", OpenMode::Changes),
+            (&b, "b", OpenMode::Normal),
+        ] {
+            assert!(!strip.regroup_active(&b.root, candidate, key, mode));
+            assert_eq!(strip.encode(), original);
+        }
+        assert!(strip.regroup_active(&b.root, &b, "b", OpenMode::Separate));
+        strip.rebuild(&paths, true);
+        assert_eq!(strip.groups.len(), 2);
+        assert!(strip.regroup_active(&b.root, &b, "b", OpenMode::Join));
+        strip.rebuild(&paths, true);
+        assert_eq!(strip.groups.len(), 1);
+        assert_eq!(strip.groups[0].current, b.root);
     }
 
     #[test]

@@ -190,6 +190,14 @@ impl Vetvi {
         cx: &mut Context<Self>,
     ) {
         let path = loc.root.clone();
+        if self.t.key == key && self.strip.regroup_active(&self.t.path, &loc, &key, mode) {
+            // Parking would discard the continuous reader, restart the watcher
+            // and reload the same worktree just to change the tab layout.
+            self.save_tab_order();
+            trace_load("regrouped");
+            cx.notify();
+            return;
+        }
         // Do not consume a history entry until the destination has been
         // located again and its trust identity is known.
         let visit = if let OpenMode::History(pick) = mode {
