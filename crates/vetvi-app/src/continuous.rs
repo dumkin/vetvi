@@ -245,6 +245,7 @@ pub struct List {
     // a search range as a text selection or an edit target.
     pub last_match: Option<(usize, [u8; 32], source::Site)>,
     selection: Option<selection::RangeSelection>,
+    drag: Option<selection::Drag>,
     heights: Heights,
     pending: Option<usize>,
     // Direction and exclusive starting offset for a jump into a cold section.
@@ -287,6 +288,7 @@ impl List {
             offset: 0,
             last_match: None,
             selection: None,
+            drag: None,
             scroll: Default::default(),
             viewport: 0..0,
             row_height: 0.,
@@ -439,6 +441,7 @@ impl List {
     }
 
     fn go(&mut self, i: usize, offset: usize, strategy: ScrollStrategy) -> usize {
+        self.drag = None;
         self.selection = None;
         self.last_match = None;
         self.pending_hunk = None;
@@ -1055,6 +1058,7 @@ impl Vetvi {
             list.restore = None;
             if list.current != i {
                 list.selection = None;
+                list.drag = None;
             }
             list.current = i;
             list.offset = offset;
@@ -1739,6 +1743,38 @@ mod tests {
         list.select_all();
         list.fold_all(true);
         assert!(!list.can_select() && list.selection().is_none());
+    }
+
+    #[test]
+    fn dragging_text_keeps_unicode_and_stops_at_the_edge_of_the_original_page() {
+        let mut list = List::new(vec![0, 1], 0).unwrap();
+        for i in 0..2 {
+            list.install(
+                i,
+                Page::build(
+                    patch(&EDIT.replace("+b", "+\t🌲 oak")),
+                    file(),
+                    false,
+                    false,
+                ),
+            );
+        }
+        let site = |row, byte| source::Site { row, byte };
+        assert_eq!(list.press(0, site(2, 5), false), Some(0));
+        assert!(list.selection().is_none());
+        assert!(!list.drag_to(1, site(1, 0)));
+        assert!(!list.drag_to(0, site(6, 0)));
+        assert!(list.drag_to(0, site(2, 1)));
+        assert_eq!(list.copy_selection(false), Some(("🌲".into(), false)));
+        assert_eq!(list.copy_selection(true), Some(("+\t🌲 oak".into(), false)));
+        list.stop_drag();
+        assert!(!list.drag_to(0, site(1, 0)));
+        list.press(0, site(1, 0), true);
+        assert_eq!(list.copy_selection(false), Some(("a\n\t🌲".into(), false)));
+        list.press(0, site(2, 0), false);
+        list.sections[0].page = list.sections[1].page.clone();
+        assert!(!list.drag_to(0, site(1, 0)));
+        assert!(list.selection().is_none());
     }
 
     #[test]

@@ -1,7 +1,15 @@
 //! Selection is local to one expanded preview. The same path can occur
 //! twice (index and worktree). A row number alone cannot identify an edit.
-use super::{Arc, List, Page, ScrollStrategy, source::Selection};
+use super::{
+    Arc, List, Page, ScrollStrategy,
+    source::{Selection, Site},
+};
 use std::sync::Weak;
+
+pub(super) struct Drag {
+    page: Weak<Page>,
+    origin: Site,
+}
 
 pub(super) struct RangeSelection {
     page: Weak<Page>,
@@ -24,7 +32,70 @@ impl List {
 
     pub fn selection(&self) -> Option<Selection> {
         let sel = self.selection.as_ref()?;
-        Weak::ptr_eq(&sel.page, &Arc::downgrade(self.text_page()?)).then_some(sel.range)
+        std::ptr::eq(sel.page.as_ptr(), Arc::as_ptr(self.text_page()?)).then_some(sel.range)
+    }
+
+    // Keep a press separate from a selection. A simple click still opens
+    // the regular reader, even on an empty line.
+    pub fn press(&mut self, i: usize, site: Site, extend: bool) -> Option<usize> {
+        let section = self.sections.get(i)?;
+        let page = section.page.as_ref()?;
+        page.diff.lines.get(site.row)?;
+        if section.collapsed {
+            return None;
+        }
+        let file = section.file;
+        let origin = if extend && i == self.current {
+            self.selection().map_or(site, |s| s.anchor)
+        } else {
+            site
+        };
+        self.selection = None;
+        self.drag = Some(Drag {
+            page: Arc::downgrade(page),
+            origin,
+        });
+        self.current = i;
+        self.offset = site.row + 1;
+        self.restore = None;
+        self.last_match = None;
+        self.pending_hunk = None;
+        self.jump_slot = None;
+        if origin != site {
+            self.drag_to(i, site);
+        }
+        Some(file)
+    }
+
+    pub fn drag_to(&mut self, i: usize, site: Site) -> bool {
+        let (Some(drag), Some(page)) = (self.drag.as_ref(), self.text_page()) else {
+            return false;
+        };
+        if i != self.current
+            || site.row >= page.diff.lines.len()
+            || !std::ptr::eq(drag.page.as_ptr(), Arc::as_ptr(page))
+        {
+            return false;
+        }
+        if self.selection().map_or(drag.origin, |s| s.head) == site {
+            return false;
+        }
+        self.offset = site.row + 1;
+        self.selection = (drag.origin != site).then(|| RangeSelection {
+            page: drag.page.clone(),
+            range: Selection {
+                anchor: drag.origin,
+                head: site,
+                right: false,
+                only_side: None,
+            },
+            pivot: drag.origin.row,
+        });
+        true
+    }
+
+    pub fn stop_drag(&mut self) {
+        self.drag = None;
     }
 
     pub fn select_all(&mut self) {

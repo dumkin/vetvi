@@ -60,6 +60,9 @@ impl Reader {
         self.stop();
     }
     pub fn stop(&mut self) {
+        if let Some(list) = &mut self.continuous {
+            list.stop_drag();
+        }
         self.picture.stop();
         self.dragging = false;
         self.scroll = None;

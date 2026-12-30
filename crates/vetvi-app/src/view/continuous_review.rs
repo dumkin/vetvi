@@ -1,6 +1,6 @@
 use super::*;
 use continuous::Scope;
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 impl Vetvi {
     pub(super) fn continuous_view(&self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
@@ -457,6 +457,20 @@ impl Vetvi {
         } else {
             (base, None)
         };
+        // Only painted rows receive events. Use the shaped glyph positions
+        // so the pointer, pan offset, tabs and Unicode all agree with Copy.
+        let layout = text.layout().clone();
+        let site = Rc::new(move |x| {
+            let position = point(x, layout.bounds().center().y);
+            let shown = layout
+                .index_for_position(position)
+                .unwrap_or_else(|end| end);
+            source::Site {
+                row: offset - 1,
+                byte: rendered.original(shown),
+            }
+        });
+        let press = site.clone();
         base.bg(rgb(background))
             .when(c.reader, |v| {
                 v.aria_label(patch::spoken_line(
@@ -473,6 +487,53 @@ impl Vetvi {
             .child(mono(mark).text_color(rgb(color)).w(px(12.)))
             .child(
                 div()
+                    .id(("review-code", row))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            if s.patch_seq != seq || s.t.stale {
+                                return;
+                            }
+                            let Some(list) = &mut s.t.reader.continuous else {
+                                return;
+                            };
+                            let Some(file) = list.press(i, press(e.position.x), e.modifiers.shift)
+                            else {
+                                return;
+                            };
+                            s.focus.focus(w, cx);
+                            s.t.focus = Focus::Diff;
+                            if s.t.file != file {
+                                s.t.file = file;
+                                s.t.show_file(s.tree);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                        if e.dragging()
+                            && s.patch_seq == seq
+                            && !s.t.stale
+                            && let Some(list) = &mut s.t.reader.continuous
+                            && list.drag_to(i, site(e.position.x))
+                        {
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if s.t
+                            .reader
+                            .continuous
+                            .as_ref()
+                            .is_some_and(|list| list.current == i && list.selection().is_some())
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .font_family(mono_font())
                     .overflow_hidden()
                     .whitespace_nowrap()
