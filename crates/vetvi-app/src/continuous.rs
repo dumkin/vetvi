@@ -270,6 +270,19 @@ impl List {
         self.heights.start(self.current) + self.offset
     }
 
+    pub fn frame_state(&self, stale: bool) -> &'static str {
+        let current = &self.sections[self.current];
+        if stale {
+            "review_stale"
+        } else if current.collapsed {
+            "review_folded"
+        } else if current.page.is_some() {
+            "review"
+        } else {
+            "loading"
+        }
+    }
+
     // Cached offscreen files must not keep the view scrolled past the end
     // of a much shorter file. Include the trailing row so the presence of
     // the bar itself can't repeatedly hide and reveal the widest section.
@@ -1102,12 +1115,16 @@ mod tests {
         };
         let mut cold = List::new(vec![3, 0], 3).unwrap();
         cold.resume(spot);
+        assert_eq!(cold.frame_state(false), "loading");
         assert_eq!(cold.offset, 0);
         assert!(cold.sections[0].page.is_none());
         assert_eq!(cold.spot(true, false).offset, 5);
         assert!(!cold.install(1, page()));
+        assert_eq!(cold.frame_state(false), "loading");
         assert_eq!(cold.offset, 0);
         assert!(!cold.install(0, page()));
+        assert_eq!(cold.frame_state(false), "review");
+        assert_eq!(cold.frame_state(true), "review_stale");
         assert_eq!((cold.offset, cold.jump_slot), (5, Some(3)));
         let mut edited = List::new(vec![3], 3).unwrap();
         edited.resume(spot);
@@ -1189,6 +1206,7 @@ mod tests {
             assert_eq!(list.columns(tab), source::columns(&new, tab));
         }
         list.sections[0].collapsed = true;
+        assert_eq!(list.frame_state(false), "review_folded");
         assert_eq!(list.columns(8), 0);
         list.sections[0].collapsed = false;
         list.install(1, Page::prepare(patch(EDIT), file(), false));

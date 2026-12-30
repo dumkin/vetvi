@@ -2016,7 +2016,9 @@ fn trace_render(app: &Vetvi, cx: &mut App) {
     } else if app.t.opening_excerpt().is_some() {
         "returning"
     } else if app.t.viewing {
-        if app.t.patch.is_some() {
+        if let Some(list) = &app.t.reader.continuous {
+            list.frame_state(app.t.stale)
+        } else if app.t.patch.is_some() {
             "diff"
         } else {
             "loading"
