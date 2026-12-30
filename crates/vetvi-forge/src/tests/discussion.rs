@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn anonymous_gitlab_can_require_sign_in_for_notes_on_a_public_request() -> Result<()> {
+    let (s, mut session, project) = Script::session(Provider::GitLab);
+    session.user = None;
+    let ticket = project.ticket(Kind::Request, 17).unwrap();
+    s.replies.lock().unwrap().push_back(Err(ApiError {
+        status: 401,
+        authenticated: false,
+        limited: false,
+        retry_after: None,
+    }
+    .into()));
+    let result = session.conversation(&ticket)?;
+    assert!(result.threads.is_empty());
+    assert!(result.warnings[0].contains("Connect an account"));
+    Ok(())
+}
+
+#[test]
 fn joins_github_replies_and_permissions_by_identity_not_order() -> Result<()> {
     let (s, session, project) = Script::session(Provider::GitHub);
     let ticket = project.ticket(Kind::Request, 17).unwrap();

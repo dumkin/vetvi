@@ -150,7 +150,21 @@ impl Session {
         self.check(ticket.project())?;
         let mut conversation = match self.provider() {
             Provider::GitHub => self.github_conversation(ticket)?,
-            Provider::GitLab => self.gitlab_conversation(ticket)?,
+            Provider::GitLab => match self.gitlab_conversation(ticket) {
+                Err(e)
+                    if self.user.is_none()
+                        && e.downcast_ref::<crate::ApiError>()
+                            .is_some_and(|api| api.status == 401) =>
+                {
+                    // GitLab can expose a public diff but require authentication
+                    // for its notes. Keep the distinction from an empty thread.
+                    Conversation {
+                        warnings: vec![e.to_string()],
+                        ..Default::default()
+                    }
+                }
+                result => result?,
+            },
         };
         conversation
             .threads

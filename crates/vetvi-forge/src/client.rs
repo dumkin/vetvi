@@ -97,8 +97,9 @@ pub(crate) fn clean(input: &str, limit: usize) -> String {
 #[derive(Debug)]
 pub struct ApiError {
     pub status: u16,
-    limited: bool,
-    retry_after: Option<u64>,
+    pub(crate) authenticated: bool,
+    pub(crate) limited: bool,
+    pub(crate) retry_after: Option<u64>,
 }
 
 impl fmt::Display for ApiError {
@@ -111,6 +112,9 @@ impl fmt::Display for ApiError {
         }
         let message = match self.status {
             400 => "The host rejected this action. Check the selected revision and fields.",
+            401 if !self.authenticated => {
+                "Connect an account in Settings → Integrations to view this content."
+            }
             401 => "Sign in again in Settings → Integrations. The token is invalid or expired.",
             403 => {
                 "Access denied. Check your account permissions, token access, and organization SSO."
@@ -217,6 +221,7 @@ impl Transport for Http {
             }
             return Err(ApiError {
                 status,
+                authenticated: self.auth.is_some(),
                 limited: status == 429
                     || status == 403
                         && headers
