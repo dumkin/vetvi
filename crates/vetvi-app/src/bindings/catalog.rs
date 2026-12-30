@@ -343,6 +343,7 @@ pub const CATALOG: &[Command] = &[
     command("graph.top", "Top of history", GRAPH, "mod+home"),
     command("graph.newer", "Newer commits", GRAPH, "alt+pageup"),
     command("graph.center", "Center node", BROWSE, "g"),
+    command("graph.compact_lanes", "Toggle compact lanes", GRAPH, "alt+g"),
     command("graph.pan_left", "Pan left", GRAPH, "shift+left"),
     command("graph.pan_right", "Pan right", GRAPH, "shift+right"),
     command("graph.parent", "Go to parent", GRAPH, "alt+down"),

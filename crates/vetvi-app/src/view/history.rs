@@ -631,6 +631,8 @@ struct Tracks {
 }
 
 impl Tracks {
+    const COMPACT: f32 = 10.;
+
     fn new(width: f32, spacing: f32, total: usize, join: Option<usize>) -> Self {
         let mut inset = (width * 0.25).round().clamp(15., 40.);
         let mut visible = 1 + ((width - inset - 11.) / spacing).floor() as usize;
@@ -1083,12 +1085,19 @@ fn graph_cell(
     let off = hint.is_some();
     let stash = avatar.stash;
     let merge = n.parents.len() > 1;
-    let dot = if merge { 11. } else { 20. };
+    let compact = tracks.spacing == Tracks::COMPACT;
+    let dot = if compact {
+        if sel || avatar.current { 11. } else { 9. }
+    } else if merge {
+        11.
+    } else {
+        20.
+    };
     let (left, badge_width, initials) = hint.unwrap_or_else(|| {
         (
             pos - dot / 2.,
             dot,
-            if merge {
+            if merge || compact {
                 String::new()
             } else {
                 avatar.initials
@@ -1175,7 +1184,9 @@ fn graph_cell(
                 .h(px(if off { 17. } else { dot }))
                 .justify_center()
                 .when(!off && !stash, |v| v.rounded_full())
-                .when(stash || off, |v| v.rounded(px(4.)))
+                .when(stash || off, |v| {
+                    v.rounded(px(if compact && !off { 1. } else { 4. }))
+                })
                 .when(!off, |v| v.border_2().border_color(rgb(color)))
                 .bg(rgb(if sel || (merge && !off) {
                     color
@@ -1194,7 +1205,7 @@ fn graph_cell(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(if off { 10. } else { 9. }))
                 .overflow_hidden()
-                .child(if stash && !off {
+                .child(if stash && !off && !compact {
                     icon("archive").into_any_element()
                 } else if let Some(picture) = avatar.picture.filter(|_| !off && !merge) {
                     img(picture).size_full().rounded_full().into_any_element()
@@ -1478,7 +1489,9 @@ impl Vetvi {
         let layout = self.columns.layout(width, self.prefs.date);
         let labels = layout.width(Column::Refs);
         let graph = layout.width(Column::Graph);
-        let spacing = if self.density < 27. || self.columns.compact() {
+        let spacing = if self.t.compact_lanes {
+            Tracks::COMPACT
+        } else if self.density < 27. || self.columns.compact() {
             19.
         } else {
             22.
@@ -1491,7 +1504,10 @@ impl Vetvi {
                 .current_work()
                 .and_then(|_| self.t.graph.working_join()),
         );
-        self.lanes = tracks.visible;
+        if self.lanes != tracks.visible {
+            self.lanes = tracks.visible;
+            self.reveal_lane(false);
+        }
         self.t.offset = self
             .t
             .offset
@@ -1660,7 +1676,8 @@ impl Vetvi {
                         let entry = stashes.get(&i).map(String::as_str);
                         let tag = (labels > 0.).then(|| labels_cell(s, i, labels, entry, c, cx));
                         let stash = entry.is_some();
-                        let visible = graph > 0. && tracks.contains(node.lane.slot);
+                        let visible =
+                            graph > 0. && tracks.contains(node.lane.slot) && !s.t.compact_lanes;
                         let avatar_key = commit
                             .avatar_key
                             .filter(|_| visible && !s.preview && !stash && node.parents.len() <= 1);
@@ -1671,7 +1688,11 @@ impl Vetvi {
                                 s.t.graph.passing(i, s.t.offset, s.lanes + 1),
                                 tracks,
                                 Badge {
-                                    initials: abbr(&commit.author),
+                                    initials: if visible {
+                                        abbr(&commit.author)
+                                    } else {
+                                        String::new()
+                                    },
                                     picture,
                                     stash,
                                     row: i,
@@ -1887,7 +1908,7 @@ impl Vetvi {
             &self.t.list,
             c,
         ));
-        let footer = if graph > 0. && self.t.graph.width() > self.lanes {
+        let footer = if graph > 0. && (self.t.graph.width() > self.lanes || self.t.compact_lanes) {
             container = container.child(lanes::bar(self, width, c, cx));
             lanes::HEIGHT
         } else {
@@ -1911,7 +1932,7 @@ mod tests {
     #[test]
     fn offscreen_tips_never_occupy_the_last_visible_lane() {
         for width in [60., 80., 107., 126., 146., 187., 201., 610.] {
-            for spacing in [19., 22.] {
+            for spacing in [Tracks::COMPACT, 19., 22.] {
                 let mut tracks = Tracks::new(width, spacing, 84, None);
                 tracks.start = 5;
                 let end = tracks.start + tracks.visible;
@@ -1928,6 +1949,8 @@ mod tests {
         }
         // A graph that fits uses the available slots without any gutters.
         assert_eq!(Tracks::new(187., 22., 7, None).visible, 7);
+        assert!(Tracks::new(187., Tracks::COMPACT, 84, None).visible >= 12);
+        assert!(Tracks::new(187., Tracks::COMPACT, 14, None).visible >= 14);
     }
 
     fn reference(kind: RefKind, name: &str) -> Reference {

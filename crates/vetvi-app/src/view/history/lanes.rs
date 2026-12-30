@@ -4,6 +4,8 @@ use super::*;
 
 pub(super) const HEIGHT: f32 = 30.;
 const ARROW: f32 = 30.;
+const CENTER: f32 = 76.;
+const TOGGLE: f32 = 88.;
 
 #[derive(Clone, Copy)]
 pub(crate) struct LaneDrag {
@@ -29,7 +31,12 @@ struct Track {
 impl Track {
     fn new(width: f32, visible: usize, total: usize) -> Self {
         let left = if width >= 440. { 152. } else { ARROW };
-        let right = if width >= 290. { 114. } else { ARROW };
+        let right = ARROW
+            + if width >= 290. {
+                CENTER + TOGGLE
+            } else {
+                ARROW
+            };
         let width = (width - left - right).max(1.);
         let thumb =
             (width * visible as f32 / total.max(1) as f32).clamp(26f32.min(width / 2.), width);
@@ -62,6 +69,35 @@ impl Track {
 pub(super) fn bar(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
     let start = s.t.offset;
     let total = s.t.graph.width();
+    let compact = s.t.compact_lanes;
+    let (label, help) = if compact {
+        ("Expand", "Restore avatar spacing")
+    } else {
+        ("Compact", "Show more lanes with small commit markers")
+    };
+    let toggle = if width >= 290. {
+        controls::tool_help("", label, "Toggle compact lanes", help, c, cx).w(px(TOGGLE))
+    } else {
+        controls::tool_help("columns-3", "", "Toggle compact lanes", help, c, cx).w(px(ARROW))
+    }
+    .flex_none()
+    .aria_label(help)
+    .accessibility_id("graph.compact_lanes")
+    .justify_center();
+    let footer = line()
+        .w_full()
+        .h(px(HEIGHT))
+        .flex_none()
+        .overflow_hidden()
+        .bg(rgb(c.panel))
+        .border_t_1()
+        .border_color(rgb(c.edge));
+    if total <= s.lanes {
+        return footer
+            .child(txt("Compact lanes").pl_2().text_color(rgb(c.muted)))
+            .child(fill())
+            .child(toggle);
+    }
     let track = Track::new(width, s.lanes, total);
     let range = format!("{}–{} / {total}", start + 1, start + s.lanes);
     let current = s.t.selected_lane();
@@ -149,14 +185,7 @@ pub(super) fn bar(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
             .flex_none()
             .justify_center()
     };
-    line()
-        .w_full()
-        .h(px(HEIGHT))
-        .flex_none()
-        .overflow_hidden()
-        .bg(rgb(c.panel))
-        .border_t_1()
-        .border_color(rgb(c.edge))
+    footer
         .when(width >= 440., |v| {
             v.child(
                 mono(range)
@@ -170,8 +199,13 @@ pub(super) fn bar(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
         .child(rail)
         .child(arrow("arrow-right", "Pan right"))
         .when(width >= 290., |v| {
-            v.child(tool("", "Center", "Center node", c, cx))
+            v.child(
+                tool("", "Center", "Center node", c, cx)
+                    .w(px(CENTER))
+                    .justify_center(),
+            )
         })
+        .child(toggle)
 }
 
 #[cfg(test)]

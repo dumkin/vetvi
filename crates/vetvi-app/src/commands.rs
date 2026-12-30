@@ -2065,6 +2065,11 @@ impl Vetvi {
                 self.focus.focus(w, cx);
             }
             "Center node" => self.reveal_lane(true),
+            "Toggle compact lanes" => {
+                self.t.lane_drag = None;
+                self.t.compact_lanes = !self.t.compact_lanes;
+                self.reveal_lane(true);
+            }
             "Column settings" => {
                 if !self.columns.dismiss() {
                     self.columns.picker = Some(0);
