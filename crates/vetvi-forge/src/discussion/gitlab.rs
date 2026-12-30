@@ -20,17 +20,8 @@ impl Session {
             count += rows.len();
             let target = v["id"]
                 .as_str()
-                .filter(|s| {
-                    v["individual_note"] != true
-                        && !s.is_empty()
-                        && s.len() <= 128
-                        && s.bytes()
-                            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')
-                })
-                .map(|s| ThreadRef {
-                    ticket: ticket.clone(),
-                    address: Address::GitLab(s.into()),
-                });
+                .filter(|_| v["individual_note"] != true)
+                .and_then(|id| ThreadRef::for_reply(ticket, id));
             let pos = &first["position"];
             let location = pos["new_path"]
                 .as_str()

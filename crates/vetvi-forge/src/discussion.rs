@@ -91,6 +91,44 @@ impl ThreadRef {
     pub fn ticket(&self) -> &Ticket {
         &self.ticket
     }
+
+    /// A draft reply only needs the discussion ID or the numeric root
+    /// comment. Never persist a request URL or a GraphQL resolution ID.
+    pub fn reply_key(&self) -> String {
+        match &self.address {
+            Address::GitLab(id) => id.clone(),
+            Address::GitHub { comment, .. } => comment.to_string(),
+        }
+    }
+
+    pub fn for_reply(ticket: &Ticket, key: &str) -> Option<Self> {
+        let address = match ticket.provider() {
+            Provider::GitLab
+                if !key.is_empty()
+                    && key.len() <= 128
+                    && key
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_') =>
+            {
+                Address::GitLab(key.into())
+            }
+            Provider::GitHub if ticket.kind() == Kind::Request => {
+                let comment = key.parse::<u64>().ok()?;
+                if comment == 0 || comment.to_string() != key {
+                    return None;
+                }
+                Address::GitHub {
+                    comment,
+                    thread: None,
+                }
+            }
+            _ => return None,
+        };
+        Some(Self {
+            ticket: ticket.clone(),
+            address,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -40,7 +40,7 @@ pub struct Line {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Anchor {
     pub(crate) old_path: String,
     pub(crate) new_path: String,
@@ -49,6 +49,15 @@ pub struct Anchor {
 }
 
 impl Anchor {
+    pub fn valid(&self) -> bool {
+        [self.old_path.as_str(), self.new_path.as_str()]
+            .into_iter()
+            .all(valid_path)
+            && (self.old.is_some() || self.new.is_some())
+            && self.old != Some(0)
+            && self.new != Some(0)
+    }
+
     pub fn old(&self) -> Option<u32> {
         self.old
     }
@@ -168,6 +177,10 @@ impl Session {
     }
 }
 
+fn valid_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 16_384 && !path.contains('\0')
+}
+
 fn parse_file(provider: Provider, v: &Value, budget: &mut usize) -> Result<File> {
     let (name, previous, patch, change) = match provider {
         Provider::GitHub => (
@@ -200,10 +213,7 @@ fn parse_file(provider: Provider, v: &Value, budget: &mut usize) -> Result<File>
     let new_path = v[name].as_str().context("Missing file path.")?;
     let old_path = v[previous].as_str().unwrap_or(new_path);
     for path in [old_path, new_path] {
-        ensure!(
-            !path.is_empty() && path.len() <= 16_384 && !path.contains('\0'),
-            "Invalid file path in response."
-        );
+        ensure!(valid_path(path), "Invalid file path in response.");
     }
     let patch = v[patch].as_str().unwrap_or_default();
     let mut lines = Vec::new();

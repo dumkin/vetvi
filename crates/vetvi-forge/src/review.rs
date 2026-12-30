@@ -23,7 +23,7 @@ impl Verdict {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Inline {
     pub anchor: Anchor,
     pub body: String,
@@ -71,6 +71,10 @@ impl Review {
             "Submit at most 100 inline comments at once."
         );
         for comment in &self.comments {
+            ensure!(
+                comment.anchor.valid(),
+                "This line reference is no longer valid."
+            );
             message(&comment.body)?;
         }
         Ok(())

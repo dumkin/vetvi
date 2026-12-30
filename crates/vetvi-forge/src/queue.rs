@@ -308,7 +308,7 @@ impl Summary {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Revision {
     pub base: String,
     pub start: String,

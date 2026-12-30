@@ -1,6 +1,73 @@
 use super::*;
 
 #[test]
+fn stored_replies_use_a_checked_id_on_the_current_server() {
+    for p in [Provider::GitHub, Provider::GitLab] {
+        let (s, session, project) = Script::session(p);
+        let t = project.ticket(Kind::Request, 17).unwrap();
+        for key in [
+            "",
+            "../other",
+            "37/",
+            "37?redirect",
+            "37#x",
+            "%2F",
+            "https://elsewhere.test",
+            "1 2",
+        ] {
+            assert!(ThreadRef::for_reply(&t, key).is_none());
+        }
+        let (id, path) = if p == Provider::GitHub {
+            for key in ["0", "1a", "+1", "01", "18446744073709551616"] {
+                assert!(ThreadRef::for_reply(&t, key).is_none());
+            }
+            ("37", "/pulls/17/comments/37/replies")
+        } else {
+            assert!(ThreadRef::for_reply(&t, &"z".repeat(129)).is_none());
+            ("A-z_42", "/merge_requests/17/discussions/A-z_42/notes")
+        };
+        let target = ThreadRef::for_reply(&t, id).unwrap();
+        assert_eq!(target.reply_key(), id);
+        s.reply(json!({"id":504}));
+        session.reply(&target, "restored note").unwrap();
+        let calls = s.take();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].url.path().ends_with(path));
+    }
+}
+
+#[test]
+fn restored_line_notes_validate_paths_and_line_numbers_before_sending() {
+    let mut d = review();
+    let encoded = serde_json::to_vec(&d.comments).unwrap();
+    d.comments = serde_json::from_slice(&encoded).unwrap();
+    assert!(d.validate(Provider::GitHub).is_ok());
+    let original = d.comments[0].anchor.clone();
+    for invalid in [
+        Anchor {
+            old_path: "".into(),
+            ..original.clone()
+        },
+        Anchor {
+            new_path: "bad\0name".into(),
+            ..original.clone()
+        },
+        Anchor {
+            old: None,
+            new: None,
+            ..original.clone()
+        },
+        Anchor {
+            new: Some(0),
+            ..original.clone()
+        },
+    ] {
+        d.comments[0].anchor = invalid;
+        assert!(d.validate(Provider::GitLab).is_err());
+    }
+}
+
+#[test]
 fn one_line_can_be_posted_without_a_second_message() {
     let p = Provider::GitHub;
     let (s, session, project) = Script::session(p);
