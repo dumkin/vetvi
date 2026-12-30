@@ -375,6 +375,19 @@ impl Plan {
         self.prepared.confirmation.as_ref()
     }
 
+    /// Bind a stash action to the entry visible when its menu opened.
+    /// The reflog position alone can refer to another object after a push.
+    pub fn check_stash(&self, index: usize, oid: &str) -> Result<()> {
+        ensure!(
+            self.prepared
+                .stash
+                .as_ref()
+                .is_some_and(|(i, id)| *i == index && id == oid),
+            "Stash list changed. Refresh and select the stash again."
+        );
+        Ok(())
+    }
+
     pub fn check_checkout(&self, branch: &str, tip: &str) -> Result<()> {
         let s = self.before.as_ref().context("Missing repository preview")?;
         ensure!(
@@ -484,6 +497,7 @@ pub(super) struct Prepared {
     index_recovery: Option<IndexRecovery>,
     commands: Vec<Cmd>,
     push_check: Option<Box<PushCheck>>,
+    stash: Option<(usize, String)>,
     init: Option<Box<init::Target>>,
 }
 
@@ -495,8 +509,13 @@ impl Prepared {
             index_recovery: None,
             commands: vec![command],
             push_check: None,
+            stash: None,
             init: None,
         }
+    }
+    fn for_stash(mut self, index: usize, oid: String) -> Self {
+        self.stash = Some((index, oid));
+        self
     }
     fn ask(mut self, action: &'static str, question: String) -> Self {
         self.confirmation = Some(Confirmation { question, action });

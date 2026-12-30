@@ -5,6 +5,74 @@ use std::fs;
 use vetvi_git::ops::{self, Operation as Op, StashVersion};
 
 #[test]
+fn stash_actions_bind_both_the_reflog_slot_and_the_object() -> Result<()> {
+    if !isolated(Some(
+        "stash_actions_bind_both_the_reflog_slot_and_the_object",
+    )) {
+        return Ok(());
+    }
+    let repo = Fixture::new();
+    let root = repo.root();
+    repo.commit("config", "base", "base");
+    let push = |content: &str| -> Result<String> {
+        fs::write(root.join("config"), content)?;
+        repo.git(&["stash", "push", "-m", "same label"]);
+        Ok(repo.git(&["rev-parse", "stash"]))
+    };
+    let old = push("early")?;
+    let recent = push("recent")?;
+    assert_ne!(old, recent);
+    let mut stale = Vec::new();
+    for op in [
+        Op::ApplyStash {
+            index: 1,
+            pop: false,
+            restore_index: false,
+        },
+        Op::ApplyStash {
+            index: 1,
+            pop: false,
+            restore_index: true,
+        },
+        Op::ApplyStash {
+            index: 1,
+            pop: true,
+            restore_index: false,
+        },
+        Op::DropStash(1),
+    ] {
+        let plan = ops::plan(root, op)?;
+        plan.check_stash(1, &old)?;
+        assert!(plan.check_stash(0, &old).is_err());
+        assert!(plan.check_stash(1, &recent).is_err());
+        stale.push(plan);
+    }
+    let latest = push("latest")?;
+    for action in stale {
+        assert!(ops::execute(action).is_err());
+        assert_eq!(fs::read(root.join("config"))?, b"base");
+    }
+    assert_eq!(repo.git(&["rev-parse", "stash@{0}"]), latest);
+    assert_eq!(repo.git(&["rev-parse", "stash@{1}"]), recent);
+    assert_eq!(repo.git(&["rev-parse", "stash@{2}"]), old);
+    let fresh = ops::plan(
+        root,
+        Op::ApplyStash {
+            index: 2,
+            pop: true,
+            restore_index: false,
+        },
+    )?;
+    fresh.check_stash(2, &old)?;
+    ops::execute(fresh)?;
+    assert_eq!(fs::read(root.join("config"))?, b"early");
+    assert_eq!(repo.git(&["rev-parse", "stash@{0}"]), latest);
+    assert_eq!(repo.git(&["rev-parse", "stash@{1}"]), recent);
+    assert_eq!(repo.git(&["stash", "list"]).lines().count(), 2);
+    Ok(())
+}
+
+#[test]
 fn selected_stash_keeps_unrelated_index_and_restores_one_snapshot_at_a_time() -> Result<()> {
     if !isolated(Some(
         "selected_stash_keeps_unrelated_index_and_restores_one_snapshot_at_a_time",

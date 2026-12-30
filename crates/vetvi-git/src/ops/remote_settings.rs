@@ -98,6 +98,7 @@ pub(super) fn prepare(
         confirmation: None,
         index_recovery: None,
         push_check: None,
+        stash: None,
         init: None,
     })
 }

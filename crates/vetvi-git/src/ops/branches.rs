@@ -387,8 +387,9 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                     "{} stash {index} ({oid}). Restore index: {restore_index}.",
                     if *pop { "Pop" } else { "Apply" }
                 ),
-                cmd.arg(oid),
-            );
+                cmd.arg(&oid),
+            )
+            .for_stash(*index, oid);
             if *pop {
                 p.commands
                     .push(Cmd::new(&["stash", "drop", &format!("stash@{{{index}}}")]))
@@ -405,6 +406,7 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
                 "Drop",
                 format!("Permanently drop stash@{{{index}}} ({})?", &oid[..8]),
             )
+            .for_stash(*index, oid)
         }
         _ => bail!("Unsupported branch action"),
     })
