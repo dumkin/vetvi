@@ -291,15 +291,18 @@ impl Vetvi {
                 .when(!c.hints, |el| {
                     el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 })
-                .when(!expanded || pinned || failed || progress.is_some(), |v| {
+                // Expanded worktrees already swap their branch icon for activity.
+                // Inserting a second icon here moves every tab during a write.
+                .when(!expanded || pinned || failed, |v| {
                     v.child(line().text_color(rgb(color)).child(icon(glyph)))
                 })
                 .when(can_split, |v| v.font_weight(FontWeight::SEMIBOLD))
+                .when(expanded && progress.is_some() && !failed, |v| {
+                    v.text_color(rgb(c.link))
+                })
                 .child(txt(label))
-                .when(!expanded && (dirty || progress.is_some() || failed), |el| {
-                    let flag = if progress.is_some() {
-                        "…".into()
-                    } else if failed {
+                .when(!expanded && (dirty || failed), |el| {
+                    let flag = if failed {
                         "!".into()
                     } else {
                         summary.map_or(String::new(), |s| s.dirty.to_string())
