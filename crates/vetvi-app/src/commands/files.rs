@@ -521,10 +521,14 @@ impl Vetvi {
             // Capture the actual page and selection now. A background read
             // must not redirect an open menu to the next hunk or other side.
             entries.extend(t.review_edits(self.ignore).map(|target| {
-                (
-                    self.binding_label(target.title()),
-                    Action::EditReview(target),
-                )
+                let name = target.title();
+                let mut label = self.binding_label(name);
+                if label == name
+                    && let Some(alias) = target.implicit_command()
+                {
+                    label = self.binding_label(alias).replacen(alias, name, 1);
+                }
+                (label, Action::EditReview(target))
             }));
         }
         if !patch
@@ -538,7 +542,13 @@ impl Vetvi {
             entries.push(("Toggle folder".to_owned(), Action::Folder(key.clone())));
         }
         entries.extend(commands.into_iter().map(|name| {
-            let label = self.binding_label(name);
+            // Copy path belongs to the file list. In a reader this key
+            // copies source text, even if a file menu is also available.
+            let label = if patch && name == "Copy path" {
+                name.to_owned()
+            } else {
+                self.binding_label(name)
+            };
             let label = if moved && name == "Copy path" {
                 label.replacen(name, "Copy new path", 1)
             } else {

@@ -34,6 +34,20 @@ pub(crate) struct Edit {
 }
 
 impl Edit {
+    // Planning can open a confirmation or fail before a write. Keep the
+    // range visible throughout. A completed write replaces the preview.
+    pub(super) fn focus_target(&self, list: &mut List) -> usize {
+        if self.selection.is_some() {
+            list.sections[self.section].file
+        } else {
+            list.go(self.section, self.offset, ScrollStrategy::Nearest)
+        }
+    }
+
+    pub fn implicit_command(&self) -> Option<&'static str> {
+        (self.scope == Scope::Selection).then_some(if self.staged { "Unstage" } else { "Stage" })
+    }
+
     pub fn discards(&self) -> bool {
         matches!(self.scope, Scope::DiscardHunk | Scope::DiscardSelection)
     }
@@ -254,7 +268,7 @@ impl Vetvi {
         let Some(list) = self.t.reader.continuous.as_mut() else {
             return;
         };
-        self.t.file = list.go(target.section, target.offset, ScrollStrategy::Nearest);
+        self.t.file = target.focus_target(list);
         self.t.focus = Focus::Diff;
         self.t.show_file(self.tree);
         self.focus.focus(w, cx);

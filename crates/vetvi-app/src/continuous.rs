@@ -1649,6 +1649,15 @@ mod tests {
         list.extend_selection(1);
         assert!(t.review_command("Discard hunk", false).is_none());
         let one = t.review_command("Discard lines", false).unwrap();
+        let list = t.reader.continuous.as_mut().unwrap();
+        let before = list.selection().unwrap();
+        assert_eq!(one.focus_target(list), 0);
+        assert_eq!(list.selection(), Some(before));
+        assert_eq!(
+            t.review_command("Stage", false).unwrap().implicit_command(),
+            Some("Stage")
+        );
+        assert_eq!(one.implicit_command(), None);
         let Op::Partial { chunk, lines } = one.operation(&t, false).unwrap() else {
             panic!("expected selected lines");
         };
