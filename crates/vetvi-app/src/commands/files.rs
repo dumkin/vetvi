@@ -550,6 +550,12 @@ impl Vetvi {
         {
             entries.push(("Open diff".to_owned(), Action::File(index)));
         }
+        if !multiple && folder.is_none() && t.reader.continuous.is_none() && t.can_read_list() {
+            entries.push((
+                self.binding_label("Continuous review"),
+                Action::Run("Continuous review"),
+            ));
+        }
         if let Some(key) = folder {
             entries.push(("Toggle folder".to_owned(), Action::Folder(key.clone())));
         }

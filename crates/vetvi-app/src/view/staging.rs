@@ -188,7 +188,7 @@ impl Vetvi {
         let disabled = t.status.as_ref().is_some_and(|st| st.filters_disabled);
         let mut bar = line().px_2().h(px(34.)).gap_1();
         if disabled {
-            let label = if width >= 333. {
+            let label = if width >= 445. {
                 "Local filters off"
             } else {
                 "Filters off"
@@ -203,7 +203,7 @@ impl Vetvi {
                     .aria_label("Local filters disabled")
                     .text_color(rgb(c.gold))
                     .child(icon("triangle-alert"))
-                    .when(selected == 0, |v| {
+                    .when(selected == 0 && width >= 319., |v| {
                         v.child(txt(label).text_size(px(12.)).flex_shrink(1.))
                     })
                     .tooltip(move |w, cx| Tooltip::new(explanation).build(w, cx)),
@@ -217,7 +217,7 @@ impl Vetvi {
             );
         } else if !disabled && let Some(work) = t.current_work() {
             // A partially staged path appears on both sides, but counts once here.
-            bar = bar.child(changes::compact(work.changes, width - 226., c));
+            bar = bar.child(changes::compact(work.changes, width - 286., c));
         }
         bar.child(fill())
             .child(changes::file_controls(self, width, c, cx))

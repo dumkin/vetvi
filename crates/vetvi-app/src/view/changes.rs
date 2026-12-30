@@ -260,22 +260,81 @@ fn badges(changes: Changes, verbose: bool, c: Paint) -> Div {
         }))
 }
 
+fn review_label(active: bool, filtered: bool, width: f32) -> &'static str {
+    if width >= 496. {
+        return if active {
+            "Single file"
+        } else {
+            "Continuous review"
+        };
+    }
+    match (active, filtered, width >= 300.) {
+        (true, _, true) => "Open file",
+        (true, _, false) => "File",
+        (false, false, true) => "Review all",
+        _ => "Review",
+    }
+}
+
+pub(super) fn review_control(
+    s: &Vetvi,
+    width: f32,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Stateful<Div> {
+    let active = s.t.reader.continuous.is_some();
+    let filtered = s.t.comparison.is_some() && s.t.progress.filter != progress::Filter::All;
+    let label = review_label(active, filtered, width);
+    let hint = if active {
+        "Open the current file"
+    } else {
+        "Continuous review · Scroll through all visible changes"
+    };
+    let glyph = if active { "file" } else { "book-open" };
+    let control = if s.t.can_read_list() {
+        tool_help(glyph, label, "Continuous review", hint, c, cx)
+            .aria_label(hint)
+            .bg(rgb(if active {
+                c.select
+            } else {
+                tint(c.panel, c.link, 12)
+            }))
+            .text_color(rgb(c.link))
+    } else {
+        let message = if s.t.stale {
+            "Reload the working tree to review changes"
+        } else if s.t.pending_index.is_some() || s.t.review_loading {
+            "Updating changes…"
+        } else {
+            "Select a revision or working tree with visible changes"
+        };
+        line()
+            .id("review-unavailable")
+            .role(Role::Button)
+            .aria_label(hint)
+            .aria_description(message)
+            .rounded(px(4.))
+            .text_color(rgb(c.muted))
+            .bg(rgb(c.bg))
+            .child(icon(glyph))
+            .child(label)
+            .tooltip(move |w, cx| Tooltip::new(message).build(w, cx))
+    };
+    control
+        .accessibility_id("review.continuous")
+        .gap_1()
+        .h(px(26.))
+        .px(px(6.))
+        .flex_shrink_0()
+        .text_size(px(12.))
+}
+
 pub(super) fn file_controls(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
     let folders = s.tree && s.t.explorer.has_folders;
-    let labels = width >= if folders { 341. } else { 307. };
-    let mut bar = line().gap(px(2.));
-    if s.t.can_read_list() {
-        let active = s.t.reader.continuous.is_some();
-        let hint = if active {
-            "Open the current file"
-        } else {
-            "Continuous review · Scroll through all visible changes"
-        };
-        bar = bar.child(
-            tool_help("book-open", "", "Continuous review", hint, c, cx)
-                .px_1()
-                .when(active, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
-        );
+    let labels = width >= if s.t.explorer.has_folders { 414. } else { 366. };
+    let mut bar = line().gap(px(2.)).flex_shrink_0();
+    if s.t.trail.is_none() && !s.t.collision {
+        bar = bar.child(review_control(s, width, c, cx));
     }
     if folders {
         bar = bar
@@ -310,7 +369,24 @@ pub(super) fn file_controls(s: &Vetvi, width: f32, c: Paint, cx: &Context<Vetvi>
 
 #[cfg(test)]
 mod tests {
-    use super::path_parts;
+    use super::{path_parts, review_label};
+
+    #[test]
+    fn continuous_review_is_named_at_every_size_and_respects_filters() {
+        for width in [240., 290., 320., 400., 520.] {
+            assert!(
+                review_label(false, false, width)
+                    .to_lowercase()
+                    .contains("review")
+            );
+            assert!(!review_label(false, true, width).contains("all"));
+            assert!(
+                review_label(true, false, width)
+                    .to_lowercase()
+                    .contains("file")
+            );
+        }
+    }
 
     #[test]
     fn moves_retain_the_source_even_if_only_the_folder_changes() {

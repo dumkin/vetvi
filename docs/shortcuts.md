@@ -67,7 +67,7 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 
 ### Read multiple files without leaving the diff
 
-Use the book button beside **Path / Tree** or press **Alt+A** to start **Continuous review**. The list follows the active review filter and keeps staged and unstaged changes separate. Each heading shows the path and available line counts. Collapse a file with its chevron. Binary files and large patches have a short preview.
+Click **Review all** above the files, choose **Continuous review** from a file's context menu, or press **Alt+A**. When the inspector is hidden, the button appears in the diff header. The list follows the active review filter and keeps staged and unstaged changes separate. Each heading shows the path and available line counts. Collapse a file with its chevron. Binary files and large patches have a short preview.
 
 - Scroll or use the arrow keys to read across file boundaries. Select a file in the inspector to jump directly to it. **N** and **P** step to the next and previous file from either the inspector or the diff.
 - In a commit or comparison, **Space** marks the current file as reviewed and advances to the next unread file in display order. The list stays open. When the last file in **Unreviewed** or **Changed since review** is marked, the list shows all files again. Folded files and limited previews require confirmation. To undo a mark, return to that file and press **Space** again.

@@ -1043,7 +1043,7 @@ impl Vetvi {
                     v.child(
                         tool_help("list-filter", "", "Filter review", summary.clone(), c, cx)
                             .aria_label(format!("Filter review · {summary}"))
-                            .when(width > 400. && !label.is_empty(), |v| v.child(label))
+                            .when(width > 548. && !label.is_empty(), |v| v.child(label))
                             .when(filter != Filter::All, |el| {
                                 el.bg(rgb(c.select)).text_color(rgb(c.link))
                             })
@@ -1105,7 +1105,13 @@ impl Vetvi {
         })
     }
 
-    fn diff_view(&mut self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
+    fn diff_view(
+        &mut self,
+        width: f32,
+        inspector_hidden: bool,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Div {
         let ts = cx.text_system();
         let advance = ts
             .em_advance(ts.resolve_font(&font(mono_font())), px(self.font))
@@ -1220,6 +1226,9 @@ impl Vetvi {
             head = head
                 .child(mono(format!("+{}", p.additions)).text_color(rgb(c.green)))
                 .child(mono(format!("−{}", p.deletions)).text_color(rgb(c.red)));
+        }
+        if inspector_hidden && t.trail.is_none() && !t.collision {
+            head = head.child(changes::review_control(self, width.min(490.), c, cx));
         }
         if width > 630. && !t.collision && !t.patch.as_ref().is_some_and(|p| p.binary) {
             head = head.child(tool("square-pen", "", "Open in editor", c, cx));
@@ -2201,7 +2210,7 @@ impl Render for Vetvi {
             if let Some(excerpt) = self.t.opening_excerpt() {
                 main = main.child(excerpt.view(self, c, cx));
             } else if self.t.viewing {
-                main = main.child(self.diff_view(width - right, c, cx));
+                main = main.child(self.diff_view(width - right, right == 0., c, cx));
             } else {
                 let available = width - left - right;
                 let mut history = col().flex_1().overflow_hidden();
