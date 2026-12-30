@@ -625,20 +625,64 @@ struct Tracks {
     start: usize,
     width: f32,
     spacing: f32,
+    inset: f32,
+    visible: usize,
     join: Option<usize>,
 }
+
 impl Tracks {
-    fn inset(self) -> f32 {
-        (self.width * 0.25).round().clamp(15., 40.)
+    fn new(width: f32, spacing: f32, total: usize, join: Option<usize>) -> Self {
+        let mut inset = (width * 0.25).round().clamp(15., 40.);
+        let mut visible = 1 + ((width - inset - 11.) / spacing).floor() as usize;
+        if total > visible {
+            // Keep a gutter at both edges for offscreen tips. Pan without
+            // changing the number or positions of visible lanes at the ends.
+            let edge = (width * 0.26).clamp(24., 38.);
+            visible = 1 + ((width - edge * 2.) / spacing).floor() as usize;
+            inset = ((width - (visible - 1) as f32 * spacing) * 0.5).round();
+        }
+        Self {
+            start: 0,
+            width,
+            spacing,
+            inset,
+            visible,
+            join,
+        }
     }
-    fn lanes(self) -> usize {
-        1 + ((self.width - self.inset() - 11.) / self.spacing).floor() as usize
+
+    fn contains(self, slot: usize) -> bool {
+        (self.start..self.start + self.visible).contains(&slot)
     }
+
     fn x(self, slot: usize) -> f32 {
         if slot < self.start {
-            return -self.spacing;
+            -self.spacing
+        } else if self.contains(slot) {
+            self.inset + (slot - self.start) as f32 * self.spacing
+        } else {
+            self.width + self.spacing
         }
-        self.inset() + (slot as f32 - self.start as f32) * self.spacing
+    }
+
+    fn hint(self, slot: usize) -> Option<(f32, f32, String)> {
+        if self.contains(slot) {
+            return None;
+        }
+        let left = slot < self.start;
+        let numbered = self.inset >= 38. && slot < 999;
+        let width = if numbered { 26. } else { 12. };
+        let label = match (left, numbered) {
+            (true, true) => format!("‹{}", slot + 1),
+            (false, true) => format!("{}›", slot + 1),
+            (true, false) => "‹".into(),
+            (false, false) => "›".into(),
+        };
+        Some((
+            if left { 1. } else { self.width - width - 1. },
+            width,
+            label,
+        ))
     }
 
     fn work_edge(self, bounds: Bounds<Pixels>, row: usize, end: f32, hue: u32, w: &mut Window) {
@@ -655,7 +699,7 @@ impl Tracks {
         while y < bottom {
             w.paint_quad(gpui::fill(
                 Bounds::new(
-                    bounds.origin + point(px(self.inset() - 1.), px(y)),
+                    bounds.origin + point(px(self.inset - 1.), px(y)),
                     size(px(2.), px(pitch * 0.5)),
                 ),
                 rgb(hue),
@@ -713,7 +757,7 @@ fn current_work_row(
         } else {
             73.
         };
-    let at = tracks.inset();
+    let at = tracks.inset;
     let mark = canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -959,7 +1003,30 @@ fn work_row(
                     .child(txt(project).flex_shrink(1.)),
             )
         })
-        .when(graph > 0., |v| v.child(ink))
+        .when(graph > 0., |v| {
+            v.child(
+                line()
+                    .relative()
+                    .w(px(graph))
+                    .h_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .child(ink)
+                    .when_some(tracks.hint(slot), |v, (left, width, label)| {
+                        v.child(
+                            line()
+                                .absolute()
+                                .left(px(left))
+                                .w(px(width))
+                                .justify_center()
+                                .text_size(px(11.))
+                                .text_color(rgb(color))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                    }),
+            )
+        })
         .child(
             txt("WIP")
                 .pl_2()
@@ -1012,37 +1079,23 @@ fn graph_cell(
             color
         }
     };
-    let off = n.lane.slot < tracks.start || n.lane.slot >= tracks.start + tracks.lanes();
+    let hint = tracks.hint(n.lane.slot);
+    let off = hint.is_some();
     let stash = avatar.stash;
     let merge = n.parents.len() > 1;
-    let dot = if off {
-        17.
-    } else if merge {
-        11.
-    } else {
-        20.
-    };
-    let mid = if off {
-        if n.lane.slot < tracks.start {
-            10.
-        } else {
-            (width - 10.).max(10.)
-        }
-    } else {
-        pos
-    };
-    let initials = if off {
-        if n.lane.slot < tracks.start {
-            "‹"
-        } else {
-            "›"
-        }
-        .to_owned()
-    } else if merge {
-        String::new()
-    } else {
-        avatar.initials
-    };
+    let dot = if merge { 11. } else { 20. };
+    let (left, badge_width, initials) = hint.unwrap_or_else(|| {
+        (
+            pos - dot / 2.,
+            dot,
+            if merge {
+                String::new()
+            } else {
+                avatar.initials
+            },
+        )
+    });
+    let mid = left + badge_width / 2.;
     let bg = if sel { c.select } else { c.bg };
     let root = n.parents.is_empty();
     let ink = canvas(
@@ -1117,23 +1170,29 @@ fn graph_cell(
         .child(
             line()
                 .absolute()
-                .left(px(mid - dot / 2.))
-                .size(px(dot))
+                .left(px(left))
+                .w(px(badge_width))
+                .h(px(if off { 17. } else { dot }))
                 .justify_center()
-                .when(!stash, |v| v.rounded_full())
-                .when(stash, |v| v.rounded(px(4.)))
-                .border_2()
-                .border_color(rgb(color))
-                .bg(rgb(if merge || sel {
+                .when(!off && !stash, |v| v.rounded_full())
+                .when(stash || off, |v| v.rounded(px(4.)))
+                .when(!off, |v| v.border_2().border_color(rgb(color)))
+                .bg(rgb(if sel || (merge && !off) {
                     color
-                } else if root {
+                } else if root && !off {
                     c.bg
                 } else {
                     tint(c.bg, color, 19)
                 }))
-                .text_color(rgb(if sel { c.bg } else { c.txt }))
+                .text_color(rgb(if sel {
+                    c.bg
+                } else if off {
+                    color
+                } else {
+                    c.txt
+                }))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(if off { 13. } else { 9. }))
+                .text_size(px(if off { 10. } else { 9. }))
                 .overflow_hidden()
                 .child(if stash && !off {
                     icon("archive").into_any_element()
@@ -1424,16 +1483,15 @@ impl Vetvi {
         } else {
             22.
         };
-        let mut tracks = Tracks {
-            start: 0,
-            width: graph,
+        let mut tracks = Tracks::new(
+            graph,
             spacing,
-            join: self
-                .t
+            self.t.graph.width(),
+            self.t
                 .current_work()
                 .and_then(|_| self.t.graph.working_join()),
-        };
-        self.lanes = tracks.lanes();
+        );
+        self.lanes = tracks.visible;
         self.t.offset = self
             .t
             .offset
@@ -1602,9 +1660,7 @@ impl Vetvi {
                         let entry = stashes.get(&i).map(String::as_str);
                         let tag = (labels > 0.).then(|| labels_cell(s, i, labels, entry, c, cx));
                         let stash = entry.is_some();
-                        let visible = graph > 0.
-                            && node.lane.slot >= s.t.offset
-                            && node.lane.slot < s.t.offset + s.lanes;
+                        let visible = graph > 0. && tracks.contains(node.lane.slot);
                         let avatar_key = commit
                             .avatar_key
                             .filter(|_| visible && !s.preview && !stash && node.parents.len() <= 1);
@@ -1640,7 +1696,7 @@ impl Vetvi {
                                 }
                             }))
                             .tooltip({
-                                let text = format!(
+                                let mut text = format!(
                                     "{}\n{}\n{}    {}\nParents    {}",
                                     commit.subject,
                                     commit.oid,
@@ -1648,6 +1704,13 @@ impl Vetvi {
                                     commit.date,
                                     commit.parents.join("  ")
                                 );
+                                if !visible {
+                                    text.push_str(&format!(
+                                        "\nLane {} of {} · Click to reveal",
+                                        node.lane.slot + 1,
+                                        s.t.graph.width()
+                                    ));
+                                }
                                 move |w, cx| Tooltip::new(text.clone()).build(w, cx)
                             })
                         });
@@ -1727,11 +1790,6 @@ impl Vetvi {
                                         s.remember_visit();
                                     }
                                     s.select(i, m.shift, w, cx);
-                                }
-                                if s.t.graph.nodes[i].lane.slot < s.t.offset
-                                    || s.t.graph.nodes[i].lane.slot >= s.t.offset + s.lanes
-                                {
-                                    s.center();
                                 }
                             }))
                             .on_mouse_down(
@@ -1846,9 +1904,31 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{
-        Chip, RefKind, Reference, Tab, grouped_refs, middle_label, primary_label, read,
+        Chip, RefKind, Reference, Tab, Tracks, grouped_refs, middle_label, primary_label, read,
         visible_trees,
     };
+
+    #[test]
+    fn offscreen_tips_never_occupy_the_last_visible_lane() {
+        for width in [60., 80., 107., 126., 146., 187., 201., 610.] {
+            for spacing in [19., 22.] {
+                let mut tracks = Tracks::new(width, spacing, 84, None);
+                tracks.start = 5;
+                let end = tracks.start + tracks.visible;
+                let (left, w, _) = tracks.hint(4).unwrap();
+                assert!(left + w <= tracks.x(5) - 10.);
+                let (right, _, label) = tracks.hint(end).unwrap();
+                assert!(right >= tracks.x(end - 1) + 10.);
+                assert!(tracks.x(end) > width && tracks.x(4) < 0.);
+                assert!(tracks.hint(end - 1).is_none());
+                if width >= 146. {
+                    assert_eq!(label, format!("{}›", end + 1));
+                }
+            }
+        }
+        // A graph that fits uses the available slots without any gutters.
+        assert_eq!(Tracks::new(187., 22., 7, None).visible, 7);
+    }
 
     fn reference(kind: RefKind, name: &str) -> Reference {
         Reference {

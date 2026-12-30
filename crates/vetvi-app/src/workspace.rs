@@ -121,6 +121,7 @@ impl Vetvi {
         self.t.selected_ref = None;
         self.info_visible = true;
         self.review(Review::Trees { from, to }, w, cx);
+        self.reveal_lane(false);
     }
     pub fn comparison_mode(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let req = match self.t.request.clone() {
@@ -173,7 +174,8 @@ impl Vetvi {
             },
             w,
             cx,
-        )
+        );
+        self.reveal_lane(false);
     }
     pub fn start_branch(&mut self, source: BranchSource, w: &mut Window, cx: &mut Context<Self>) {
         if self.t.linked.is_some() {

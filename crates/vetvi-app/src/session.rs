@@ -1185,8 +1185,10 @@ impl Vetvi {
                 "Commit outside visible history. Use Show all to restore hidden refs.".into();
         }
     }
-    pub fn center(&mut self) {
-        if let Some(lane) = self.t.selected_lane() {
+    pub fn reveal_lane(&mut self, center: bool) {
+        if let Some(lane) = self.t.selected_lane()
+            && (center || !(self.t.offset..self.t.offset + self.lanes).contains(&lane.slot))
+        {
             self.t.offset = lane
                 .slot
                 .saturating_sub(self.lanes / 2)
@@ -1236,10 +1238,8 @@ impl Vetvi {
                 ScrollStrategy::Nearest
             },
         );
-        if center {
-            self.center();
-        }
         self.review(Review::Commit { oid, parent }, w, cx);
+        self.reveal_lane(center);
     }
     pub fn working(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.show_changes(false, w, cx);

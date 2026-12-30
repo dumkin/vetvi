@@ -302,6 +302,7 @@ impl Vetvi {
                         s.t.work.insert(work.path.clone(), work.clone());
                         s.t.linked = Some(Preview { work, status });
                         s.restore_visit(w, cx);
+                        s.reveal_lane(false);
                         s.info_visible = true;
                         s.focus.focus(w, cx);
                         cx.notify();
