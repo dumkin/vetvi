@@ -475,7 +475,24 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
             }
         }),
     );
-    panel = panel.child(area);
+    panel = panel.child(
+        area.on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|s, _, _, _| {
+                if let Some(r) = s.hosted_item_mut() {
+                    r.files.dragging = false;
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|s, _, _, _| {
+                if let Some(r) = s.hosted_item_mut() {
+                    r.files.dragging = false;
+                }
+            }),
+        ),
+    );
     if let Some((i, thread)) = f
         .thread
         .and_then(|i| Some((i, r.discussion.data.threads.get(i)?)))
@@ -642,7 +659,7 @@ fn row(
                 .text_color(rgb(c.muted))
                 .text_right()
             };
-            let text = source::DisplayLine::fragment(&code.text, start..end, 0, tab);
+            let mut text = source::DisplayLine::fragment(&code.text, start..end, 0, tab);
             let sign = if start != 0 {
                 "↳".into()
             } else if code.sign == '@' || code.sign == '\\' {
@@ -650,8 +667,27 @@ fn row(
             } else {
                 code.sign.to_string()
             };
-            let snippet = code::styled(text, f, (i, index), start..end, bg, color, c);
+            let snippet = code::styled(&mut text, f, (i, index), start..end, bg, color, c);
+            let site = controls::code_site(&snippet, text, index);
+            let press = site.clone();
+            let released = site.clone();
             let code_text = div()
+                .debug_selector(move || format!("hosted-text-{n}"))
+                .h_full()
+                .flex()
+                .items_center()
+                .cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        s.focus.focus(w, cx);
+                        if let Some(r) = s.hosted_item_mut() {
+                            r.files.press(n, press(e.position.x), e);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .min_w_0()
@@ -669,7 +705,7 @@ fn row(
             .h_full()
             .min_w_0()
             .rounded_none()
-            .flex_1()
+            .flex_shrink_0()
             .px_0()
             .gap_0()
             .aria_selected(chosen)
@@ -681,8 +717,7 @@ fn row(
                     .text_center()
                     .w(px(24.))
                     .text_color(rgb(if color == c.bg { c.muted } else { color })),
-            )
-            .child(code_text);
+            );
             let group = SharedString::from(format!("line-group-{n}"));
             let anchor = file.anchor(index).filter(|_| {
                 start == 0 && r.detail.as_ref().is_some_and(|d| d.summary.state.open())
@@ -727,8 +762,29 @@ fn row(
                 .border_l_2()
                 .border_color(rgb(if chosen { c.accent } else { bg }))
                 .pr_2()
+                .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                    if e.dragging()
+                        && let Some(r) = s.hosted_item_mut()
+                        && r.files.dragging
+                        && r.files.drag(n, site(e.position.x))
+                    {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |s, e: &MouseUpEvent, _, cx| {
+                        if let Some(r) = s.hosted_item_mut()
+                            && r.files.dragging
+                            && r.files.drag(n, released(e.position.x))
+                        {
+                            cx.notify();
+                        }
+                    }),
+                )
                 .child(gutter)
                 .child(clickable)
+                .child(code_text)
                 .child(
                     command(("copy-code", n), F::CopyLine(n), "Copy line", c, cx)
                         .h_full()

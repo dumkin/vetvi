@@ -1,6 +1,6 @@
 use super::*;
 use continuous::Scope;
-use std::{ops::Range, rc::Rc};
+use std::ops::Range;
 
 impl Vetvi {
     pub(super) fn continuous_view(&self, width: f32, c: Paint, cx: &Context<Self>) -> Div {
@@ -492,23 +492,7 @@ impl Vetvi {
         } else {
             (base, None)
         };
-        // Only painted rows receive events. Use the shaped glyph positions
-        // so the pointer, pan offset, tabs and Unicode all agree with Copy.
-        let layout = text.layout().clone();
-        let site = Rc::new(move |x| {
-            let position = point(x, layout.bounds().center().y);
-            let shown = if x <= layout.bounds().left() {
-                0
-            } else {
-                layout
-                    .index_for_position(position)
-                    .unwrap_or_else(|end| end)
-            };
-            source::Site {
-                row: offset - 1,
-                byte: rendered.original(shown),
-            }
-        });
+        let site = controls::code_site(&text, rendered, offset - 1);
         let press = site.clone();
         let released = site.clone();
         base.bg(rgb(background))

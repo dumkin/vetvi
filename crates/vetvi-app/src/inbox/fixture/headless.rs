@@ -6,6 +6,44 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn dragging_code_copies_source_without_gutters_threads_or_wraps(cx: &mut TestAppContext) {
+    use gpui::{MouseButton::Left, point};
+    let mut ui = Screen::new(cx, 1290.);
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    let a = ui.cx.debug_bounds("hosted-text-2").unwrap();
+    let b = ui.cx.debug_bounds("hosted-text-5").unwrap();
+    let start = point(a.left() + px(0.1), a.center().y);
+    let end = point(b.right() - px(2.), b.center().y);
+    ui.cx.simulate_mouse_down(start, Left, Default::default());
+    ui.flush();
+    ui.cx.simulate_mouse_move(end, Left, Default::default());
+    ui.cx.simulate_mouse_up(end, Left, Default::default());
+    ui.flush();
+    ui.cx.simulate_keystrokes("ctrl-c");
+    let value = cx.read_from_clipboard().unwrap().text().unwrap();
+    let expected = ui.read(|s| {
+        let f = &s.hosted_item().unwrap().files;
+        assert!(!f.dragging);
+        f.items[0].lines[1..=4]
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    assert_eq!(value, expected);
+    ui.cx.simulate_keystrokes("ctrl-a ctrl-c");
+    let all = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(all.starts_with(&expected) && all.ends_with("fn refresh(&mut self) {"));
+    ui.cx.simulate_keystrokes("escape");
+    ui.read(|s| {
+        let r = s.hosted_item().unwrap();
+        assert_eq!(r.section, Section::Files);
+        assert!(r.files.text.is_none());
+    });
+}
+
+#[gpui::test]
 fn search_can_jump_into_a_folded_file_and_select_original_spans(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 980.);
     ui.click("review-open-0");

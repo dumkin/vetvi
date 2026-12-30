@@ -135,6 +135,7 @@ impl Vetvi {
                 if i >= f.items.len() {
                     return;
                 }
+                f.clear_text();
                 if !f.collapsed.remove(&i) {
                     f.collapsed.insert(i);
                 }
@@ -256,7 +257,18 @@ impl Vetvi {
             return true;
         }
         if ctrl && key == "c" {
-            self.review_file_action(FileAction::CopyLine(f.selection), w, cx);
+            if let Some(text) = f.copy_selection() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            } else {
+                self.review_file_action(FileAction::CopyLine(f.selection), w, cx);
+            }
+            return true;
+        }
+        if ctrl && key == "a" {
+            if let Some(r) = self.hosted_item_mut() {
+                r.files.select_file_text();
+                cx.notify();
+            }
             return true;
         }
         if ctrl && key == "f" && m.shift || key == "/" {
@@ -280,6 +292,13 @@ impl Vetvi {
                     && let Some(anchor) = f.items[*file].anchor(*line)
                 {
                     self.feedback_action(Feedback::Begin(Target::Inline(anchor)), w, cx);
+                }
+                return true;
+            }
+            "escape" if f.text.is_some_and(|(_, sel)| sel.anchor != sel.head) => {
+                if let Some(r) = self.hosted_item_mut() {
+                    r.files.clear_text();
+                    cx.notify();
                 }
                 return true;
             }

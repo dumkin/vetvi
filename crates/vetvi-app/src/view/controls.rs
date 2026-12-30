@@ -9,6 +9,30 @@ pub(super) const BADGE_EDGE: u32 = 0x513914;
 pub(super) const CONTROL_HEIGHT: f32 = 28.;
 const PANEL_RADIUS: f32 = 9.;
 
+/// Hit testing must use the painted glyphs. A monospace width estimate
+/// cannot recover source columns after tab expansion, wrapping or emoji.
+pub(super) fn code_site(
+    text: &StyledText,
+    rendered: source::DisplayLine,
+    row: usize,
+) -> std::rc::Rc<impl Fn(Pixels) -> source::Site + use<>> {
+    let layout = text.layout().clone();
+    std::rc::Rc::new(move |x| {
+        let position = point(x, layout.bounds().center().y);
+        let shown = if x <= layout.bounds().left() {
+            0
+        } else {
+            layout
+                .index_for_position(position)
+                .unwrap_or_else(|end| end)
+        };
+        source::Site {
+            row,
+            byte: rendered.original(shown),
+        }
+    })
+}
+
 #[derive(Copy, Clone)]
 pub(super) struct Paint {
     pub(super) hints: bool,

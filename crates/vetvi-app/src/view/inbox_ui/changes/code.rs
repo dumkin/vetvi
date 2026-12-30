@@ -5,7 +5,7 @@ use std::ops::Range;
 /// Syntax spans and changed words are source byte ranges. Split the ranges
 /// before expanding tabs so each displayed byte gets exactly one style.
 pub(super) fn styled(
-    mut shown: source::DisplayLine,
+    shown: &mut source::DisplayLine,
     files: &Files,
     (file, line): (usize, usize),
     bytes: Range<usize>,
@@ -21,14 +21,16 @@ pub(super) fn styled(
         .as_ref()
         .map(|f| f.visible(file, line, bytes))
         .unwrap_or_default();
-    if spans.is_empty() && words.is_empty() && hits.is_empty() {
+    let selection = files.selected_bytes(file, line);
+    if spans.is_empty() && words.is_empty() && hits.is_empty() && selection.is_none() {
         return text;
     }
     let marks = c.patch_marks(bg, change);
     let ends = spans
         .iter()
         .map(|s| s.end as usize)
-        .chain(hits.iter().flat_map(|h| [h.bytes.start, h.bytes.end]));
+        .chain(hits.iter().flat_map(|h| [h.bytes.start, h.bytes.end]))
+        .chain(selection.iter().flat_map(|s| [s.start, s.end]));
     let boundaries = segments(ends, words);
     let mut highlights = Vec::with_capacity(boundaries.len());
     for range in boundaries {
@@ -45,7 +47,9 @@ pub(super) fn styled(
         let found = hits
             .get(index)
             .is_some_and(|h| h.bytes.contains(&range.start));
-        let background = if found {
+        let background = if selection.as_ref().is_some_and(|s| s.contains(&range.start)) {
+            Some(tint(bg, c.link, 46))
+        } else if found {
             Some(if current == Some(index) {
                 marks.selected
             } else {

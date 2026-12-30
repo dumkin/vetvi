@@ -7,6 +7,7 @@ mod find;
 mod navigation;
 pub use find::Find;
 mod styles;
+mod text;
 mod threads;
 pub use styles::Styles;
 #[cfg(test)]
@@ -85,6 +86,8 @@ pub struct Files {
     pub collapsed: HashSet<usize>,
     pub rows: Vec<FileRow>,
     pub selection: usize,
+    pub text: Option<(usize, source::Selection)>,
+    pub dragging: bool,
     pub thread: Option<usize>,
     pub threads: Vec<usize>,
     thread_rows: Vec<usize>,
@@ -288,6 +291,7 @@ impl Files {
         if row >= self.rows.len() {
             return;
         }
+        self.clear_text();
         self.selection = row;
         self.code.scroll_to_item(row, strategy);
         self.reveal_file();
