@@ -138,6 +138,12 @@ pub struct File {
 }
 
 impl File {
+    /// Stable identity across revisions. Display names may be escaped or
+    /// shortened, so they are never safe keys for comparing two file lists.
+    pub fn path_id(&self) -> [u8; 32] {
+        Sha256::digest(self.new_path.as_bytes()).into()
+    }
+
     pub fn anchor(&self, index: usize) -> Option<Anchor> {
         let line = self.lines.get(index)?;
         (line.new.is_some() || line.old.is_some()).then(|| Anchor {
@@ -343,10 +349,14 @@ fn parse_file(provider: Provider, v: &Value, budget: &mut usize) -> Result<File>
         change.label(),
         patch,
         notice.unwrap_or_default(),
+        v["sha"].as_str().unwrap_or_default(),
+        v["a_mode"].as_str().unwrap_or_default(),
+        v["b_mode"].as_str().unwrap_or_default(),
     ] {
         hash.update((field.len() as u64).to_le_bytes());
         hash.update(field.as_bytes());
     }
+    hash.update([u8::from(v["generated_file"] == true)]);
     Ok(File {
         id: hash.finalize().into(),
         old_path: old_path.to_owned(),

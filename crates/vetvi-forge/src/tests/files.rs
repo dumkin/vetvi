@@ -3,6 +3,34 @@ use super::*;
 const DIFF: &str = "@@ -5,2 +5,3 @@ foo\n context\n-old\n+new\n+more\n\\ No newline at end of file\n@@ -10 +11 @@\n-a\n+b";
 
 #[test]
+fn patch_identity_includes_blob_and_mode_changes_but_path_identity_does_not() -> Result<()> {
+    for provider in [Provider::GitHub, Provider::GitLab] {
+        let (script, session, project) = Script::session(provider);
+        let ticket = project.ticket(Kind::Request, 17).unwrap();
+        let mut row = json!({"filename":"run","new_path":"run","diff":DIFF,"patch":DIFF});
+        let mut files = vec![row.clone()];
+        match provider {
+            Provider::GitHub => row["sha"] = json!("1".repeat(40)),
+            Provider::GitLab => row["b_mode"] = json!("100755"),
+        }
+        files.push(row);
+        for ch in ["a", "b"] {
+            let path = format!("{}{ch}", "d".repeat(1030));
+            files.push(json!({"filename":path,"new_path":path,"diff":DIFF,"patch":DIFF}));
+        }
+        script.reply(json!(files));
+        script.reply(detail(provider));
+        let page = session.files(&ticket, &revision(provider), 1)?;
+        let f = page.items;
+        assert_ne!(f[0].id, f[1].id);
+        assert_eq!(f[0].path_id(), f[1].path_id());
+        assert_eq!(f[2].path, f[3].path);
+        assert_ne!(f[2].path_id(), f[3].path_id());
+    }
+    Ok(())
+}
+
+#[test]
 fn preserves_real_paths_and_coordinates_across_hunks_and_renames() -> Result<()> {
     for provider in [Provider::GitHub, Provider::GitLab] {
         let (script, session, project) = Script::session(provider);
