@@ -10,6 +10,7 @@ mod drafts;
 mod explorer;
 mod external;
 mod file_history;
+mod forge;
 mod health;
 mod inspector;
 mod instance;

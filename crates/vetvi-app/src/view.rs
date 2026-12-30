@@ -23,6 +23,7 @@ mod patch_search;
 pub(crate) mod pictures;
 mod projects;
 mod rebase;
+mod request;
 mod returning;
 pub(crate) use returning::Excerpt;
 mod resize;
@@ -1663,6 +1664,7 @@ impl Vetvi {
             .gap_3();
         let mut ok = "Continue";
         let mut accept = true;
+        let request_title;
         let title = match m {
             Menu::Quit(..) => "Quit with unsaved changes?",
             Menu::Forget(_) => "Forget repository?",
@@ -1679,6 +1681,10 @@ impl Vetvi {
             Menu::Conflict => "Resolve conflict",
             Menu::DiscardResolution => "Discard unsaved resolution?",
             Menu::Notice(title, _) => title.as_str(),
+            Menu::Request(card) => {
+                request_title = card.label();
+                &request_title
+            }
         };
         box_ui = box_ui.aria_label(title.to_owned()).child(
             line()
@@ -1763,6 +1769,14 @@ impl Vetvi {
                             .child(Input::new(f)),
                     );
                 }
+                if *command == forge::COMMAND {
+                    accept = false;
+                    box_ui = box_ui.child(request::form(self, c, cx));
+                }
+            }
+            Menu::Request(card) => {
+                accept = false;
+                box_ui = box_ui.child(request::preview(self, card, height, c, cx));
             }
             Menu::List(title) => {
                 accept = false;

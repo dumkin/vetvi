@@ -95,6 +95,7 @@ pub enum Menu {
     Conflict,
     DiscardResolution,
     Notice(String, String),
+    Request(Box<forge::Card>),
 }
 
 /// Resolve the highlighted ref once. In particular, a remote write must use
@@ -374,6 +375,11 @@ impl Vetvi {
                     s.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 }
+                if matches!(e, InputEvent::Change)
+                    && matches!(s.menu, Some(Menu::Form(forge::COMMAND, _)))
+                {
+                    cx.notify();
+                }
             })
             .detach();
         }
@@ -545,6 +551,20 @@ impl Vetvi {
                 )
             }
             Some(Menu::RebaseMessage(k)) => self.set_step_message(k, w, cx),
+            Some(Menu::Form(forge::COMMAND, _)) => {
+                if let Some(link) = v.first() {
+                    self.preview_request(link, w, cx);
+                }
+            }
+            Some(Menu::Request(card)) => {
+                if let Some(review) = card.review(&self.t.key).cloned() {
+                    self.dismiss(w, cx);
+                    self.remember_visit();
+                    self.review(review, w, cx);
+                } else if card.result.is_some() {
+                    self.dismiss(w, cx);
+                }
+            }
             Some(Menu::Form(k, _)) => {
                 let k = *k;
                 self.dismiss(w, cx);
@@ -2544,6 +2564,7 @@ impl Vetvi {
                 &[
                     "Compare branch",
                     "Compare trees",
+                    forge::COMMAND,
                     "Compare with parent",
                     "Before push",
                     "All tracked changes",
@@ -2575,6 +2596,7 @@ impl Vetvi {
                 w,
                 cx,
             ),
+            forge::COMMAND => prompt(self, vec![("Public request URL", blank)]),
             "Compare branch" => prompt(
                 self,
                 vec![

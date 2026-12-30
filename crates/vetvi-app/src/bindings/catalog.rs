@@ -353,6 +353,7 @@ pub const CATALOG: &[Command] = &[
     command("graph.compare", "Compare", REPO, "mod+shift+v"),
     command("graph.compare_trees", "Compare trees", REPO, ""),
     command("graph.compare_branch", "Compare branch", REPO, ""),
+    command("graph.review_request", crate::forge::COMMAND, REPO, ""),
     command("graph.compare_commits", "Compare commits", REPO, ""),
     command("graph.compare_parent", "Compare with parent", REPO, ""),
     command("graph.swap", "Swap sides", REPO, "shift+v"),

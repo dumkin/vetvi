@@ -45,6 +45,14 @@ Review the repository path, Git directory and shared directory before trusting a
 
 ![Side-by-side diff with hunk actions and staged and unstaged files](docs/screenshots/review.png)
 
+## Review a public pull or merge request
+
+In a local clone, choose **Compare → GitHub pull request or GitLab merge request**. Paste a public request link from github.com or gitlab.com and select **Load preview**. This sends the project path and request number to the host's public API without an account or access token. Vetvi does not send local repository data or follow redirects.
+
+Check the title, author, source and target. Click a short commit ID to copy it. **Open local diff** uses the exact commits in the preview. For [GitHub](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request), Vetvi finds the merge base of the two branch tips. For [GitLab](https://docs.gitlab.com/api/merge_requests/), it compares the latest diff base and head. If an object is missing, fetch the corresponding history from a trusted source and open the link again.
+
+The preview is read-only. It does not switch branches, fetch missing objects, post comments or submit approvals. Private requests and self-managed hosts are outside this preview.
+
 ## Compare images
 
 Open an image in the file inspector. Choose **Side by side** to see both versions, drag the **Wipe** divider, adjust **Overlay** opacity or use **Difference** to highlight changed pixels. **Shift+Z** zooms to the changes. **Z** shows actual pixels and **0** fits the view. Zoom and pan stay in sync.
@@ -129,7 +137,7 @@ Local profile files contain trusted paths, repository names, commit metadata, dr
 
 If a file moved back after staging, open **Logs → Diagnostics** in the affected checkout (Ctrl+Shift+L or ⌘+Shift+L opens Logs). Press F5, filter by `Stage` and review the entries before choosing **Copy report**. Vetvi keeps this [diagnostic report](docs/diagnostics.md) locally. It excludes paths, command arguments and command output. Nothing is sent automatically.
 
-Large history walks, especially without a Git commit-graph, can take seconds. A cached page is marked during verification. A patch preview may be limited by size, binary data or encoding. Review the full changes before publishing. Pull request integrations are outside this version.
+Large history walks, especially without a Git commit-graph, can take seconds. A cached page is marked during verification. A patch preview may be limited by size, binary data or encoding. Review the full changes before publishing.
 
 See the [test guide](docs/testing.md), [changelog](CHANGELOG.md), [design](DESIGN.md), [artwork](assets/brand/README.md) and [contribution guide](CONTRIBUTING.md).
 

@@ -315,7 +315,7 @@ impl Vetvi {
                         && !m.alt
                         && matches!(
                             self.menu,
-                            Some(Menu::Confirm { .. } | Menu::FetchGroup(_))
+                            Some(Menu::Confirm { .. } | Menu::FetchGroup(_) | Menu::Request(_))
                         ) =>
                 {
                     self.scroll_dialog(if k == "pagedown" { 18 } else { -18 });
@@ -329,7 +329,12 @@ impl Vetvi {
                     if (ctrl && !shift && !m.alt && !matches!(self.menu, Some(Menu::Conflict)))
                         || matches!(
                             self.menu,
-                            Some(Menu::List(_) | Menu::Form(..) | Menu::Notice(..))
+                            Some(
+                                Menu::List(_)
+                                    | Menu::Form(..)
+                                    | Menu::Notice(..)
+                                    | Menu::Request(_)
+                            )
                         ) =>
                 {
                     self.submit(w, cx)
