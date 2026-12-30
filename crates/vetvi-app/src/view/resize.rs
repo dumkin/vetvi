@@ -32,47 +32,40 @@ impl Render for Resize {
     }
 }
 
-impl Vetvi {
-    fn inspector_delta(&self) -> f32 {
-        if self.t.viewing || self.t.opening_excerpt().is_some() {
-            self.diff_inspector
-        } else {
-            self.inspector
-        }
-    }
+// The reader borrows the navigator's space for code. Fit the inspector
+// once, reserving enough room to restore the navigator on return.
+fn fit_panels(width: f32, side: Option<f32>, inspector: Option<f32>, reading: bool) -> (f32, f32) {
+    let right = inspector.map_or(0., |delta| {
+        Edge::Right.clamp(
+            Edge::Right.default_width(width) + delta,
+            width,
+            if side.is_some() { TREE } else { 0. },
+        )
+    });
+    let left = side.filter(|_| !reading).map_or(0., |delta| {
+        Edge::Left.clamp(Edge::Left.default_width(width) + delta, width, right)
+    });
+    (left, right)
+}
 
+impl Vetvi {
     pub(crate) fn panel_sizes(&self, width: f32) -> (f32, f32) {
-        let mut left = 0.;
-        let mut right = 0.;
-        if self.nav_visible && !self.t.viewing && self.t.opening_excerpt().is_none() {
-            left = Edge::Left.clamp(
-                Edge::Left.default_width(width) + self.side,
-                width,
-                if self.info_visible { DETAILS } else { 0. },
-            );
-        }
-        if self.info_visible {
-            right = Edge::Right.clamp(
-                Edge::Right.default_width(width) + self.inspector_delta(),
-                width,
-                left,
-            );
-        }
-        (left, right)
+        fit_panels(
+            width,
+            self.nav_visible.then_some(self.side),
+            self.info_visible.then_some(self.inspector),
+            self.t.viewing || self.t.opening_excerpt().is_some(),
+        )
     }
     fn set_panel(&mut self, edge: Edge, delta: f32) {
         match edge {
             Edge::Left => self.side = delta,
-            Edge::Right if self.t.viewing || self.t.opening_excerpt().is_some() => {
-                self.diff_inspector = delta
-            }
             Edge::Right => self.inspector = delta,
         }
     }
     pub(crate) fn save_panels(&mut self) {
         self.save("side", self.side.to_string());
         self.save("inspector", self.inspector.to_string());
-        self.save("diff_inspector", self.diff_inspector.to_string());
         self.save("staging_split", self.staging_split.share.to_string());
     }
     pub(crate) fn step_panel(&mut self, sidebar: bool, delta: f32, w: &Window) {
@@ -89,7 +82,7 @@ impl Vetvi {
         } else if sidebar {
             base + self.side
         } else {
-            base + self.inspector_delta()
+            base + self.inspector
         };
         self.set_panel(edge, edge.clamp(current + delta, width, other) - base);
     }
@@ -284,6 +277,29 @@ impl Vetvi {
 #[cfg(test)]
 mod tests {
     use super::{DETAILS, Edge, GRIP, StagingSplit, TREE};
+
+    #[test]
+    fn inspector_keeps_its_edge_when_entering_and_leaving_the_reader() {
+        for width in [830., 1100., 1300., 1920.] {
+            for side in [None, Some(-30.), Some(100.), Some(410.)] {
+                for offset in [None, Some(-50.), Some(0.), Some(240.), Some(720.)] {
+                    let graph = super::fit_panels(width, side, offset, false);
+                    let diff = super::fit_panels(width, side, offset, true);
+                    assert_eq!(diff, (0., graph.1));
+                    assert!(graph.0 + graph.1 + super::CENTER <= width + 0.01);
+                    if offset.is_none() {
+                        assert_eq!(diff.1, 0.);
+                    }
+                }
+            }
+        }
+        let wide = super::fit_panels(1600., Some(240.), Some(436.), true);
+        assert_eq!(wide.1, 820.);
+        assert_eq!(
+            super::fit_panels(1600., Some(240.), Some(436.), false),
+            (430., 820.)
+        );
+    }
     #[test]
     fn staging_divider_preserves_both_sides_and_never_accumulates_pointer_deltas() {
         let mut split = StagingSplit::new("NaN");

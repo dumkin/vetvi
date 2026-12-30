@@ -2269,7 +2269,6 @@ impl Vetvi {
                 if k == "Reset layout" {
                     self.side = 0.;
                     self.inspector = 0.;
-                    self.diff_inspector = 0.;
                     self.staging_split = view::StagingSplit::new("");
                 } else {
                     self.step_panel(k.ends_with("sidebar"), d, w);
