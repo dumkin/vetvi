@@ -213,6 +213,37 @@ fn cherry_pick_revert_and_reset_modes() -> Result<()> {
 }
 
 #[test]
+fn native_merge_abort_immediately_after_save_and_stage() -> Result<()> {
+    if !isolated(Some("native_merge_abort_immediately_after_save_and_stage")) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("file", "base\n", "base");
+    r.git(&["switch", "-c", "peer"]);
+    r.commit("file", "other\n", "peer");
+    r.git(&["switch", "main"]);
+    r.commit("file", "ours\n", "ours");
+    let before = r.git(&["rev-parse", "HEAD"]);
+    assert!(run(r.root(), Merge("peer".into())).is_err());
+    run(
+        r.root(),
+        SaveConflict {
+            path: "file".into(),
+            original: conflict_bytes(r.root(), Path::new("file"))?,
+            contents: b"other\n".to_vec(),
+            stage: true,
+        },
+    )?;
+    // Do not run status or diff first. They refresh the stat cache
+    // and would hide a zero-mtime entry created by --cacheinfo.
+    r.git(&["merge", "--abort"]);
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(fs::read(r.root().join("file"))?, b"ours\n");
+    assert!(r.git(&["status", "--porcelain"]).is_empty());
+    Ok(())
+}
+
+#[test]
 fn save_and_stage_only_the_reviewed_conflict() -> Result<()> {
     if !isolated(Some("save_and_stage_only_the_reviewed_conflict")) {
         return Ok(());

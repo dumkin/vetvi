@@ -633,7 +633,21 @@ fn resolution_entry(
         raw == conflict::stages(git, path)?,
         "The conflict changed while preparing the resolution."
     );
-    Ok(Cmd::new(&["update-index", "--add", "--cacheinfo", mode, &oid]).arg(path))
+    // --cacheinfo alone stores zero stat data. Git's merge --abort then
+    // refuses even identical bytes until an incidental status or diff.
+    // Refresh in the same index transaction without adding any other path.
+    Ok(Cmd::new(&[
+        "update-index",
+        "-q",
+        "--unmerged",
+        "--ignore-submodules",
+        "--add",
+        "--cacheinfo",
+        mode,
+        &oid,
+    ])
+    .arg(path)
+    .arg("--refresh"))
 }
 
 fn resolution_mode(_git: &Git, stages: &[u8], _metadata: &fs::Metadata) -> Result<&'static str> {
