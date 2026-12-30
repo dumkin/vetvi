@@ -1381,7 +1381,7 @@ impl Vetvi {
                     }
                     RefKind::Tag => {
                         add("Tag details", Action::TagDetails(tags::Key::of(r)));
-                        add("Push tag…", Action::Run("Push tag"));
+                        add("Push tag…", Action::TagRemote(tags::Key::of(r)));
                         "Delete tag"
                     }
                     RefKind::Remote => "Delete remote branch",
@@ -1436,6 +1436,31 @@ mod tests {
             worktree: None,
             symbolic: None,
         }
+    }
+    #[test]
+    fn tag_push_selects_an_explicit_remote_for_the_exact_annotation() {
+        let mut t = fixture();
+        let tag = t.refs.iter_mut().find(|r| r.kind == RefKind::Tag).unwrap();
+        tag.raw_name = b"refs/tags/release/v1".to_vec();
+        tag.full_name = "refs/tags/release/v1".into();
+        tag.object_oid = "initial-tag".into();
+        let key = crate::tags::Key::of(tag);
+        t.remotes.push("team".into());
+        let options = t.tag_destinations(&key).unwrap();
+        assert_eq!(options.len(), 3);
+        for ((label, action), name) in options.into_iter().zip(&t.remotes) {
+            assert!(label.starts_with(name));
+            assert!(
+                matches!(action, crate::Action::Plan(Op::PushTag {remote, tag, expected})
+                 if remote == *name && tag == "release/v1" && expected == "initial-tag")
+            );
+        }
+        t.refs
+            .iter_mut()
+            .find(|r| r.kind == RefKind::Tag)
+            .unwrap()
+            .object_oid = "replaced".into();
+        assert!(t.tag_destinations(&key).is_err());
     }
     fn fixture() -> Tab {
         let mut t = Tab {

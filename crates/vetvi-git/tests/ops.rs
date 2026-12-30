@@ -326,13 +326,23 @@ fn remote_leases() -> Result<()> {
             sign: false,
         },
     )?;
-    run(
-        root,
-        PushTag {
-            remote: "origin".into(),
-            tag: "v1".into(),
-        },
-    )?;
+    let push_tag = |expected| PushTag {
+        remote: "origin".into(),
+        tag: "v1".into(),
+        expected,
+    };
+    let original_tag = repo.git(&["rev-parse", "refs/tags/v1"]);
+    repo.git(&["tag", "-a", "-f", "v1", "-m", "new annotation"]);
+    assert!(plan(root, push_tag(original_tag)).is_err());
+    let current_tag = repo.git(&["rev-parse", "refs/tags/v1"]);
+    run(root, push_tag(current_tag.clone()))?;
+    assert_eq!(
+        git(
+            &tmp.path().join("origin.git"),
+            &["rev-parse", "refs/tags/v1"]
+        ),
+        current_tag
+    );
     run(root, DeleteTag("v1".into()))?;
     assert!(
         !git(

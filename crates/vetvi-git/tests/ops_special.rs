@@ -84,11 +84,12 @@ fn ssh_sign_commit_amend_and_tag() -> Result<()> {
     let remote = tempfile::tempdir()?;
     git(remote.path(), &["init", "--bare"]);
     r.git(&["remote", "add", "origin", &path(remote.path())]);
+    let tag = r.git(&["rev-parse", "refs/tags/signed"]);
     run(PushTag {
         remote: "origin".into(),
         tag: "signed".into(),
+        expected: tag.clone(),
     })?;
-    let tag = r.git(&["rev-parse", "refs/tags/signed"]);
     run(DeleteTag("signed".into()))?;
     assert_eq!(git(remote.path(), &["tag", "--list"]), "signed");
     assert_eq!(git(remote.path(), &["rev-parse", "refs/tags/signed"]), tag);

@@ -62,6 +62,49 @@ impl Annotation {
 }
 
 impl Vetvi {
+    pub fn pick_tag_destination(
+        &mut self,
+        key: Option<Key>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.t.remotes.is_empty() {
+            self.message = "Add a remote before pushing a tag.".into();
+            return;
+        }
+        if let Some(key) = key {
+            match self.t.tag_destinations(&key) {
+                Ok(rows) => self.list("Push tag to remote", rows, w, cx),
+                Err(e) => self.message = e.to_string(),
+            }
+            return;
+        }
+        let mut tags: Vec<_> = self
+            .t
+            .refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Tag && r.symbolic.is_none())
+            .collect();
+        if tags.is_empty() {
+            self.message = "Create a tag before pushing one.".into();
+            return;
+        }
+        tags.sort_by(|a, b| by_version(&a.name, &b.name));
+        self.list(
+            "Choose a tag to push",
+            tags.into_iter()
+                .map(|r| {
+                    (
+                        format!("{}    {}", r.name, short(&r.oid)),
+                        Action::TagRemote(Key::of(r)),
+                    )
+                })
+                .collect(),
+            w,
+            cx,
+        );
+    }
+
     pub fn inspect_selected_tag(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = self.t.selected().filter(|r| r.kind == RefKind::Tag) {
             self.info_visible = true;
@@ -116,6 +159,34 @@ impl Vetvi {
                 }
             },
         );
+    }
+}
+
+impl Tab {
+    pub fn tag_destinations(&self, key: &Key) -> Result<Vec<(String, Action)>> {
+        let r = self
+            .refs
+            .iter()
+            .find(|r| key.matches(r))
+            .context("The tag changed. Select it again.")?;
+        anyhow::ensure!(
+            r.symbolic.is_none() && r.raw_name == format!("refs/tags/{}", r.name).as_bytes(),
+            "This tag needs to be pushed from the command line."
+        );
+        Ok(self
+            .remotes
+            .iter()
+            .map(|remote| {
+                (
+                    format!("{remote}    ←    {}    {}", r.name, short(&r.object_oid)),
+                    Action::Plan(Op::PushTag {
+                        remote: remote.clone(),
+                        tag: r.name.clone(),
+                        expected: r.object_oid.clone(),
+                    }),
+                )
+            })
+            .collect())
     }
 }
 

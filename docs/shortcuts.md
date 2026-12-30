@@ -33,6 +33,7 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 ## Browse and review
 
 - **/** in the sidebar filters local branches, remote branches and tags by name. Use **Up** and **Down** to highlight a match and **Enter** to locate it. **Esc** or the clear button restores the folders. The filter leaves the graph unchanged.
+- **Tags** lists higher version numbers first. Select an annotated tag to see the tagger, date and subject above the commit. Open **Tag details** for the full message. Lightweight tags show the target date. **Push tag** lists the configured remotes so you can pick the destination for that specific tag.
 - **Ctrl+B** finds a branch across the repository. **Enter** runs the action shown next to it. **Open** goes to the worktree using the branch, **Checkout** switches branches in your current worktree and **Locate** jumps to the tip in the graph. **Shift+Enter** always locates the tip without switching.
 - In the branches pane, **Enter** locates a branch and **Ctrl+Enter** opens its worktree or requests checkout. **Space** changes visibility, **S** solos, **Shift+S** stops soloing and **Shift+A** shows all.
 - Use **Alt+1** and the arrows to highlight a branch. **F2** selects the new name for editing, **Ctrl+C** copies the tip ID and **Ctrl+Shift+B** starts a branch at that tip. These commands follow the highlighted row even before you press Enter. The command palette ranks exact titles first, so typing **Delete branch** selects the local action.

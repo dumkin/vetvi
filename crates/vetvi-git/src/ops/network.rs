@@ -279,9 +279,14 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
                 ("Overwrite", s.oid()?.to_owned())
             }
         }
-        Operation::PushTag { .. } => {
+        Operation::PushTag { expected, .. } => {
             ensure!(old.is_none(), "The remote tag already exists.");
-            ("Publish tag", git.text(&["rev-parse", "--verify", &dest])?)
+            let source = git.text(&["show-ref", "--hash", "--verify", &dest])?;
+            ensure!(
+                source == *expected,
+                "The local tag changed. Review it again before pushing."
+            );
+            ("Publish tag", source)
         }
         _ => {
             let head = match op {
@@ -509,6 +514,7 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
         | PushTag {
             remote,
             tag: branch,
+            ..
         } => push(git, remote, branch, op, s)?,
         LfsPull(remote) => {
             endpoint(git, remote, false)?;

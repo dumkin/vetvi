@@ -165,6 +165,8 @@ pub enum Operation {
     PushTag {
         remote: String,
         tag: String,
+        /// Exact tag object selected by the user, including the annotation.
+        expected: String,
     },
     PushWithLease {
         remote: String,

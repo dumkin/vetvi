@@ -19,6 +19,7 @@ pub enum Action {
     Close(PathBuf),
     Ref(usize),
     TagDetails(tags::Key),
+    TagRemote(tags::Key),
     FindBranch(navigation::BranchChoice),
     LocateBranch(usize),
     Checkout(usize),
@@ -64,6 +65,7 @@ impl Action {
             Self::Plan(op) => !matches!(op, Op::Clone { .. } | Op::Init { .. }),
             Self::Stash(_, _, stash::Verb::Inspect) => false,
             Self::Checkout(_)
+            | Self::TagRemote(_)
             | Self::Stash(..)
             | Self::Review(Review::Push { .. } | Review::Worktree(_)) => true,
             _ => false,
@@ -309,10 +311,7 @@ impl Vetvi {
         let initial = usize::from(
             matches!(
                 self.menu,
-                Some(Menu::Form(
-                    "Rename branch" | "Rename remote" | "Push tag",
-                    _
-                ))
+                Some(Menu::Form("Rename branch" | "Rename remote", _))
             ) && fields.len() >= 2
                 && !fields[0].1.is_empty(),
         );
@@ -617,10 +616,6 @@ impl Vetvi {
                 target: a1,
                 message: (k != "Create tag").then_some(a2),
                 sign: k == "Signed tag",
-            },
-            "Push tag" => Op::PushTag {
-                remote: a0,
-                tag: a1,
             },
             "Add worktree" => Op::AddWorktree {
                 path: a0.into(),
@@ -1427,6 +1422,7 @@ impl Vetvi {
         match a {
             Action::Visit(pick) => self.travel(pick, w, cx),
             Action::TagDetails(key) => self.tag_details(key, true, w, cx),
+            Action::TagRemote(key) => self.pick_tag_destination(Some(key), w, cx),
             Action::InspectTree(path) => self.inspect_tree(path, w, cx),
             Action::Stash(index, oid, verb) => self.stash_action(index, oid, verb, w, cx),
             Action::Resume(value) => {
@@ -1818,10 +1814,6 @@ impl Vetvi {
         } else {
             String::new()
         };
-        let tag = reference
-            .filter(|r| r.kind == RefKind::Tag)
-            .map(|r| r.name.clone())
-            .unwrap_or_default();
         let target = reference
             .map(|r| r.full_name.clone())
             .unwrap_or_else(|| oid.clone());
@@ -2694,7 +2686,13 @@ impl Vetvi {
                     ("Message", blank),
                 ],
             ),
-            "Push tag" => prompt(self, vec![("Remote", remote), ("Tag", tag)]),
+            "Push tag" => self.pick_tag_destination(
+                reference
+                    .filter(|r| r.kind == RefKind::Tag)
+                    .map(tags::Key::of),
+                w,
+                cx,
+            ),
             "Add worktree" => prompt(
                 self,
                 vec![
