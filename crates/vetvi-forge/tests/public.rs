@@ -10,6 +10,15 @@ fn read_project(provider: Provider, path: &str) -> Result<()> {
         ensure!(!page.items.is_empty(), "Expected some open items in {path}");
         let detail = session.detail(&page.items[0].ticket)?;
         ensure!(detail.summary.ticket == page.items[0].ticket);
+        if let Some(expected) = detail.revision.as_ref() {
+            let diff = session.files(&detail.summary.ticket, expected, 1)?;
+            eprintln!(
+                "{} files, {} lines, {} notices",
+                diff.items.len(),
+                diff.items.iter().map(|f| f.lines.len()).sum::<usize>(),
+                diff.items.iter().filter(|f| f.notice.is_some()).count()
+            );
+        }
         eprintln!(
             "{} {} · {} visible · {} · updates available {}",
             provider.name(),

@@ -1,0 +1,328 @@
+//! A hosted path is an opaque API key. Its display text never becomes a local
+//! path, a Git argument, or the address of a review comment.
+use crate::{Detail, Kind, Page, Provider, Revision, Session, Ticket};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+const FILES: usize = 40;
+const LINES_PER_PAGE: usize = 48_000;
+const LINES_PER_FILE: usize = 16_000;
+const INCOMPLETE: &str =
+    "Some changes were omitted. Open a local comparison or the host for the complete diff.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Added,
+    Deleted,
+    Modified,
+    Renamed,
+    Copied,
+}
+
+impl Change {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Added => "Added",
+            Self::Deleted => "Deleted",
+            Self::Modified => "Modified",
+            Self::Renamed => "Renamed",
+            Self::Copied => "Copied",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub sign: char,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Anchor {
+    pub(crate) old_path: String,
+    pub(crate) new_path: String,
+    pub(crate) old: Option<u32>,
+    pub(crate) new: Option<u32>,
+}
+
+impl Anchor {
+    pub fn old(&self) -> Option<u32> {
+        self.old
+    }
+    pub fn new_line(&self) -> Option<u32> {
+        self.new
+    }
+    pub fn path(&self) -> String {
+        display_path(&self.new_path)
+    }
+    pub fn label(&self) -> String {
+        let sign = if self.new.is_some() { "" } else { "−" };
+        format!(
+            "{}:{sign}{}",
+            self.path(),
+            self.new.or(self.old).unwrap_or_default()
+        )
+    }
+
+    pub fn matches(&self, file: &File, line: &Line) -> bool {
+        self.new_path == file.new_path
+            && self.old_path == file.old_path
+            && self.new == line.new
+            && self.old == line.old
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct File {
+    pub id: [u8; 32],
+    old_path: String,
+    new_path: String,
+    pub path: String,
+    pub previous: Option<String>,
+    pub change: Change,
+    pub lines: Vec<Line>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    pub generated: bool,
+    pub notice: Option<&'static str>,
+}
+
+impl File {
+    pub fn anchor(&self, index: usize) -> Option<Anchor> {
+        let line = self.lines.get(index)?;
+        (line.new.is_some() || line.old.is_some()).then(|| Anchor {
+            old_path: self.old_path.clone(),
+            new_path: self.new_path.clone(),
+            old: line.old,
+            new: line.new,
+        })
+    }
+}
+
+pub(crate) fn display_path(name: &str) -> String {
+    let mut text = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if i == 1024 {
+            text.push('…');
+            break;
+        }
+        if c.is_control()
+            || matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
+impl Session {
+    pub(crate) fn verify_revision(&self, ticket: &Ticket, expected: &Revision) -> Result<Detail> {
+        let latest = self.detail(ticket)?;
+        ensure!(
+            latest.revision.as_ref() == Some(expected),
+            "The request changed. Refresh and review the latest revision before continuing."
+        );
+        Ok(latest)
+    }
+
+    pub fn files(&self, ticket: &Ticket, expected: &Revision, page: u32) -> Result<Page<File>> {
+        self.check(ticket.project())?;
+        ensure!(
+            ticket.kind() == Kind::Request && (1..=1000).contains(&page),
+            "Invalid request or page."
+        );
+        let suffix = match self.provider() {
+            Provider::GitHub => "files",
+            Provider::GitLab => "diffs",
+        };
+        let reply = self.get(&format!(
+            "{}/{suffix}?per_page={FILES}&page={page}",
+            ticket.api()
+        ))?;
+        let list = reply
+            .json
+            .as_array()
+            .context("Expected a list of changed files.")?;
+        ensure!(
+            list.len() <= FILES && (!list.is_empty() || page == 1 && !reply.next),
+            "The host returned an incomplete list of files."
+        );
+        // Both APIs expose the latest version by number, not by revision. If a
+        // force push happened while reading a page, never append it to the old diff.
+        let latest = self.verify_revision(ticket, expected)?;
+        let mut budget = LINES_PER_PAGE;
+        let items = list
+            .iter()
+            .map(|v| parse_file(self.provider(), v, &mut budget))
+            .collect::<Result<_>>()?;
+        Ok(Page {
+            items,
+            more: reply.next,
+            total: latest.files,
+        })
+    }
+}
+
+fn parse_file(provider: Provider, v: &Value, budget: &mut usize) -> Result<File> {
+    let (name, previous, patch, change) = match provider {
+        Provider::GitHub => (
+            "filename",
+            "previous_filename",
+            "patch",
+            match v["status"].as_str() {
+                Some("renamed") => Change::Renamed,
+                Some("added") => Change::Added,
+                Some("removed") => Change::Deleted,
+                Some("copied") => Change::Copied,
+                _ => Change::Modified,
+            },
+        ),
+        Provider::GitLab => (
+            "new_path",
+            "old_path",
+            "diff",
+            if v["renamed_file"] == true {
+                Change::Renamed
+            } else if v["deleted_file"] == true {
+                Change::Deleted
+            } else if v["new_file"] == true {
+                Change::Added
+            } else {
+                Change::Modified
+            },
+        ),
+    };
+    let new_path = v[name].as_str().context("Missing file path.")?;
+    let old_path = v[previous].as_str().unwrap_or(new_path);
+    for path in [old_path, new_path] {
+        ensure!(
+            !path.is_empty() && path.len() <= 16_384 && !path.contains('\0'),
+            "Invalid file path in response."
+        );
+    }
+    let patch = v[patch].as_str().unwrap_or_default();
+    let mut lines = Vec::new();
+    let mut notice = if v["too_large"] == true {
+        Some("The host omitted this large patch.")
+    } else if v["collapsed"] == true && patch.is_empty() {
+        Some("The host collapsed this patch.")
+    } else if patch.is_empty() {
+        Some("No text diff supplied. This can be a binary file or a move without edits.")
+    } else if !parse_patch(patch, &mut lines, (*budget).min(LINES_PER_FILE)) {
+        Some(INCOMPLETE)
+    } else {
+        None
+    };
+    *budget -= lines.len();
+    let mut stat = |sign, key: &str| {
+        let n = lines.iter().filter(|l| l.sign == sign).count() as u64;
+        let real = v[key].as_u64();
+        if notice.is_none() && real.is_some_and(|r| r != n) {
+            notice = Some(INCOMPLETE);
+        }
+        real.or_else(|| notice.is_none().then_some(n))
+    };
+    let additions = stat('+', "additions");
+    let deletions = stat('-', "deletions");
+    let mut hash = Sha256::new();
+    for field in [
+        new_path,
+        old_path,
+        change.label(),
+        patch,
+        notice.unwrap_or_default(),
+    ] {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    Ok(File {
+        id: hash.finalize().into(),
+        old_path: old_path.to_owned(),
+        new_path: new_path.to_owned(),
+        path: display_path(new_path),
+        previous: (old_path != new_path).then(|| display_path(old_path)),
+        change,
+        additions,
+        deletions,
+        lines,
+        generated: v["generated_file"] == true,
+        notice,
+    })
+}
+
+// A hunk contains a pair of half-open line ranges. Never guess a comment
+// location after an invalid header or a count mismatch.
+#[derive(Default)]
+struct Hunk {
+    old: std::ops::Range<u32>,
+    new: std::ops::Range<u32>,
+}
+
+impl Hunk {
+    fn header(line: &str) -> Option<Self> {
+        fn side(text: &str) -> Option<std::ops::Range<u32>> {
+            let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+            let start = start.parse::<u32>().ok()?;
+            let count = count.parse::<u32>().ok()?;
+            if start == 0 && count != 0 {
+                return None;
+            }
+            Some(start..start.checked_add(count)?)
+        }
+        let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
+        let (new, _) = rest.split_once(" @@")?;
+        Some(Self {
+            old: side(old)?,
+            new: side(new)?,
+        })
+    }
+    fn complete(&self) -> bool {
+        self.old.is_empty() && self.new.is_empty()
+    }
+}
+
+fn parse_patch(patch: &str, lines: &mut Vec<Line>, limit: usize) -> bool {
+    let mut ranges = Hunk::default();
+    let mut complete = true;
+    for raw in patch.lines() {
+        if lines.len() >= limit {
+            return false;
+        }
+        let (sign, old, new, content) = match raw.as_bytes().first() {
+            Some(b'@') => {
+                let Some(hunk) = Hunk::header(raw) else {
+                    return false;
+                };
+                if !ranges.complete() {
+                    return false;
+                }
+                ranges = hunk;
+                ('@', None, None, raw)
+            }
+            Some(b'\\') => ('\\', None, None, raw),
+            Some(sign @ (b'-' | b'+' | b' ')) => {
+                let old = (*sign != b'+').then(|| ranges.old.next()).flatten();
+                let new = (*sign != b'-').then(|| ranges.new.next()).flatten();
+                if (*sign != b'+' && old.is_none()) || (*sign != b'-' && new.is_none()) {
+                    return false;
+                }
+                (*sign as char, old, new, &raw[1..])
+            }
+            _ => return false,
+        };
+        complete &= content.len() <= 8192;
+        let text = crate::client::clean(content, 8192);
+        lines.push(Line {
+            old,
+            new,
+            sign,
+            text,
+        });
+    }
+    complete && ranges.complete() && !lines.is_empty()
+}

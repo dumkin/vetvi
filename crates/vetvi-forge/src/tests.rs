@@ -8,6 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod files;
 mod queue;
 
 #[derive(Debug)]
