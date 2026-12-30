@@ -366,7 +366,7 @@ impl Vetvi {
         self.t.history.search = None;
         self.t.loading = true;
         self.t.undo_status = None;
-        self.t.recent_commits = Default::default();
+        let recent = std::mem::take(&mut self.t.recent_commits);
         self.t.recent_patches = Default::default();
         self.t.activate_pending = false;
         self.t.nav.loaded = 0;
@@ -442,7 +442,7 @@ impl Vetvi {
                 );
                 read::discover_trusted(&loc)
             },
-            |s, res, w, cx| {
+            move |s, res, w, cx| {
                 let switched = s.t.switched.take();
                 let repo = match res {
                     Ok(r) => {
@@ -471,9 +471,15 @@ impl Vetvi {
                     if switched.is_some_and(|v| {
                         repo.head.as_ref() == Some(&v.tip) && repo.branch.as_ref() == Some(&v.name)
                     }) {
-                        // The first click often already loaded the exact commit
-                        // that the second click checked out. Reuse only that
-                        // immutable entry, never a branch or working comparison.
+                        // Never expose cached entries until identity, HEAD and
+                        // the destination name agree with the completed switch.
+                        if let Some(old) = &s.t.repo
+                            && !old.shallow
+                            && !repo.shallow
+                            && let (Some(from), Some(to)) = (&old.head, &repo.head)
+                        {
+                            s.t.recent_commits = recent.checkout_tips(from, to);
+                        }
                         if let (Some(d), Some(c)) = (&s.t.detail, &s.t.comparison)
                             && repo.head.as_ref() == Some(&d.commit.oid)
                         {

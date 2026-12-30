@@ -81,6 +81,23 @@ impl RecentPatches {
 pub struct RecentCommits(VecDeque<Entry>);
 
 impl RecentCommits {
+    /// Retain only complete, fixed commit pairs for the two tips involved in
+    /// a verified local checkout. Ref names and patches never cross a reload.
+    pub fn checkout_tips(mut self, old: &str, new: &str) -> Self {
+        self.0.retain(|(d, c)| {
+            let Review::Commit { oid, parent } = &c.request else {
+                return false;
+            };
+            (oid == old || oid == new)
+                && c.to.as_ref() == Some(oid)
+                && d.commit
+                    .parents
+                    .get(*parent)
+                    .is_some_and(|id| c.from.as_ref() == Some(id))
+        });
+        self
+    }
+
     pub fn contains(&self, cmp: &Arc<Comparison>) -> bool {
         self.0.iter().any(|(_, other)| Arc::ptr_eq(other, cmp))
     }
@@ -178,6 +195,27 @@ mod tests {
             filters_disabled: false,
         };
         (detail, Arc::new(comparison))
+    }
+
+    #[test]
+    fn checkout_keeps_both_tips_but_never_a_different_parent_or_unrelated_commit() {
+        let mut recent = RecentCommits::default();
+        let [old, new, other, mismatch] = [(1, 0), (2, 0), (3, 0), (1, 1)].map(|(n, index)| {
+            let (mut detail, mut c) = sample(n);
+            let parent = "a".repeat(40);
+            detail.commit.parents = vec![parent.clone()];
+            let cmp = Arc::make_mut(&mut c);
+            cmp.from = Some(parent);
+            cmp.request = Review::Commit {
+                oid: detail.commit.oid.clone(),
+                parent: index,
+            };
+            recent.remember(&detail, &c);
+            c
+        });
+        let recent = recent.checkout_tips(old.to.as_ref().unwrap(), new.to.as_ref().unwrap());
+        assert!(recent.contains(&old) && recent.contains(&new));
+        assert!(!recent.contains(&other) && !recent.contains(&mismatch));
     }
 
     #[test]
