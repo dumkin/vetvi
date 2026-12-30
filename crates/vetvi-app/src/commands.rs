@@ -1112,13 +1112,6 @@ impl Vetvi {
                     }
                     self.close_resolution(w, cx);
                 }
-                if (index_only || matches!(op, Op::Partial { .. }))
-                    && self.t.working
-                    && self.t.viewing
-                    && matches!(self.t.focus, Focus::Diff | Focus::Files)
-                {
-                    self.t.after_index = AfterIndex::capture(&self.t, self.ignore, self.tree);
-                }
                 if matches!(op, Op::Init { .. }) {
                     self.open(self.destination.clone(), w, cx);
                     return;
@@ -1149,9 +1142,11 @@ impl Vetvi {
                     self.t.viewing = false;
                 }
                 self.t.picked.clear();
-                if self.t.working {
-                    self.t.viewing = false;
-                }
+                self.t.finish_working_preview(
+                    index_only || matches!(op, Op::Partial { .. }),
+                    self.ignore,
+                    self.tree,
+                );
             }
             Err(e) => {
                 // A write can fail because the file changed during confirmation.

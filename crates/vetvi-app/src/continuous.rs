@@ -488,6 +488,7 @@ impl Vetvi {
     }
 
     fn display_list(&mut self, mut list: List, w: &mut Window, cx: &mut Context<Self>) {
+        let refreshing = self.t.reader.continuous.is_some();
         self.leave_file_view();
         self.next_patch();
         self.t.clear_patch();
@@ -497,14 +498,16 @@ impl Vetvi {
         self.t.restore_cursor = None;
         self.t.explorer.clear_files();
         self.t.viewing = true;
-        self.t.focus = Focus::Diff;
         self.t.file = list.sections[list.current].file;
         self.t.show_file(self.tree);
         self.t.pan = 0;
         self.t.cursor = 0;
         list.pending = None;
         self.t.reader.continuous = Some(list);
-        self.focus.focus(w, cx);
+        if !refreshing {
+            self.t.focus = Focus::Diff;
+            self.focus.focus(w, cx);
+        }
         cx.notify();
     }
 
@@ -896,6 +899,22 @@ mod tests {
             let t = editing(false, page);
             assert!(t.patch_commands(false, false).is_empty());
         }
+    }
+
+    #[test]
+    fn finishing_an_index_write_resumes_the_open_reader_kind() {
+        for focus in [Focus::Diff, Focus::Files] {
+            let mut t = editing(false, Page::build(patch(EDIT), file(), false, true));
+            t.focus = focus;
+            t.finish_working_preview(true, false, false);
+            assert!(t.viewing && t.after_index.is_none());
+            assert_eq!(t.reader.continuous.take().unwrap().offset, 6);
+            t.finish_working_preview(true, false, false);
+            assert!(!t.viewing && t.after_index.is_some());
+        }
+        let mut t = editing(false, Page::build(patch(EDIT), file(), false, true));
+        t.finish_working_preview(false, false, false);
+        assert!(!t.viewing && t.after_index.is_none());
     }
 
     #[test]

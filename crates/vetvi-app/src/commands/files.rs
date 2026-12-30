@@ -170,6 +170,23 @@ impl FileTarget {
 }
 
 impl Tab {
+    /// A list reconciles every section against fresh status. Entering the
+    /// one-file resume path here would replace the list with the last edit.
+    pub(crate) fn finish_working_preview(&mut self, index_edit: bool, ignore: bool, tree: bool) {
+        if !self.working {
+            return;
+        }
+        if index_edit && self.viewing {
+            if self.reader.continuous.is_some() {
+                self.after_index = None;
+                return;
+            }
+            if matches!(self.focus, Focus::Diff | Focus::Files) {
+                self.after_index = AfterIndex::capture(self, ignore, tree);
+            }
+        }
+        self.viewing = false;
+    }
     /// A single click previews a file. Only an explicit second click or
     /// keyboard activation transfers the next shortcut to the patch.
     /// Return whether the reader needs to load a new file.
