@@ -160,7 +160,7 @@ fn parent_status_matches_git_for_detached_and_empty_submodules() {
             ],
         )
         .unwrap();
-        let carry = observe_checkout(&root, &config, true).unwrap();
+        let carry = observe_checkout(&root, &config).unwrap();
         assert_eq!(
             carry.raw.expect("checkout preflight").as_bstr(),
             full.as_bstr()

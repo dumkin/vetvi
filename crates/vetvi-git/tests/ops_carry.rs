@@ -123,6 +123,34 @@ fn checkout_carries_a_partial_index_a_move_and_nested_edits_through_undo_and_red
 }
 
 #[test]
+fn checkout_keeps_existing_child_edits_when_the_parent_list_is_empty() -> Result<()> {
+    if !isolated(Some(
+        "checkout_keeps_existing_child_edits_when_the_parent_list_is_empty",
+    )) {
+        return Ok(());
+    }
+    let child = Fixture::new();
+    child.commit("inside", "original", "original");
+    let r = Fixture::new();
+    let root = r.root();
+    r.git(&["submodule", "add", child.root().to_str().unwrap(), "module"]);
+    r.git(&["-C", "module", "switch", "--detach"]);
+    r.commit("branch", "topic", "topic");
+    r.git(&["branch", "topic"]);
+    r.commit("branch", "main", "main");
+    let file = root.join("module/inside");
+    fs::write(&file, "pending")?;
+    assert!(read::status(root)?.files.is_empty());
+    switch(&r)?;
+    assert_eq!(r.git(&["branch", "--show-current"]), "topic");
+    assert_eq!(fs::read(&file)?, b"pending");
+    ops::execute(ops::plan(root, Undo)?)?;
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    assert_eq!(fs::read(file)?, b"pending");
+    Ok(())
+}
+
+#[test]
 fn checkout_rejects_late_edits_and_checks_both_sides_of_a_move() -> Result<()> {
     if !isolated(Some(
         "checkout_rejects_late_edits_and_checks_both_sides_of_a_move",

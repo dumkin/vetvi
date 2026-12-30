@@ -306,11 +306,11 @@ impl Snapshot {
     ) -> Result<(Self, Option<DisplayStatus>)> {
         let switch = match (&inspection, op) {
             (
-                Inspection::Immediate { carry },
+                Inspection::Immediate { .. },
                 Operation::Checkout {
                     name, track: None, ..
                 },
-            ) => Some((name, carry.is_some())),
+            ) => Some(name),
             _ => None,
         };
         let (before, journal) = match inspection {
@@ -356,11 +356,11 @@ impl Snapshot {
                 git.read(INDEX)?
             };
             (dirs, Some([refs, config, index]))
-        } else if let Some((name, carry)) = switch {
+        } else if let Some(name) = switch {
             Git::existing_branch(name)?;
             let [dirs, refs, config] = git.read_batch([Git::DIRS, REFS, CONFIG])?;
             let dirs = git.parse_dirs(&dirs)?;
-            let index = match crate::read::native::observe_checkout(&git.root, &config, carry) {
+            let index = match crate::read::native::observe_checkout(&git.root, &config) {
                 Some(observation) => {
                     native = observation.raw;
                     observation.index
@@ -571,7 +571,7 @@ impl Snapshot {
         if undo::tracked(op) {
             s.evidence = undo::evidence(git, &s, &raw, &refs, &config, &index).ok();
         }
-        if let Some((name, _)) = switch
+        if let Some(name) = switch
             && native_status
             && let Some(tip) = s.evidence.as_ref().and_then(|proof| proof.local_tip(name))
         {

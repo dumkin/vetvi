@@ -347,8 +347,8 @@ pub(crate) fn observe_parent(root: &Path, config: &[u8], display: bool) -> Optio
 
 /// Only the initial checkpoint of a locked switch can use this observation.
 /// Git must still confirm the entire worktree, including nested edits.
-pub(crate) fn observe_checkout(root: &Path, config: &[u8], carry: bool) -> Option<Observation> {
-    collect(root, config, false, carry, |_| true)
+pub(crate) fn observe_checkout(root: &Path, config: &[u8]) -> Option<Observation> {
+    collect(root, config, false, true, |_| true)
 }
 
 /// The journal compares raw additions and deletions even after a write.

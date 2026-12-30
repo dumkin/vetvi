@@ -60,7 +60,9 @@ impl Direct {
                 head: status.head.clone(),
                 branch: status.branch.clone(),
                 staged_proof: Some(status.staged_proof?),
-                unstaged_proof: if local_checkout && !status.files.is_empty() {
+                // An empty parent list can still have edits inside an
+                // initialized submodule. Keep the empty list's proof too.
+                unstaged_proof: if local_checkout {
                     status.unstaged_proof
                 } else {
                     None

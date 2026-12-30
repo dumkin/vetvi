@@ -254,9 +254,9 @@ fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Resu
 }
 
 #[test]
-fn checkout_reads_children_once_before_switching_and_never_carries_a_nested_edit() -> Result<()> {
+fn checkout_checks_children_once_with_git_and_rejects_late_nested_edits() -> Result<()> {
     if !isolated(Some(
-        "checkout_reads_children_once_before_switching_and_never_carries_a_nested_edit",
+        "checkout_checks_children_once_with_git_and_rejects_late_nested_edits",
     )) {
         return Ok(());
     }
