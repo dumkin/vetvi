@@ -1,0 +1,193 @@
+use super::*;
+use crate::inbox::{Manage, Operation};
+use vetvi_forge::Detail;
+
+fn status(d: &Detail, c: Paint) -> (&'static str, u32) {
+    match d.summary.state {
+        State::Draft => return ("Draft", c.muted),
+        State::Merged => return ("Merged", c.link),
+        State::Closed => return ("Closed", c.muted),
+        State::Open => (),
+    }
+    match d.merge_status.as_str() {
+        "clean" | "mergeable" | "can_be_merged" => ("Mergeable", c.green),
+        "dirty" | "conflict" | "cannot_be_merged" => ("Merge conflicts", c.red),
+        "behind" | "need_rebase" => ("Update source branch", c.gold),
+        "blocked" => ("Merge blocked", c.gold),
+        "unstable" | "ci_must_pass" => ("Check CI", c.gold),
+        "discussions_not_resolved" => ("Unresolved discussions", c.gold),
+        "not_approved" | "requested_changes" => ("Review required", c.gold),
+        "ci_still_running" => ("CI running", c.link),
+        "preparing" | "checking" => ("Checking…", c.link),
+        _ => ("Merge status unavailable", c.muted),
+    }
+}
+
+impl Vetvi {
+    pub(super) fn item_controls(
+        &self,
+        r: &Reading,
+        detail: &Detail,
+        source: &Source,
+        c: Paint,
+        cx: &Context<Self>,
+    ) -> Div {
+        let ticket = &detail.summary.ticket;
+        let provider = ticket.provider();
+        let caption = provider.singular(ticket.kind()).to_lowercase();
+        let Some(login) = source.login.as_ref() else {
+            return div();
+        };
+        let Some(edition) = self.edition() else {
+            return div();
+        };
+        if self.paper().is_some_and(|p| p.pending.is_some())
+            || r.incoming.is_some()
+            || r.error.is_some()
+            || r.pending.is_some() && !r.probing
+        {
+            return div();
+        }
+        if let Some(panel) = &r.confirm {
+            let op = panel.operation;
+            let id = panel.id;
+            let title = format!("{} {} as @{login}?", op.verb(), ticket.label());
+            let target = if let (Some(rev), Operation::Merge) = (&detail.revision, op) {
+                format!(
+                    "{}  ·  {} ({}) → {}",
+                    source.space.project.path(),
+                    detail.summary.source,
+                    &rev.head[..8],
+                    detail.summary.target
+                )
+            } else {
+                format!(
+                    "{}  ·  {}",
+                    source.space.project.path(),
+                    detail.summary.title
+                )
+            };
+            let mut box_ = col()
+                .flex_shrink_0()
+                .gap_2()
+                .p_3()
+                .rounded(px(6.))
+                .bg(rgb(c.panel))
+                .border_1()
+                .border_color(rgb(c.edge))
+                .child(txt(title).font_weight(FontWeight::SEMIBOLD))
+                .child(div().text_color(rgb(c.muted)).child(target));
+            if op == Operation::Merge {
+                if let Some(error) = &panel.error {
+                    box_ = box_.child(div().text_color(rgb(c.gold)).child(error.clone()));
+                } else if panel.methods.is_empty() {
+                    box_ = box_.child(txt("Checking project settings…").text_color(rgb(c.muted)));
+                } else {
+                    let mut choices = line().flex_wrap().gap_1();
+                    for (i, &m) in panel.methods.iter().enumerate() {
+                        let label = m.label(provider);
+                        choices = choices.child(selected(
+                            panel.selected == Some(m),
+                            c,
+                            control(
+                                ("merge-method", i),
+                                Do::Manage(Manage::Choose(id, m)),
+                                label,
+                                c,
+                                cx,
+                            )
+                            .child(label),
+                        ));
+                    }
+                    box_ = box_.child(choices).child(
+                        div().text_size(px(12.)).text_color(rgb(c.muted)).child(
+                            "Repository rules apply, including branch cleanup after merging.",
+                        ),
+                    );
+                }
+            }
+            if self.paper().is_some_and(|p| {
+                !p.review.comments.is_empty() || !p.scratch.is_empty() || p.editor.is_some()
+            }) {
+                box_ = box_.child(
+                    div()
+                        .text_color(rgb(c.gold))
+                        .child("This action won’t send your review drafts."),
+                );
+            }
+            let mut actions = line().gap_2().justify_end().child(
+                control(
+                    "cancel-item-action",
+                    Do::Manage(Manage::Cancel(id)),
+                    "Cancel · Esc",
+                    c,
+                    cx,
+                )
+                .child("Cancel"),
+            );
+            if panel.ready() {
+                let label = format!("{} {}", op.verb(), ticket.label());
+                let color = if op == Operation::Close {
+                    c.red
+                } else {
+                    c.accent
+                };
+                actions = actions.child(
+                    control(
+                        "confirm-item-action",
+                        Do::Manage(Manage::Submit(id)),
+                        label.clone(),
+                        Paint {
+                            hover: tint(color, c.txt, 18),
+                            ..c
+                        },
+                        cx,
+                    )
+                    .bg(rgb(color))
+                    .text_color(rgb(c.bg))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .px_3()
+                    .child(label),
+                );
+            }
+            return box_.child(actions);
+        }
+        let mut row = line().gap_1().flex_wrap();
+        if ticket.kind() == Kind::Request {
+            let (hint, tone) = status(detail, c);
+            row = row.child(txt(hint).text_size(px(12.)).text_color(rgb(tone)));
+        }
+        row = row.child(fill());
+        for (op, id) in [
+            (Operation::Close, "close-item"),
+            (Operation::Reopen, "reopen-item"),
+            (Operation::Merge, "merge-item"),
+        ] {
+            if !op.allowed(detail) {
+                continue;
+            }
+            let label = if op == Operation::Merge {
+                "Merge…".to_owned()
+            } else {
+                format!("{} {caption}…", op.verb())
+            };
+            row = row.child(
+                control(
+                    id,
+                    Do::Manage(Manage::Start(op, Box::new(edition.clone()))),
+                    label.clone(),
+                    c,
+                    cx,
+                )
+                .when(op == Operation::Merge, |v| {
+                    v.text_color(rgb(c.green))
+                        .bg(rgb(tint(c.bg, c.green, 12)))
+                        .child(icon("git-merge"))
+                })
+                .when(op != Operation::Merge, |v| v.text_color(rgb(c.muted)))
+                .child(label),
+            );
+        }
+        row
+    }
+}

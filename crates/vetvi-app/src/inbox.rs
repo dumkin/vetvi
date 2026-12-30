@@ -10,7 +10,9 @@ mod files;
 #[cfg(all(test, any(debug_assertions, windows)))]
 mod fixture;
 mod links;
+mod manage;
 pub use feedback::{Feedback, Paper, Target};
+pub use manage::{Confirm, Manage, Operation};
 mod reader;
 pub use files::{FileAction, FileRow, Files, Piece};
 use reader::Reload;
@@ -295,6 +297,7 @@ impl Desk {
 #[derive(Clone)]
 pub enum Action {
     Compose(Compose),
+    Manage(Manage),
     Open(Kind),
     Toggle(Kind),
     Select(Ticket),
@@ -370,6 +373,12 @@ impl Vetvi {
                 return true;
             }
             return false;
+        }
+        if key == "escape"
+            && let Some(panel) = self.hosted_item().and_then(|r| r.confirm.as_ref())
+        {
+            self.manage_item(Manage::Cancel(panel.id), w, cx);
+            return true;
         }
         if let Some(consumed) = self.feedback_key(event, w, cx) {
             return consumed;
@@ -474,6 +483,9 @@ impl Vetvi {
             .as_ref()
             .is_some_and(|s| s.space.account.is_some() && !sources.contains(s));
         if !same_repo || lost_link {
+            if let Some(reading) = self.hosted_item_mut() {
+                reading.confirm = None;
+            }
             self.hub.active_form = None;
             self.hub.link = None;
             self.hub.destination = None;
@@ -795,12 +807,26 @@ impl Vetvi {
     pub fn inbox_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             action,
+            Action::Open(_)
+                | Action::Close
+                | Action::Source(_)
+                | Action::Select(_)
+                | Action::Scope(_)
+                | Action::Feedback(_)
+                | Action::Compose(_)
+        ) && let Some(r) = self.hosted_item_mut()
+        {
+            r.confirm = None;
+        }
+        if matches!(
+            action,
             Action::Select(_) | Action::Close | Action::Source(_) | Action::Scope(_)
         ) {
             self.hub.active_form = None;
         }
         match action {
             Action::Compose(op) => self.compose(op, w, cx),
+            Action::Manage(op) => self.manage_item(op, w, cx),
             Action::Open(kind) => self.open_inbox(kind, w, cx),
             Action::Feedback(action) => self.feedback_action(action, w, cx),
             Action::Files(action) => self.review_file_action(action, w, cx),

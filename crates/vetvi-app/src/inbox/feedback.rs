@@ -485,7 +485,9 @@ impl Vetvi {
                 {
                     r.discussion.load = Default::default();
                     if s.edition().as_ref() == Some(&key) {
-                        s.fetch_section(Section::Overview, true, w, cx);
+                        // Posting changes the host's updated_at and review status.
+                        // Re-read them before a possible merge, retaining the diff.
+                        s.read_ticket(key.ticket, Reload::Refresh, w, cx);
                     }
                 }
             },

@@ -6,6 +6,7 @@ mod activity;
 mod changes;
 mod creation;
 mod feedback;
+mod manage;
 
 fn control(
     id: impl Into<ElementId>,
@@ -627,7 +628,11 @@ impl Vetvi {
                     facts = facts.child(txt(format!("{name} · @{}", people.join(", @"))));
                 }
             }
-            overview = overview.child(facts);
+            overview = overview
+                .child(facts)
+                .when(source.login.is_some() && item.state != State::Merged, |v| {
+                    v.child(self.item_controls(reading, detail, source, c, cx))
+                });
             let text = if detail.body.trim().is_empty() {
                 "No description provided.".to_owned()
             } else {

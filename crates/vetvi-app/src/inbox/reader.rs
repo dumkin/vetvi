@@ -94,9 +94,10 @@ pub struct Feed<T> {
 pub struct Reading {
     pub ticket: Ticket,
     pub pending: Option<u64>,
-    pub(super) probing: bool,
+    pub probing: bool,
     pub incoming: Option<Detail>,
     pub detail: Option<Detail>,
+    pub confirm: Option<Confirm>,
     pub error: Option<String>,
     pub section: Section,
     pub scroll: ScrollHandle,
@@ -117,6 +118,7 @@ impl Reading {
             probing: false,
             incoming: None,
             detail: None,
+            confirm: None,
             error: None,
             section: Section::Overview,
             scroll: ScrollHandle::new(),
@@ -157,6 +159,7 @@ impl Reading {
 
     pub(super) fn received(&mut self, detail: Detail) {
         self.incoming = None;
+        self.confirm = None;
         if self.detail.as_ref().and_then(|d| d.revision.as_ref()) != detail.revision.as_ref() {
             self.commits = Default::default();
             self.files = Default::default();
@@ -262,6 +265,7 @@ impl Vetvi {
         if tab != Section::Overview && r.detail.as_ref().is_none_or(|d| d.revision.is_none()) {
             return;
         }
+        r.confirm = None;
         r.section = tab;
         if tab == Section::Files && r.files.filter.is_none() {
             self.init_file_search(w, cx);

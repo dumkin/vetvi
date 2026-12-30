@@ -420,6 +420,61 @@ impl Screen {
 }
 
 #[gpui::test]
+fn close_reopen_and_merge_use_one_confirmation_bound_to_the_current_revision(
+    cx: &mut TestAppContext,
+) {
+    use crate::inbox::Manage;
+    use vetvi_forge::State;
+    let mut ui = Screen::new(cx, 980.);
+    ui.click("review-open-0");
+    for source in ui.read(|s| s.hub.sources.clone()) {
+        ui.action(Action::Source(source.clone()));
+        ui.click("review-tab-0");
+        ui.click("merge-item");
+        let serial = ui.read(|s| s.hosted_item().unwrap().confirm.as_ref().unwrap().id);
+        ui.cx.simulate_keystrokes("escape");
+        ui.flush();
+        ui.action(Action::Manage(Manage::Submit(serial)));
+        ui.read(|s| assert!(s.hosted_item().unwrap().confirm.is_none()));
+        ui.click("merge-item");
+        ui.click("merge-method-1");
+        ui.click("confirm-item-action");
+        ui.read(|s| {
+            assert_eq!(
+                s.hosted_item()
+                    .unwrap()
+                    .detail
+                    .as_ref()
+                    .unwrap()
+                    .summary
+                    .state,
+                State::Merged
+            );
+            assert!(
+                s.paper()
+                    .unwrap()
+                    .success
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("Merged")
+            );
+        });
+        assert!(ui.cx.debug_bounds("merge-item").is_none());
+        ui.click("review-tab-1");
+        for (button, state) in [("close-item", State::Closed), ("reopen-item", State::Open)] {
+            ui.click(button);
+            ui.click("confirm-item-action");
+            ui.read(|s| {
+                let item = &s.hosted_item().unwrap().detail.as_ref().unwrap().summary;
+                assert_eq!(item.state, state);
+                assert_eq!(item.ticket.kind(), Kind::Issue);
+                assert_eq!(item.ticket.project(), &source.space.project);
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn compose_published_requests_and_issues_without_crossing_accounts(cx: &mut TestAppContext) {
     use crate::inbox::Compose;
     let mut ui = Screen::new(cx, 980.);
