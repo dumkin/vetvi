@@ -19,25 +19,60 @@ struct Fragment {
     first: [usize; 2],
 }
 pub(crate) fn chunks(s: &str, columns: usize, tab: usize) -> Vec<Range<usize>> {
+    split_line(s, columns, tab, false)
+}
+
+pub(crate) fn code_chunks(s: &str, columns: usize, tab: usize) -> Vec<Range<usize>> {
+    split_line(s, columns, tab, true)
+}
+
+fn split_line(s: &str, columns: usize, tab: usize, words: bool) -> Vec<Range<usize>> {
     if s.len() <= columns / 2 && !s.contains('\t') {
         return vec![];
     }
     let mut out = Vec::new();
     let mut start = 0;
     let mut column = 0;
+    let mut boundary = None;
     for (i, g) in s.grapheme_indices(true) {
         let advances = |at: usize| if g == "\t" { tab - at % tab } else { g.width() };
         if column + advances(column) > columns && start < i {
-            out.push(start..i);
-            start = i;
-            column = 0;
+            let next = boundary
+                .take()
+                .filter(|&(_, n)| n >= columns * 2 / 3)
+                .map(|(byte, _)| byte)
+                .unwrap_or(i);
+            out.push(start..next);
+            start = next;
+            column = source::columns(&s[next..i], tab);
         }
         column += advances(column);
+        if words && matches!(g, " " | "\t" | "," | ";") {
+            boundary = Some((i + g.len(), column));
+        }
     }
     if start != 0 {
         out.push(start..s.len());
     }
     out
+}
+
+#[cfg(test)]
+#[test]
+fn code_wrap_prefers_whole_words_without_creating_or_losing_bytes() {
+    let code = "    let hits = cached_results(🦉,\tstore.cache());";
+    for n in 8..40 {
+        let parts = code_chunks(code, n, 4);
+        let slices = parts.iter().map(|b| &code[b.clone()]).collect::<Vec<_>>();
+        assert!(
+            slices
+                .iter()
+                .all(|s| !s.is_empty() && source::columns(s, 4) <= n)
+        );
+        assert_eq!(slices.concat(), code);
+    }
+    let first = code_chunks(code, 20, 4)[0].clone();
+    assert_eq!(&code[first], "    let hits = ");
 }
 impl Wrap {
     pub fn update(&mut self, diff: &Diff, split: bool, columns: usize, tab: usize) -> bool {

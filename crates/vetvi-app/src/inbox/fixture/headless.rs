@@ -12,6 +12,14 @@ fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut Te
     ui.click("review-section-1");
     ui.click("review-line-3");
     ui.click("split-review");
+    let paired = ui.cx.debug_bounds("review-pane-true-3").unwrap();
+    let single = ui.cx.debug_bounds("review-pane-true-4").unwrap();
+    assert_eq!(paired.left(), single.left(), "Split columns drifted");
+    assert!(
+        ui.cx.debug_bounds("hosted-text-1").is_some()
+            && ui.cx.debug_bounds("hosted-left-1").is_none(),
+        "Duplicate hunk header"
+    );
     ui.read(|s| {
         let f = &s.hosted_item().unwrap().files;
         assert!(f.split && f.focus_left);

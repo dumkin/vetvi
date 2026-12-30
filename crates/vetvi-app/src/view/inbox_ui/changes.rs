@@ -690,7 +690,10 @@ fn row(
             );
         }
         FileRow::Code { .. } => {
-            if f.split {
+            let meta = row.preferred(false).is_some_and(|(_, p)| {
+                file.lines[p.line].old.is_none() && file.lines[p.line].new.is_none()
+            });
+            if f.split && !meta {
                 for right in [false, true] {
                     let cell =
                         code_cell(r, n, right, (font, tab), paper, c, cx).unwrap_or_else(|| {
@@ -700,7 +703,16 @@ fn row(
                                 .min_w_0()
                                 .bg(rgb(tint(c.bg, c.panel, 55)))
                         });
-                    base = base.child(cell);
+                    // Size the pane before applying the inner line padding.
+                    // Otherwise an empty side shifts the divider by 5 px.
+                    base = base.child(
+                        line()
+                            .h_full()
+                            .min_w_0()
+                            .flex_1()
+                            .debug_selector(move || format!("review-pane-{right}-{n}"))
+                            .child(cell),
+                    );
                     if !right {
                         base = base.child(div().w(px(1.)).h_full().bg(rgb(c.edge)));
                     }
@@ -823,8 +835,12 @@ fn code_cell(
     .gap_0()
     .aria_selected(chosen)
     .hover(move |v| v.bg(rgb(tint(bg, c.link, 10))))
-    .when(!f.split || !right, |v| v.child(number(code.old)))
-    .when(!f.split || right, |v| v.child(number(code.new)))
+    .when(code.sign != '@' && (!f.split || !right), |v| {
+        v.child(number(code.old))
+    })
+    .when(code.sign != '@' && (!f.split || right), |v| {
+        v.child(number(code.new))
+    })
     .child(
         mono(sign)
             .text_center()

@@ -69,7 +69,15 @@ impl Files {
             Wrapped {
                 line,
                 end: text.len(),
-                chunks: wrap::chunks(text, columns, tab),
+                chunks: wrap::code_chunks(
+                    text,
+                    if split && f.lines[line].sign == '@' {
+                        columns.saturating_mul(2)
+                    } else {
+                        columns
+                    },
+                    tab,
+                ),
             }
         };
         let mut emit = |old: Option<usize>, new: Option<usize>| {
@@ -100,7 +108,12 @@ impl Files {
         };
         if split {
             for (old, new) in vetvi_core::diff::align(&f.lines, |l| l.sign) {
-                emit(old, new);
+                // Hunk markers and EOF annotations describe the whole row.
+                if new.is_some_and(|i| matches!(f.lines[i].sign, '@' | '\\')) {
+                    emit(None, new);
+                } else {
+                    emit(old, new);
+                }
             }
         } else {
             for (i, l) in f.lines.iter().enumerate() {
