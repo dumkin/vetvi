@@ -2046,6 +2046,16 @@ impl Vetvi {
             ),
             "Save resolution" => self.submit(w, cx),
             "Save and stage" => self.save_resolution(true, w, cx),
+            "Undo edit" | "Redo edit" if matches!(self.menu, Some(Menu::Conflict)) => {
+                use gpui_kit::component::input::{Redo, Undo};
+                let focus = self.edit.read(cx).focus_handle(cx);
+                focus.focus(w, cx);
+                if k == "Undo edit" {
+                    focus.dispatch_action(&Undo, w, cx);
+                } else {
+                    focus.dispatch_action(&Redo, w, cx);
+                }
+            }
             "Accept selected lines" => self.accept_block(None, w, cx),
             "Toggle base" => {
                 if let Some(editor) = &mut self.resolution {

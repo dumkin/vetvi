@@ -687,8 +687,9 @@ fn current_work_row(
     let selected = s.t.working;
     let hue = c.color(0);
     let caption = format!(
-        "Working tree · {}\n{}",
-        work.caption(),
+        "Working tree · {} · {} changed · {}",
+        work.branch,
+        work.count,
         changes::description(work.changes, c)
     );
     let head = work.head.clone();

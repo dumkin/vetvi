@@ -42,6 +42,13 @@ mod tests {
         assert_eq!(Arrival::on_entry(Changes, true, false), Arrival::Idle);
         assert_eq!(Arrival::on_entry(Join, false, false), Arrival::Idle);
     }
+
+    #[test]
+    fn conflict_window_fits_the_initial_result_and_stays_bounded() {
+        assert_eq!(super::content_size(b"x\ny\n"), (1200., 294.));
+        assert_eq!(super::content_size(&[b'x'; 4096]).0, 1900.);
+        assert_eq!(super::content_size(&[b'\n'; 2000]).1, 1230.);
+    }
 }
 
 #[derive(Default)]
@@ -77,7 +84,21 @@ impl Source {
     }
 }
 
+// Size once, never per keystroke or block replacement. Leave room for
+// both branch names, a useful result and the independent ancestor pane.
+fn content_size(text: &[u8]) -> (f32, f32) {
+    let (lines, cols) = text
+        .split(|&b| b == b'\n')
+        .take(54)
+        .fold((0, 0), |(n, width), row| (n + 1, width.max(row.len())));
+    (
+        (cols as f32 * 23. + 276.).clamp(1200., 1900.),
+        (lines as f32 * 23. + 137.).clamp(294., 1230.),
+    )
+}
+
 pub struct Session {
+    pub content_size: (f32, f32),
     pub root: PathBuf,
     pub path: PathBuf,
     pub token: ops::ConflictToken,
@@ -103,6 +124,7 @@ pub struct Session {
 impl Session {
     fn new(root: PathBuf, path: PathBuf, doc: ops::ConflictFile, index: usize) -> Self {
         Self {
+            content_size: content_size(&doc.original),
             root,
             path,
             token: doc.token,
@@ -489,8 +511,10 @@ impl Vetvi {
         match editor.replacement(&self.edit.read(cx).value(), choice) {
             Ok((range, text)) => {
                 self.edit.update(cx, |v, cx| {
+                    v.begin_undo_group();
                     v.set_selected_range(range, cx);
                     v.replace(text, w, cx);
+                    v.end_undo_group();
                 });
                 editor.rebuild(&self.edit.read(cx).value());
                 self.focus_block(w, cx);

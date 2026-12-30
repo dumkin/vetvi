@@ -1644,7 +1644,10 @@ impl Vetvi {
             .id("dialog")
             .role(Role::Dialog)
             .w(px(if matches!(m, Menu::Conflict) {
-                (f32::from(w.viewport_size().width) - 48.).clamp(300., 1900.)
+                (f32::from(w.viewport_size().width) - 48.).clamp(
+                    300.,
+                    self.resolution.as_ref().map_or(1200., |v| v.content_size.0),
+                )
             } else if matches!(
                 m,
                 Menu::Rebase | Menu::List("Keyboard shortcuts" | "Assign shortcut")

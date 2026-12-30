@@ -104,6 +104,7 @@ Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It
 | Reorder a step, pick, reword, edit, squash, fix up, drop | Alt+Up/Down, P/R/E/S/F/D |
 | Resolve the selected conflict, move by conflict | R in working files, Alt+Up/Down |
 | Choose ours, theirs, both, reverse order or base | Alt+1/2/3/4/5 in the resolver |
+| Undo or redo an edit to the result | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y in the resolver |
 | Show or hide the common ancestor, toggle the line view | Alt+B, Alt+L |
 | Save progress, save and stage, use the saved working file | Ctrl+S, Ctrl+Enter, Alt+6 in the resolver |
 | Continue after resolving all conflicts | Alt+Enter in the repository |

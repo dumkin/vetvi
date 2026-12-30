@@ -362,14 +362,10 @@ impl Vetvi {
             .overflow_hidden()
             .border_t_1()
             .border_color(rgb(c.edge))
-            .child(
-                line()
-                    .h(px(36.))
-                    .px_2()
-                    .gap_2()
-                    .child(heading)
-                    .when(count > 0 || t.unresolved_files() == 0, |v| v.child(bulk)),
-            );
+            .child(line().h(px(36.)).px_2().gap_2().child(heading).when(
+                count > 0 || (t.ongoing.is_none() && t.unresolved_files() == 0),
+                |v| v.child(bulk),
+            ));
         if pane.body.is_empty() && pane.header.is_some() {
             return area.flex_shrink_0();
         }

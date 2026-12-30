@@ -135,13 +135,6 @@ impl Vetvi {
         let Some(editor) = &self.resolution else {
             return col().child("Reopen the conflicted file.");
         };
-        if let Some(progress) = editor.saving {
-            return col()
-                .gap_2()
-                .p_3()
-                .child(txt(editor.path.display().to_string()))
-                .child(txt(progress).text_color(rgb(c.accent)));
-        }
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
         let wide = width >= 1000.;
@@ -150,7 +143,8 @@ impl Vetvi {
         } else {
             editor.error.as_ref()
         };
-        let h = (height - 362. - if notice.is_some() { 32. } else { 0. }).clamp(128., 1230.);
+        let h = (height - 362. - if notice.is_some() { 32. } else { 0. })
+            .clamp(128., editor.content_size.1 + if wide { 0. } else { 102. });
         let (base_h, side_h, edit_h) = pane_heights(
             h,
             wide,
@@ -277,74 +271,93 @@ impl Vetvi {
         if let Some(msg) = notice {
             view = view.child(txt(msg.clone()).text_color(rgb(c.gold)));
         }
-        if editor.count > 0 {
-            view = view.child(
-                line()
-                    .gap_1()
-                    .child(txt("Accept").text_color(rgb(c.muted)))
-                    .child(btn("Ours", "Accept current", c, cx).text_color(rgb(c.link)))
-                    .child(btn("Theirs", "Accept incoming", c, cx).text_color(rgb(c.green)))
-                    .child(btn("Both", "Accept both", c, cx))
-                    .child(btn("Reverse", "Accept incoming first", c, cx))
-                    .when(editor.base && editor.local(0), |v| {
-                        v.child(btn("Base", "Accept base", c, cx).text_color(rgb(c.gold)))
-                    })
-                    .child(fill())
-                    .when(!editor.picked.is_empty(), |v| {
-                        v.child(txt(editor.picked.len().to_string()).text_color(rgb(c.accent)))
-                            .child(call("Use lines", "Accept selected lines", c, cx))
-                    })
-                    .when(editor.picked.is_empty() && wide, |v| {
-                        v.child(
-                            txt("Click source lines in the order you want")
-                                .text_color(rgb(c.muted)),
-                        )
-                    }),
-            );
-        }
-        view.child(
+        let history = line()
+            .gap_1()
+            .child(tool("undo-2", "", "Undo edit", c, cx))
+            .child(tool("redo-2", "", "Redo edit", c, cx));
+        view = view.child(
             line()
-                .gap_2()
-                .border_t_1()
-                .border_color(rgb(c.edge))
-                .pt_2()
-                .child(
-                    txt(if editor.can_stage() {
-                        "Stage the saved working file"
-                    } else if editor.dirty && editor.resolved() {
-                        "Save progress leaves the index unchanged"
-                    } else {
-                        "Resolve all markers to stage this file"
-                    })
-                    .flex_1()
-                    .text_color(rgb(c.muted)),
-                )
-                .child(btn("Cancel", "Cancel", c, cx))
-                .when(
-                    !editor.dirty && (!editor.present[1] || !editor.present[2]),
-                    |v| {
-                        v.child(
-                            btn("Resolve as deleted", "Resolve as deleted", c, cx)
-                                .text_color(rgb(c.red)),
-                        )
-                    },
-                )
-                .when(editor.can_stage(), |v| {
-                    let label = if editor.present[1] && editor.present[2] {
-                        "Stage resolved file"
-                    } else {
-                        "Keep and stage file"
-                    };
-                    v.child(call(label, "Use working file", c, cx))
+                .h(px(31.))
+                .gap_1()
+                .child(history)
+                .when(editor.count > 0, |v| {
+                    v.child(txt("Accept").text_color(rgb(c.muted)))
+                        .child(btn("Ours", "Accept current", c, cx).text_color(rgb(c.link)))
+                        .child(btn("Theirs", "Accept incoming", c, cx).text_color(rgb(c.green)))
+                        .child(btn("Both", "Accept both", c, cx))
+                        .child(btn("Reverse", "Accept incoming first", c, cx))
+                        .when(editor.base && editor.local(0), |v| {
+                            v.child(btn("Base", "Accept base", c, cx).text_color(rgb(c.gold)))
+                        })
+                        .child(fill())
+                        .when(!editor.picked.is_empty(), |v| {
+                            v.child(txt(editor.picked.len().to_string()).text_color(rgb(c.accent)))
+                                .child(call("Use lines", "Accept selected lines", c, cx))
+                        })
+                        .when(editor.picked.is_empty() && wide, |v| {
+                            v.child(
+                                txt("Click source lines in the order you want")
+                                    .text_color(rgb(c.muted)),
+                            )
+                        })
                 })
-                .when(editor.dirty && !editor.resolved(), |v| {
-                    v.child(call("Save progress", "Save resolution", c, cx))
-                })
-                .when(editor.dirty && editor.resolved(), |v| {
-                    v.child(btn("Save progress", "Save resolution", c, cx))
-                        .child(call("Save & stage", "Save and stage", c, cx))
+                .when(editor.resolved(), |v| {
+                    v.child(txt("Review the result before staging").text_color(rgb(c.muted)))
                 }),
-        )
+        );
+        view.relative()
+            .child(
+                line()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(c.edge))
+                    .pt_2()
+                    .child(
+                        txt(if let Some(message) = editor.saving {
+                            message
+                        } else if editor.can_stage() {
+                            "Stage the saved working file"
+                        } else if editor.dirty && editor.resolved() {
+                            "Save progress leaves the index unchanged"
+                        } else {
+                            "Resolve all markers to stage this file"
+                        })
+                        .flex_1()
+                        .text_color(rgb(if editor.saving.is_some() {
+                            c.accent
+                        } else {
+                            c.muted
+                        })),
+                    )
+                    .child(btn("Cancel", "Cancel", c, cx))
+                    .when(
+                        !editor.dirty && (!editor.present[1] || !editor.present[2]),
+                        |v| {
+                            v.child(
+                                btn("Resolve as deleted", "Resolve as deleted", c, cx)
+                                    .text_color(rgb(c.red)),
+                            )
+                        },
+                    )
+                    .when(editor.can_stage(), |v| {
+                        let label = if editor.present[1] && editor.present[2] {
+                            "Stage resolved file"
+                        } else {
+                            "Keep and stage file"
+                        };
+                        v.child(call(label, "Use working file", c, cx))
+                    })
+                    .when(editor.dirty && !editor.resolved(), |v| {
+                        v.child(call("Save progress", "Save resolution", c, cx))
+                    })
+                    .when(editor.dirty && editor.resolved(), |v| {
+                        v.child(btn("Save progress", "Save resolution", c, cx))
+                            .child(call("Save & stage", "Save and stage", c, cx))
+                    }),
+            )
+            .when(editor.saving.is_some(), |v| {
+                v.child(div().absolute().inset_0().occlude().bg(rgba(0x80808020)))
+            })
     }
 }
 
