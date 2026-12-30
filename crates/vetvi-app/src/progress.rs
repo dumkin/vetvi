@@ -198,6 +198,22 @@ impl Progress {
             Filter::Kind(kind) => explorer::Change::from_status(status) == kind,
         }
     }
+    pub fn unread(&self, total: usize) -> usize {
+        total.saturating_sub(self.reviewed + self.changed)
+    }
+
+    // A cycle should never replace a live reader with an empty graph.
+    // Explicit selections from the palette can still show an empty state.
+    pub fn next_filter(&self, total: usize) -> Filter {
+        let mut next = self.filter.next();
+        if next == Filter::Unread && self.unread(total) == 0 {
+            next = next.next();
+        }
+        if next == Filter::Changed && self.changed == 0 {
+            next = next.next();
+        }
+        next
+    }
     pub fn changed(&self, i: usize) -> bool {
         self.state(i) == State::Changed
     }
@@ -486,6 +502,24 @@ mod tests {
             old_mode: "100644".into(),
             new_mode: "100644".into(),
         }
+    }
+
+    #[test]
+    fn the_filter_cycle_skips_empty_sets_and_keeps_changed_files_separate() {
+        let mut marks = Progress::default();
+        assert_eq!(marks.next_filter(3), Filter::Unread);
+        marks.filter = Filter::Unread;
+        assert_eq!(marks.next_filter(3), Filter::All);
+        marks.filter = Filter::All;
+        marks.reviewed = 3;
+        assert_eq!(marks.next_filter(3), Filter::All);
+        marks.reviewed = 2;
+        marks.changed = 1;
+        assert_eq!(marks.next_filter(3), Filter::Changed);
+        marks.filter = Filter::Unread;
+        assert_eq!(marks.next_filter(4), Filter::Changed);
+        marks.filter = Filter::Changed;
+        assert_eq!(marks.next_filter(4), Filter::All);
     }
 
     #[test]

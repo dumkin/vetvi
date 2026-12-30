@@ -2362,7 +2362,14 @@ impl Vetvi {
             "Update review" => self.update_review(w, cx),
             "Review changes since update" => self.show_review_update(w, cx),
             "Compare moved revisions" => self.compare_revisions(w, cx),
-            "Filter review" => self.progress_filter(self.t.progress.filter.next(), w, cx),
+            "Filter review" => {
+                let next = self.t.progress.next_filter(self.t.files.len());
+                if next != self.t.progress.filter {
+                    self.progress_filter(next, w, cx);
+                } else if !self.t.files.is_empty() {
+                    self.message = "All files have been reviewed.".into();
+                }
+            }
             "All review files" => self.progress_filter(progress::Filter::All, w, cx),
             "Unreviewed" => self.progress_filter(progress::Filter::Unread, w, cx),
             "Changed since review" => self.progress_filter(progress::Filter::Changed, w, cx),

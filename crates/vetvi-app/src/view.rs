@@ -997,9 +997,7 @@ impl Vetvi {
                         "{} · {} reviewed · {} unreviewed · {} changed since review",
                         filter.title(),
                         t.progress.reviewed,
-                        t.files
-                            .len()
-                            .saturating_sub(t.progress.reviewed + t.progress.changed),
+                        t.progress.unread(t.files.len()),
                         t.progress.changed
                     );
                     if t.progress.limited > 0 {
@@ -1016,17 +1014,17 @@ impl Vetvi {
                             format!("{} changed", t.progress.changed)
                         }
                         Filter::All => String::new(),
-                        Filter::Unread => format!(
-                            "{} unread",
-                            t.files
-                                .len()
-                                .saturating_sub(t.progress.reviewed + t.progress.changed)
-                        ),
+                        Filter::Unread => format!("{} unread", t.progress.unread(t.files.len())),
                         Filter::Changed => format!("{} changed", t.progress.changed),
                         Filter::Kind(_) => filter.title().to_owned(),
                     };
+                    let next = t.progress.next_filter(t.files.len());
+                    if next != filter {
+                        summary.push_str(&format!(" · Show {}", next.title()));
+                    }
                     v.child(
-                        tool_help("list-filter", "", "Filter review", summary, c, cx)
+                        tool_help("list-filter", "", "Filter review", summary.clone(), c, cx)
+                            .aria_label(format!("Filter review · {summary}"))
                             .when(width > 400. && !label.is_empty(), |v| v.child(label))
                             .when(filter != Filter::All, |el| {
                                 el.bg(rgb(c.select)).text_color(rgb(c.link))
