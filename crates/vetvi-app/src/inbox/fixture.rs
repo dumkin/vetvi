@@ -97,6 +97,12 @@ fn account(
                 item["assignees"] = json!([{"login":"casey"}]);
             } else {
                 item["pull_request"] = json!({});
+                item["mergeable_state"] = json!("clean");
+                item["detailed_merge_status"] = json!("ci_must_pass");
+                if provider == Provider::GitLab {
+                    item["head_pipeline"] =
+                        json!({"id":103, "status":"failed", "sha":item["diff_refs"]["head_sha"]});
+                }
             }
         }
         let mut records = stored.lock().unwrap();
@@ -221,6 +227,10 @@ fn account(
                 json!({"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]})
             }
             "status" => json!({"statuses":[]}),
+            "jobs" => json!([
+                {"status":"success", "stage":"build", "name":"Package"},
+                {"status":"failed", "stage":"test", "name":"Smoke test"}
+            ]),
             "commits" => {
                 json!([{"id":"a".repeat(40),"sha":"a".repeat(40),"author_name":"Alex","title":"Refresh in place",
                 "commit":{"message":"Refresh in place","author":{"name":"Alex"}}}])

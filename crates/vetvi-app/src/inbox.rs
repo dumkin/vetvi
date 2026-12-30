@@ -109,6 +109,7 @@ pub struct Hub {
     active_form: Option<u64>,
     patches: files::RecentPatches,
     poll: Option<Task<()>>,
+    warm: Option<Task<()>>,
     marks: HashMap<Edition, HashSet<[u8; 32]>>,
     papers: HashMap<Edition, Paper>,
     restored: HashSet<(Ticket, u64)>,
@@ -318,6 +319,7 @@ pub enum Action {
     ToggleSystem,
     ToggleOpen,
     MoreThreads,
+    OnlyFailed,
     ExternalCheck(usize),
     CommitPage(usize),
     Files(FileAction),
@@ -677,6 +679,7 @@ impl Vetvi {
             if tab != Section::Overview {
                 self.fetch_section(tab, false, w, cx);
             }
+            self.warm_review(w, cx);
             return;
         }
         reading.pending = Some(nonce);
@@ -701,6 +704,17 @@ impl Vetvi {
                 match result {
                     Ok(detail) => {
                         if reading.hold_update(&detail, reload) {
+                            if reload == Reload::Poll
+                                && reading.incoming.is_none()
+                                && detail.revision.is_some()
+                                && !reading.checks.load.loading()
+                                && s.active_source()
+                                    .is_some_and(|source| source.space == space)
+                                && s.hosted_item()
+                                    .is_some_and(|r| r.ticket == detail.summary.ticket)
+                            {
+                                s.reload_checks(w, cx);
+                            }
                             return;
                         }
                         let summary = detail.summary.clone();
@@ -738,6 +752,7 @@ impl Vetvi {
                                 }
                                 s.fetch_section(section, false, w, cx);
                             }
+                            s.warm_review(w, cx);
                         }
                     }
                     Err(error) => reading.error = Some(error.to_string()),
@@ -870,6 +885,12 @@ impl Vetvi {
                     r.limit += 30;
                 }
             }
+            Action::OnlyFailed => {
+                if let Some(r) = self.hosted_item_mut() {
+                    r.only_failed = !r.only_failed;
+                    r.checks.scroll.set_offset(point(px(0.), px(0.)));
+                }
+            }
             Action::ExternalCheck(i) => {
                 if let Some(link) = self
                     .hosted_item()
@@ -889,6 +910,7 @@ impl Vetvi {
             Action::Local => self.compare_hosted_locally(w, cx),
             Action::Close => {
                 self.hub.poll = None;
+                self.hub.warm = None;
                 self.hub.link = None;
                 self.hub.destination = None;
                 self.hub.shown = None;

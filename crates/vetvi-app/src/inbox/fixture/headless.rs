@@ -1106,6 +1106,50 @@ fn submit_draft(ui: &mut Screen) {
 }
 
 #[gpui::test]
+fn attached_accounts_warm_the_current_revision_and_filter_failed_jobs(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 1160.);
+    ui.click("review-open-0");
+    ui.read(|s| {
+        let r = s.hosted_item().unwrap();
+        assert!(r.files.items.is_empty() && !r.checks.load.loading());
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    ui.flush();
+    ui.read(|s| {
+        let r = s.hosted_item().unwrap();
+        assert_eq!(r.section, Section::Overview);
+        assert_eq!(r.files.items.len(), 3);
+        assert_eq!(r.checks.data.items.len(), 1);
+        assert!(r.checks.data.items[0].passed());
+    });
+    let other = ui.read(|s| s.hub.sources[1].clone());
+    ui.action(Action::Source(other));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    ui.flush();
+    ui.read(|s| {
+        let r = s.hosted_item().unwrap();
+        assert_eq!(r.ticket.provider(), Provider::GitLab);
+        assert_eq!(r.checks.data.items.len(), 3, "{:?}", r.checks.load.error);
+        assert!(r.checks.data.items.last().unwrap().failed());
+    });
+    ui.click("review-section-3");
+    ui.click("failed-only");
+    ui.read(|s| assert!(s.hosted_item().unwrap().only_failed));
+    ui.click("review-tab-1");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    ui.flush();
+    ui.read(|s| {
+        let r = s.hosted_item().unwrap();
+        assert_eq!(r.ticket.kind(), Kind::Issue);
+        assert_eq!(r.checks.load.page, 0);
+        assert!(r.checks.load.error.is_none() && r.files.load.error.is_none());
+    });
+}
+
+#[gpui::test]
 fn review_sections_and_settings_fit_a_narrow_window(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 960.);
     ui.click("review-open-0");

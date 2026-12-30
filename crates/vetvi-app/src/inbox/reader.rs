@@ -112,6 +112,7 @@ pub struct Reading {
     pub discussion: Feed<Conversation>,
     pub files: Files,
     pub checks: Feed<Checks>,
+    pub only_failed: bool,
     pub commits: Feed<Vec<HostCommit>>,
 }
 
@@ -133,6 +134,7 @@ impl Reading {
             discussion: Default::default(),
             files: Default::default(),
             checks: Default::default(),
+            only_failed: false,
             commits: Default::default(),
         }
     }
@@ -148,9 +150,15 @@ impl Reading {
     /// Announce new activity without reflowing an active diff. Even an
     /// explicit refresh leaves switching revisions up to the reader.
     pub(super) fn hold_update(&mut self, next: &Detail, reload: Reload) -> bool {
-        let Some(current) = &self.detail else {
+        let Some(current) = &mut self.detail else {
             return false;
         };
+        if reload == Reload::Poll && current.revision == next.revision {
+            // CI and mergeability can change without affecting the patch or
+            // conversation. Do not require a review reload just to see CI.
+            current.pipeline.clone_from(&next.pipeline);
+            current.merge_status.clone_from(&next.merge_status);
+        }
         if reload == Reload::Poll
             || reload == Reload::Refresh
                 && current.revision.is_some()
@@ -167,6 +175,8 @@ impl Reading {
         self.confirm = None;
         let previous = self.detail.as_ref().and_then(|d| d.revision.as_ref());
         if previous != detail.revision.as_ref() {
+            self.checks = Default::default();
+            self.only_failed = false;
             self.commits = Default::default();
             self.files = match (previous, &detail.revision) {
                 (Some(old), Some(new)) => std::mem::take(&mut self.files).next_revision(old, new),
@@ -177,7 +187,7 @@ impl Reading {
         if detail.revision.is_none() {
             self.section = Section::Overview;
         }
-        self.checks = Default::default();
+        self.checks.load = Default::default();
         self.discussion.load = Default::default();
         self.detail = Some(detail);
     }
@@ -200,6 +210,52 @@ enum Data {
 }
 
 impl Vetvi {
+    /// Let keyboard navigation settle before making optional requests.
+    /// Anonymous browsing stays on demand. Never download a large patch
+    /// just because the user opened an overview.
+    pub(super) fn warm_review(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.hub.warm = None;
+        let Some(key) = self
+            .edition()
+            .filter(|k| k.account.is_some() && k.revision.is_some())
+        else {
+            return;
+        };
+        self.hub.warm = Some(cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(260))
+                .await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                if s.edition().as_ref() != Some(&key) || s.active_form().is_some() {
+                    return;
+                }
+                let Some(r) = s
+                    .hosted_item()
+                    .filter(|r| r.incoming.is_none() && r.error.is_none())
+                else {
+                    return;
+                };
+                let small = r.detail.as_ref().is_some_and(|d| {
+                    matches!(d.files, Some(1..=40))
+                        && d.additions
+                            .zip(d.deletions)
+                            .is_some_and(|(a, b)| a.saturating_add(b) <= 2500)
+                });
+                s.fetch_section(Section::Checks, false, w, cx);
+                if small {
+                    s.fetch_section(Section::Files, false, w, cx);
+                }
+            });
+        }));
+    }
+
+    pub(super) fn reload_checks(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.hosted_item_mut() {
+            r.checks.load = Load::default();
+            self.fetch_section(Section::Checks, false, w, cx);
+        }
+    }
+
     pub(super) fn watch_review(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.hub.poll = None;
         if self
@@ -365,7 +421,12 @@ impl Vetvi {
                             s.prepare_hosted_files(w, cx);
                         }
                     }
-                    Data::Checks(data) => r.checks.data = data,
+                    Data::Checks(data) => {
+                        if !data.items.iter().any(|i| i.failed()) {
+                            r.only_failed = false;
+                        }
+                        r.checks.data = data;
+                    }
                     Data::Commits(page) => {
                         r.commits.load.more = page.more;
                         r.commits.load.total = page.total;

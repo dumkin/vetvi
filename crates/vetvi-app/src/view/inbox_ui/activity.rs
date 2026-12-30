@@ -1,6 +1,7 @@
 use super::*;
 use crate::inbox::Load;
 use vetvi_forge::{Detail, Thread};
+mod ci;
 
 pub(super) fn tabs(r: &Reading, d: &Detail, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
     let concise = width < 720.;
@@ -20,25 +21,31 @@ pub(super) fn tabs(r: &Reading, d: &Detail, width: f32, c: Paint, cx: &Context<V
             "Commits",
             d.commits.map(|n| n as usize),
         ));
-        tabs.push((
-            Section::Checks,
-            "list-checks",
-            "Checks",
-            (r.checks.load.page > 0).then_some(r.checks.data.items.len()),
-        ));
+        tabs.push((Section::Checks, "list-checks", "Checks", None));
     }
     for (section, glyph, caption, n) in tabs {
         let active = r.section == section;
+        let badge = (section == Section::Checks).then(|| ci::summary(r, c));
         let button = control(
             ("review-section", section as usize),
             Do::Show(section),
-            caption,
+            badge
+                .as_ref()
+                .map(|b| b.title.clone())
+                .unwrap_or_else(|| caption.into()),
             c,
             cx,
         )
         .role(Role::Tab)
-        .when(!concise, |v| v.child(icon(glyph)))
+        .when(!concise && badge.is_none(), |v| v.child(icon(glyph)))
+        .when_some(badge.as_ref(), |v, b| {
+            v.child(line().text_color(rgb(b.fg)).child(icon(b.glyph)))
+        })
         .child(caption)
+        .when_some(
+            badge.filter(|b| !b.short.is_empty() && width >= 804.),
+            |v, b| v.child(txt(b.short).text_size(px(12.)).text_color(rgb(b.fg))),
+        )
         .when_some(n, |v, count| {
             v.child(mono(count.to_string()).text_color(rgb(if active { c.link } else { c.muted })))
         });
@@ -152,6 +159,43 @@ pub(super) fn checks(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Stateful<Div
         .px_4()
         .py_2();
     let checks = &r.checks.data;
+    let info = ci::summary(r, c);
+    if r.checks.load.page > 0 && !checks.items.is_empty() {
+        body = body.child(
+            line()
+                .flex_wrap()
+                .gap_2()
+                .py_2()
+                .child(line().text_color(rgb(info.fg)).child(icon(info.glyph)))
+                .child(txt(info.title).text_size(px(13.)).text_color(rgb(c.muted)))
+                .child(fill())
+                .when(info.failed > 0, |v| {
+                    v.child(selected(
+                        r.only_failed,
+                        c,
+                        control(
+                            "failed-only",
+                            Do::OnlyFailed,
+                            "Show only failed checks",
+                            c,
+                            cx,
+                        )
+                        .child(icon("list-filter"))
+                        .child("Failed only"),
+                    ))
+                }),
+        );
+    }
+    if info.different_commit
+        && let Some(d) = &r.detail
+        && let (Some(p), Some(rev)) = (&d.pipeline, &d.revision)
+    {
+        body = body.child(div().py_2().text_color(rgb(c.gold)).child(format!(
+            "This pipeline ran on {}. The source branch is at {}.",
+            &p.sha[..8],
+            &rev.head[..8]
+        )));
+    }
     if checks.items.is_empty() && r.checks.load.page > 0 {
         body = body.child(
             txt("No checks reported for this revision")
@@ -163,6 +207,9 @@ pub(super) fn checks(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Stateful<Div
         body = body.child(div().py_2().text_color(rgb(c.gold)).child(warning.clone()));
     }
     for (n, item) in checks.items.iter().enumerate() {
+        if r.only_failed && !item.failed() {
+            continue;
+        }
         let (fg, glyph) = if item.failed() {
             (c.red, "circle-x")
         } else if item.passed() {
