@@ -654,7 +654,9 @@ impl Explorer {
             HashSet::new()
         };
         let mut heads: Vec<usize> = vec![];
-        'files: for i in order {
+        let mut previous = None;
+        let mut key = String::new();
+        for i in order {
             let f = &files[i];
             match f.index_action() {
                 Some("Stage") => {
@@ -676,12 +678,34 @@ impl Explorer {
             {
                 continue;
             }
-            let mut key = sec.to_owned();
-            let mut depth = 0;
-            let groups = (!sec.is_empty()).then_some(sec).into_iter();
             let path = tree
                 .then(|| f.path.rsplit_once('/').map(|(dir, _)| dir))
                 .flatten();
+            // Siblings share the same visible headings, including a folded
+            // ancestor. Reuse those row indices instead of rebuilding each
+            // path prefix on every file in a burst of index updates.
+            if let Some((section, parent, visible)) = previous
+                && (sec, path) == (section, parent)
+            {
+                for &n in &heads {
+                    if let FileRow::Heading {
+                        changes, collision, ..
+                    } = &mut ex.files[n]
+                    {
+                        changes.add(f.status);
+                        *collision |= f.collision;
+                    }
+                }
+                if visible {
+                    ex.files.push(FileRow::File(i, heads.len()));
+                }
+                continue;
+            }
+            key.clear();
+            key.push_str(sec);
+            let mut depth = 0;
+            let mut visible = true;
+            let groups = (!sec.is_empty()).then_some(sec).into_iter();
             ex.has_folders |= path.is_some();
             let mut start = sec.len() + 1;
             for name in groups.chain(path.into_iter().flat_map(|v| v.split('/'))) {
@@ -722,12 +746,17 @@ impl Explorer {
                         collision: f.collision,
                     });
                 }
-                if ex.folded.contains(&key) {
-                    continue 'files;
-                }
                 depth += 1;
+                if ex.folded.contains(&key) {
+                    visible = false;
+                    break;
+                }
             }
-            ex.files.push(FileRow::File(i, depth));
+            heads.truncate(depth);
+            previous = Some((sec, path, visible));
+            if visible {
+                ex.files.push(FileRow::File(i, depth));
+            }
         }
         ex.pos = ex
             .files
@@ -838,6 +867,65 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::{Change, FileItem, FileRow, Mode, Tab};
+    #[test]
+    fn sibling_headings_keep_exact_totals_across_depths_sections_and_folds() {
+        let mut tab = Tab::default();
+        for (i, path) in ["lib/a/a", "lib/a/b", "lib/b", "lib/c", "lib/a/a", "lib/a/b"]
+            .iter()
+            .enumerate()
+        {
+            tab.files.push(FileItem {
+                index: i,
+                path: (*path).into(),
+                mode: Some(if i >= 4 { Mode::Staged } else { Mode::Unstaged }),
+                status: if i % 2 == 0 { 'M' } else { 'D' },
+                conflict: false,
+                collision: i == 1,
+            });
+        }
+        for folded in [false, true] {
+            if folded {
+                tab.explorer.folded.insert("Unstaged/lib/a".into());
+            }
+            tab.build_files(true);
+            let headings = tab
+                .explorer
+                .files
+                .iter()
+                .filter_map(|row| match row {
+                    FileRow::Heading {
+                        key,
+                        changes,
+                        collision,
+                        ..
+                    } => Some((key.as_str(), changes.total(), *collision)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                headings,
+                [
+                    ("Unstaged", 4, true),
+                    ("Unstaged/lib", 4, true),
+                    ("Unstaged/lib/a", 2, true),
+                    ("Staged", 2, false),
+                    ("Staged/lib/a", 2, false),
+                ]
+            );
+            let files = tab
+                .explorer
+                .files
+                .iter()
+                .filter_map(|row| match row {
+                    FileRow::File(i, d) => Some((*i, *d)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let expected = [(0, 3), (1, 3), (2, 2), (3, 2), (4, 2), (5, 2)];
+            assert_eq!(files, &expected[if folded { 2 } else { 0 }..]);
+        }
+    }
+
     #[test]
     fn folder_chains_preserve_scope_selection_and_branch_points() {
         let mut t = Tab::default();
