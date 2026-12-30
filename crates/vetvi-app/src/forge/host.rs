@@ -5,6 +5,9 @@ use reqwest::{StatusCode, blocking::Client, header::ACCEPT, redirect::Policy};
 use serde_json::Value;
 use std::{io::Read, time::Duration};
 
+mod files;
+pub(crate) use files::{Changes, File};
+
 const LIMIT: u64 = 1024 * 1024;
 const INVALID: &str = "Paste a public https://github.com/owner/repo/pull/123 or https://gitlab.com/group/project/-/merge_requests/123 link.";
 const INCOMPLETE: &str = "The host did not return a complete request. Try again later.";
@@ -99,8 +102,8 @@ impl Link {
         }
     }
 
-    pub(super) fn load(&self) -> Result<Summary> {
-        let client = Client::builder()
+    fn client() -> Result<Client> {
+        Client::builder()
             .user_agent(concat!("Vetvi/", env!("CARGO_PKG_VERSION")))
             .https_only(true)
             .redirect(Policy::none())
@@ -108,13 +111,20 @@ impl Link {
             .timeout(Duration::from_secs(12))
             .build()
             .ok()
-            .context("Could not start the HTTPS client.")?;
+            .context("Could not start the HTTPS client.")
+    }
+
+    pub(super) fn load(&self) -> Result<Summary> {
+        self.decode(self.get(&Self::client()?, self.endpoint())?)
+    }
+
+    fn get(&self, client: &Client, endpoint: String) -> Result<reqwest::blocking::Response> {
         let accept = match self.host {
             Host::GitHub => "application/vnd.github+json",
             Host::GitLab => "application/json",
         };
         let response = client
-            .get(self.endpoint())
+            .get(endpoint)
             .header(ACCEPT, accept)
             .send()
             .map_err(|e| {
@@ -125,7 +135,7 @@ impl Link {
                 }
             })?;
         match response.status() {
-            StatusCode::OK => self.decode(response),
+            StatusCode::OK => Ok(response),
             StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED => {
                 bail!("Request not found. Check the link and make sure the project is public.")
             }
@@ -137,7 +147,7 @@ impl Link {
         }
     }
 
-    fn decode(&self, response: impl Read) -> Result<Summary> {
+    fn json(response: impl Read) -> Result<Value> {
         let mut data = Vec::new();
         response
             .take(LIMIT + 1)
@@ -148,7 +158,11 @@ impl Link {
             data.len() as u64 <= LIMIT,
             "The request exceeds the 1 MiB preview limit."
         );
-        let value: Value = serde_json::from_slice(&data).ok().context(INCOMPLETE)?;
+        serde_json::from_slice(&data).ok().context(INCOMPLETE)
+    }
+
+    fn decode(&self, response: impl Read) -> Result<Summary> {
+        let value = Self::json(response)?;
         let at = |key: &str| {
             value
                 .pointer(key)
@@ -237,7 +251,7 @@ fn clean(value: &str, max: usize, multiline: bool) -> String {
     text
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Range {
     Branch { base: String, head: String },
     Diff { base: String, head: String },

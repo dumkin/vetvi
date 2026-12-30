@@ -295,7 +295,34 @@ impl Vetvi {
                 && !ctrl
                 && !m.alt
                 && !e.is_held;
+            let reading_files =
+                matches!(&self.menu, Some(Menu::Request(card)) if card.files.visible);
             match k {
+                "escape" if reading_files => self.browse_request(forge::Browse::Overview, w, cx),
+                "f" if !ctrl
+                    && !m.alt
+                    && !shift
+                    && !reading_files
+                    && matches!(self.menu, Some(Menu::Request(_))) =>
+                {
+                    self.browse_request(forge::Browse::Files, w, cx);
+                }
+                "left" | "right" if reading_files && !ctrl && !shift => {
+                    let dir = if k == "right" { 1 } else { -1 };
+                    if !m.alt {
+                        self.browse_request(forge::Browse::Step(dir), w, cx);
+                    } else if !e.is_held {
+                        self.browse_request(forge::Browse::Page(dir), w, cx);
+                    }
+                }
+                "up" | "down" | "home" | "end" if reading_files && !ctrl && !m.alt && !shift => {
+                    self.scroll_dialog(match k {
+                        "up" => -1,
+                        "down" => 1,
+                        "home" => isize::MIN,
+                        _ => isize::MAX,
+                    })
+                }
                 "escape" => self.cancel(w, cx),
                 "tab" if compact => self.pick = usize::from(self.pick == 0),
                 "left" | "right" if compact && !shift => self.pick = usize::from(k == "left"),
@@ -412,7 +439,15 @@ impl Vetvi {
     }
 
     fn scroll_dialog(&self, delta: isize) {
-        let scroll = &self.dialog_scroll;
+        let handle;
+        let scroll = if let Some(Menu::Request(card)) = &self.menu
+            && card.files.visible
+        {
+            handle = card.files.scroll.0.borrow();
+            &handle.base_handle
+        } else {
+            &self.dialog_scroll
+        };
         let row = px(self.font * 1.5);
         let page = (scroll.bounds().size.height - row).max(row);
         let mut at = scroll.offset();

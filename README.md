@@ -51,6 +51,8 @@ In a local clone, choose **Compare → GitHub pull request or GitLab merge reque
 
 Check the title, author, source and target. Click a short commit ID to copy it. **Open local diff** uses the exact commits in the preview. For [GitHub](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request), Vetvi finds the merge base of the two branch tips. For [GitLab](https://docs.gitlab.com/api/merge_requests/), it compares the latest diff base and head. If an object is missing, fetch the corresponding history from a trusted source and open the link again.
 
+**Load files** shows public patches even if those commits are missing. Each page requests up to 20 files from [GitHub](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) or [GitLab](https://docs.gitlab.com/api/merge_requests/#list-merge-request-diffs) and checks the request version again before showing the response. Each response is limited to 1 MiB and each file preview to 4,096 display rows. The host can omit files or shorten patches. Use **Open local diff** to review the full comparison when the objects are available.
+
 The preview is read-only. It does not switch branches, fetch missing objects, post comments or submit approvals. Private requests and self-managed hosts are outside this preview.
 
 ## Compare images

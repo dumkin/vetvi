@@ -1,9 +1,12 @@
 //! An explicit public request preview. The remote host supplies metadata,
 //! never a fetch command, revision expression, path or credential.
 use super::*;
+pub(crate) use host::{Changes, File};
 use host::{Link, Range, Summary};
 
+mod browser;
 mod host;
+pub use browser::{Browse, Browser};
 
 pub const COMMAND: &str = "GitHub pull request or GitLab merge request";
 
@@ -12,6 +15,7 @@ pub struct Card {
     key: String,
     cancel: read::Cancellation,
     pub result: Option<Result<Preview>>,
+    pub files: Browser,
 }
 
 impl Card {
@@ -84,12 +88,16 @@ pub fn valid_link(text: &str) -> bool {
 // A canceled quit restores the same dialog and UI ticket. Deliver the
 // response to that suspended dialog without replacing the quit prompt.
 fn pending_card<'a>(menu: Option<&'a mut Menu>, key: &str) -> Option<&'a mut Card> {
+    active_card(menu, key).filter(|card| card.result.is_none())
+}
+
+fn active_card<'a>(menu: Option<&'a mut Menu>, key: &str) -> Option<&'a mut Card> {
     let menu = match menu? {
         Menu::Quit(_, previous, _) => previous.as_deref_mut()?,
         active => active,
     };
     match menu {
-        Menu::Request(card) if card.key == key && card.result.is_none() => Some(card),
+        Menu::Request(card) if card.key == key => Some(card),
         _ => None,
     }
 }
@@ -107,6 +115,7 @@ impl Vetvi {
                 key: key.clone(),
                 cancel: cancel.clone(),
                 result: None,
+                files: Browser::default(),
             })),
             w,
             cx,
@@ -149,6 +158,7 @@ mod tests {
             key: "test".into(),
             cancel: read::Cancellation::default(),
             result: None,
+            files: super::Browser::default(),
         }));
         let mut quit = Menu::Quit("commit drafts".into(), Some(Box::new(card)), None);
         assert!(pending_card(Some(&mut quit), "elsewhere").is_none());

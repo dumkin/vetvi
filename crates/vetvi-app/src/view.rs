@@ -1663,19 +1663,23 @@ impl Vetvi {
         let mut box_ui = surface(c)
             .id("dialog")
             .role(Role::Dialog)
-            .w(px(if matches!(m, Menu::Conflict) {
-                (f32::from(w.viewport_size().width) - 48.).clamp(
-                    300.,
-                    self.resolution.as_ref().map_or(1200., |v| v.content_size.0),
-                )
-            } else if matches!(
-                m,
-                Menu::Rebase | Menu::List("Keyboard shortcuts" | "Assign shortcut")
-            ) {
-                850.
-            } else {
-                600.
-            }))
+            .w(px(
+                if matches!(m, Menu::Request(card) if card.files.visible) {
+                    forge::Browser::width(w)
+                } else if matches!(m, Menu::Conflict) {
+                    (f32::from(w.viewport_size().width) - 48.).clamp(
+                        300.,
+                        self.resolution.as_ref().map_or(1200., |v| v.content_size.0),
+                    )
+                } else if matches!(
+                    m,
+                    Menu::Rebase | Menu::List("Keyboard shortcuts" | "Assign shortcut")
+                ) {
+                    850.
+                } else {
+                    600.
+                },
+            ))
             .max_h(px(height - 90.))
             .p_4()
             .gap_3();

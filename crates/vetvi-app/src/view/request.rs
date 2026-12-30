@@ -1,5 +1,7 @@
 use super::*;
 
+mod files;
+
 pub(super) fn form(app: &Vetvi, c: Paint, cx: &Context<Vetvi>) -> Div {
     let input = app
         .fields
@@ -55,6 +57,9 @@ pub(super) fn preview(
     c: Paint,
     cx: &Context<Vetvi>,
 ) -> Div {
+    if card.files.visible {
+        return files::display(card, height, c, cx);
+    }
     let body = col()
         .id("request-body")
         .overflow_y_scroll()
@@ -175,6 +180,28 @@ pub(super) fn preview(
                 )
             })
             .child(btn("Close", "Cancel", c, cx))
+            .when(
+                card.result
+                    .as_ref()
+                    .is_some_and(|p| p.as_ref().is_ok_and(|p| p.commits().is_some())),
+                |v| {
+                    let label = if card.files.page.is_some() {
+                        "Files"
+                    } else {
+                        "Load files"
+                    };
+                    v.child(
+                        button("request-files", Action::Browse(forge::Browse::Files), c, cx)
+                            .aria_label(label)
+                            .text_color(rgb(c.link))
+                            .child(icon("file"))
+                            .child(label)
+                            .tooltip(|w, cx| {
+                                Tooltip::new("View public patches from this host · F").build(w, cx)
+                            }),
+                    )
+                },
+            )
             .when(review, |v| {
                 v.child(call("Open local diff", "Accept", c, cx))
             }),

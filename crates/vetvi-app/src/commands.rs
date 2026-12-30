@@ -7,6 +7,7 @@ pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
 pub(crate) use graph::GraphTarget;
 #[derive(Clone)]
 pub enum Action {
+    Browse(forge::Browse),
     Resume(String),
     Review(Review),
     Run(&'static str),
@@ -557,6 +558,9 @@ impl Vetvi {
                 }
             }
             Some(Menu::Request(card)) => {
+                if card.files.visible {
+                    return;
+                }
                 if let Some(review) = card.review(&self.t.key).cloned() {
                     self.dismiss(w, cx);
                     self.remember_visit();
@@ -1484,6 +1488,7 @@ impl Vetvi {
             return;
         }
         match a {
+            Action::Browse(action) => self.browse_request(action, w, cx),
             Action::Visit(pick) => self.travel(pick, w, cx),
             Action::TagDetails(key) => self.tag_details(key, true, w, cx),
             Action::TagRemote(key) => self.pick_tag_destination(Some(key), w, cx),
