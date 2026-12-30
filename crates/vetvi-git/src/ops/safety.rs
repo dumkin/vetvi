@@ -1082,12 +1082,42 @@ pub(super) fn check_index_tree(git: &Git, target: &str) -> Result<()> {
     check_names(&git.root, &files, &[])
 }
 
+const OTHERS: &[&str] = &["ls-files", "-o", "--exclude-standard", "-z"];
+const IGNORED: &[&str] = &["ls-files", "-oi", "--exclude-standard", "--directory", "-z"];
+
+/// A clean, local switch still needs all five checks. Inspect both kinds
+/// of untracked path while Git checks the worktree (including gitlinks).
+/// Resolve the branch again after reading the pinned tree, on the fourth
+/// worker. All readers finish before the writer can start.
+pub(super) fn clean_switch_status(
+    git: &Git,
+    name: &str,
+    tip: &str,
+    status: &[&str],
+) -> Result<Vec<u8>> {
+    let ([raw, untracked, ignored], tree) = command::read_pair(
+        || git.read_batch([status, OTHERS, IGNORED]),
+        || {
+            let tree = git.read(&["ls-tree", "-r", "-z", "--name-only", tip])?;
+            let target = git.commit_oid(&format!("refs/heads/{name}"))?;
+            ensure!(target == tip, "Branch moved. Refresh before switching.");
+            Ok(tree)
+        },
+    )?;
+    check_incoming(git, tree, untracked, ignored)?;
+    Ok(raw)
+}
+
 pub(super) fn incoming(git: &Git, target: &str) -> Result<()> {
     let [tree, untracked, ignored] = git.read_batch([
         &["ls-tree", "-r", "-z", "--name-only", target],
-        &["ls-files", "-o", "--exclude-standard", "-z"],
-        &["ls-files", "-oi", "--exclude-standard", "--directory", "-z"],
+        OTHERS,
+        IGNORED,
     ])?;
+    check_incoming(git, tree, untracked, ignored)
+}
+
+fn check_incoming(git: &Git, tree: Vec<u8>, untracked: Vec<u8>, ignored: Vec<u8>) -> Result<()> {
     let files = list_paths(&tree)?;
     drop(tree);
     check_names(&git.root, &files, &[])?;

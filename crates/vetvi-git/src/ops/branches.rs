@@ -61,7 +61,11 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
             if let Checkout { tip, .. } = op {
                 ensure!(tip == &oid, "Branch moved. Refresh before switching.");
             }
-            safety::switching(git, s, &oid)?;
+            // A local Checkout checks incoming paths at the preview boundary
+            // or together with the final status in direct::verify_switch.
+            if !matches!(op, Checkout { track: None, .. }) {
+                safety::switching(git, s, &oid)?;
+            }
             if let Checkout {
                 track: Some(remote),
                 ..

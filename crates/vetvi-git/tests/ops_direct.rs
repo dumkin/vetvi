@@ -63,6 +63,47 @@ fn apply(r: &Fixture, op: Operation) -> Result<Status> {
 }
 
 #[test]
+fn local_checkout_checks_late_ignored_paths_before_preview_and_before_switching() -> Result<()> {
+    if !isolated(Some(
+        "local_checkout_checks_late_ignored_paths_before_preview_and_before_switching",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    let root = r.root();
+    r.commit("file", "one", "first");
+    r.git(&["switch", "-c", "topic"]);
+    r.commit("incoming", "theirs", "topic");
+    let tip = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["switch", "main"]);
+    r.commit(".gitignore", "/incoming\n", "ignore local file");
+    let op = Checkout {
+        name: "topic".into(),
+        tip,
+        track: None,
+    };
+    let plan = ops::plan(root, op.clone())?;
+    let loc = read::locate(root)?;
+    let file = root.join("incoming");
+    activity::clear(None);
+    let result = request(&r, op.clone())?.run(&loc, || {
+        fs::write(&file, "private")?;
+        Ok(())
+    });
+    assert!(result.is_err_and(|e| e.to_string().contains("untracked or ignored")));
+    assert!(ops::plan(root, op.clone()).is_err());
+    assert!(ops::execute(plan).is_err());
+    // A stale clean observation may become a review. Check paths on that route too.
+    let stale = request(&r, op)?;
+    fs::write(root.join("file"), "edit")?;
+    assert!(stale.run(&loc, || Ok(())).is_err());
+    assert!(!activity::events(None).iter().any(|e| e.command == "switch"));
+    assert_eq!(fs::read(&file)?, b"private");
+    assert_eq!(r.git(&["branch", "--show-current"]), "main");
+    Ok(())
+}
+
+#[test]
 fn clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files() -> Result<()> {
     if !isolated(Some(
         "clean_local_checkout_prepares_once_and_rechecks_both_tips_and_files",

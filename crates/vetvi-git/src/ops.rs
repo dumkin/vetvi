@@ -376,14 +376,23 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// A preview must be applicable before we offer it for review. Repeat the
-    /// dry run when it returns, even if the selected lines still match.
-    fn check_patch(&self) -> Result<()> {
-        if matches!(self.op, Operation::Partial { .. }) {
-            let [cmd] = self.prepared.commands.as_slice() else {
-                bail!("Expected a single patch.");
-            };
-            self.git.read_cmd(&cmd.clone().arg("--check"))?;
+    /// Check before presenting a preview and again before executing it.
+    /// The locked direct paths have their own last-moment checks.
+    fn check_preview(&self) -> Result<()> {
+        match &self.op {
+            Operation::Partial { .. } => {
+                let [cmd] = self.prepared.commands.as_slice() else {
+                    bail!("Expected a single patch.");
+                };
+                self.git.read_cmd(&cmd.clone().arg("--check"))?;
+            }
+            Operation::Checkout {
+                track: None, tip, ..
+            } => {
+                let before = self.before.as_ref().context("Missing repository preview")?;
+                safety::switching(&self.git, before, tip)?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -623,7 +632,7 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
 
 pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
     let plan = build_plan(root, op)?;
-    plan.check_patch()?;
+    plan.check_preview()?;
     Ok(plan)
 }
 
@@ -772,7 +781,7 @@ fn execute_inner(plan: Plan, control: &CloneControl) -> Result<String> {
         current == plan.prepared,
         "The operation changed since preview. Refresh and review again."
     );
-    plan.check_patch()?;
+    plan.check_preview()?;
     // A status filter could have moved the branch after the overlapping
     // lookup. A direct switch already verifies this in verify_switch().
     if let Some((name, tip)) = plan

@@ -99,15 +99,15 @@ impl Direct {
             "Repository changed. Reopen the working tree."
         );
         if !plan.direct_for(&self.observed)? {
-            plan.check_patch()?;
+            plan.check_preview()?;
             return Ok(Attempt::Review(Box::new(plan)));
         }
         // For a direct, hook-free index edit the only command is git apply
         // --cached. It checks the whole patch under the index lock before
         // replacing the index. There is no --reject or --3way fallback.
         // Keep the dry run for every other path, including worktree edits.
-        if !before.builtin_index || !plan.op.index_only() {
-            plan.check_patch()?;
+        if matches!(plan.op, Operation::Partial { .. }) && !before.builtin_index {
+            plan.check_preview()?;
         }
         recheck()?;
         if let Operation::Checkout {
@@ -160,21 +160,20 @@ fn head_matches(dir: &std::path::Path, name: &str) -> bool {
 /// Git still enforces checkout exclusions, worktree occupancy and
 /// --no-overwrite-ignore at the actual switch.
 fn verify_switch(git: &Git, name: &str, tip: &str, before: &Snapshot) -> Result<()> {
-    let (status, target) = command::read_pair(
-        || {
-            git.read(&[
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--no-ahead-behind",
-                "--untracked-files=normal",
-                "--ignore-submodules=none",
-            ])
-        },
-        || git.commit_oid(&format!("refs/heads/{name}")),
+    let status = safety::clean_switch_status(
+        git,
+        name,
+        tip,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--no-ahead-behind",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
     )?;
-    ensure!(target == tip, "Branch moved. Refresh before switching.");
     let oid = format!("# branch.oid {}", before.oid()?);
     let branch = format!("# branch.head {}", before.branch()?);
     let mut records = status.split(|&b| b == 0).filter(|r| !r.is_empty());
@@ -199,7 +198,15 @@ fn fingerprint(location: &Location, branch: Option<&str>, op: &Operation) -> Res
         safety::validate_path(&location.common_dir, path)?;
         safety::hash_file(&mut hash, &location.common_dir.join(path))?;
     }
-    if let Some(branch) = branch {
+    // A loose destination ref can move while a concurrent status read is
+    // waiting on a nested worktree. Cover it up to the final fingerprint.
+    let destination = match op {
+        Operation::Checkout {
+            name, track: None, ..
+        } => Some(name.as_str()),
+        _ => None,
+    };
+    for branch in branch.into_iter().chain(destination) {
         let path = Path::new("refs/heads").join(branch);
         safety::validate_path(&location.common_dir, &path)?;
         safety::hash_file(&mut hash, &location.common_dir.join(path))?;
