@@ -226,6 +226,9 @@ fn filtered_options(options: &[(String, Action)], query: &str, rank: bool) -> Ve
 
 impl Vetvi {
     pub fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_resolution() {
+            return;
+        }
         if matches!(self.menu, Some(Menu::Quit(..))) {
             if let Some(Menu::Quit(_, previous, focus)) = self.menu.take() {
                 self.menu = previous.map(|m| *m);
@@ -483,25 +486,7 @@ impl Vetvi {
                 self.close_resolution(w, cx);
                 self.dismiss(w, cx);
             }
-            Some(Menu::Conflict) => {
-                let Some(editor) = self.resolution.as_ref().filter(|v| v.matches(&self.t)) else {
-                    self.message = "The file selection has changed. Reopen the conflict.".into();
-                    return;
-                };
-                let path = editor.path.clone();
-                let original = editor.original.clone();
-                let contents = self.edit.read(cx).value().as_bytes().to_vec();
-                self.prepare(
-                    Op::SaveConflict {
-                        path,
-                        original,
-                        contents,
-                        stage: false,
-                    },
-                    w,
-                    cx,
-                )
-            }
+            Some(Menu::Conflict) => self.save_resolution(false, w, cx),
             Some(Menu::Rebase) => {
                 if let Err(e) = ops::validate_rebase(&self.rebase.steps) {
                     self.message = e.to_string();
@@ -1099,6 +1084,9 @@ impl Vetvi {
                     self.remember_resolution(contents);
                 }
                 if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. }) {
+                    if matches!(self.menu, Some(Menu::Conflict)) {
+                        self.dismiss(w, cx);
+                    }
                     self.close_resolution(w, cx);
                 }
                 if (index_only || matches!(op, Op::Partial { .. }))
@@ -1423,6 +1411,9 @@ impl Vetvi {
         )
     }
     pub fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_resolution() {
+            return;
+        }
         self.t.conflict_arrival = resolution::Arrival::Idle;
         if self.t.bare() && a.requires_worktree() {
             self.message = Tab::BARE_HINT.into();
@@ -2054,6 +2045,7 @@ impl Vetvi {
                 cx,
             ),
             "Save resolution" => self.submit(w, cx),
+            "Save and stage" => self.save_resolution(true, w, cx),
             "Accept selected lines" => self.accept_block(None, w, cx),
             "Toggle base" => {
                 if let Some(editor) = &mut self.resolution {
@@ -3004,12 +2996,16 @@ impl Vetvi {
                             "Deletion requires a missing side and no unsaved edits.".into();
                         return;
                     }
-                    if k == "Use working file"
-                        && let Some(editor) = &mut self.resolution
-                        && !editor.can_stage()
-                    {
-                        editor.warning =
-                            "Resolve all blocks and save the result before staging.".into();
+                    if k == "Use working file" && matches!(self.menu, Some(Menu::Conflict)) {
+                        if let Some(editor) = &mut self.resolution
+                            && !editor.can_stage()
+                        {
+                            editor.warning =
+                                "Resolve all blocks and choose Save & stage to include edits."
+                                    .into();
+                        } else {
+                            self.save_resolution(true, w, cx);
+                        }
                         return;
                     }
                     self.prepare(

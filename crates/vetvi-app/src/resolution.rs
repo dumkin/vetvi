@@ -97,6 +97,7 @@ pub struct Session {
     pub scroll: [UniformListScrollHandle; 3],
     pub dirty: bool,
     pub warning: String,
+    pub saving: Option<&'static str>,
 }
 
 impl Session {
@@ -121,6 +122,7 @@ impl Session {
             scroll: Default::default(),
             dirty: false,
             warning: String::new(),
+            saving: None,
         }
     }
     fn parse<'a>(
@@ -133,6 +135,7 @@ impl Session {
         }
     }
     pub fn rebuild(&mut self, text: &str) {
+        self.warning.clear();
         self.picked.clear();
         self.dirty = text.as_bytes() != self.original;
         self.range = None;
@@ -215,7 +218,10 @@ impl Session {
         Ok((b.range.clone(), replacement))
     }
     pub fn can_stage(&self) -> bool {
-        self.count == 0 && !self.dirty && self.error.is_none()
+        self.resolved() && !self.dirty
+    }
+    pub fn resolved(&self) -> bool {
+        self.count == 0 && self.error.is_none()
     }
     pub fn matches(&self, t: &Tab) -> bool {
         t.path == self.root
@@ -254,6 +260,87 @@ pub fn file_choices(file: Option<&read::StatusFile>) -> Vec<&'static str> {
 }
 
 impl Vetvi {
+    pub fn saving_resolution(&self) -> bool {
+        self.resolution.as_ref().is_some_and(|s| s.saving.is_some())
+    }
+
+    /// The editor is the review surface. Keep the buffer and selection
+    /// alive until the checked write finishes, including on stale data.
+    pub fn save_resolution(&mut self, stage: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.menu, Some(Menu::Conflict)) || self.saving_resolution() {
+            return;
+        }
+        let waiting = self.preview
+            || self.writing()
+            || self.fetching()
+            || self.busy
+            || self.writes.full()
+            || self.t.pending_index.is_some();
+        let Some(editor) = &mut self.resolution else {
+            return;
+        };
+        let contents = self.edit.read(cx).value();
+        let changed = contents.as_bytes() != editor.original;
+        let warning = if waiting {
+            "Wait for repository verification or the pending Git operation to finish."
+        } else if self.t.stale
+            || self.t.health.issue().is_some()
+            || !editor.matches(&self.t)
+            || !self.db.trusted(&self.t.path, &self.t.key)
+        {
+            "Check the working tree and reopen the file. Copy any unsaved edits first."
+        } else if stage
+            && (!editor.resolved()
+                || !editor
+                    .parse(&contents)
+                    .is_ok_and(|blocks| blocks.is_empty()))
+        {
+            "Resolve all markers before staging, or save progress instead."
+        } else if !stage && !changed {
+            "There are no unsaved changes."
+        } else {
+            ""
+        };
+        if !warning.is_empty() {
+            editor.warning = warning.into();
+            cx.notify();
+            return;
+        }
+        let path = editor.path.clone();
+        let token = editor.token.clone();
+        let op = if changed {
+            editor.saving = Some(if stage {
+                "Saving and staging…"
+            } else {
+                "Saving progress…"
+            });
+            Op::SaveConflict {
+                path,
+                original: editor.original.clone(),
+                contents: contents.as_bytes().to_vec(),
+                stage,
+            }
+        } else {
+            editor.saving = Some("Staging resolved file…");
+            Op::Resolve {
+                path,
+                side: ops::Resolution::Working,
+            }
+        };
+        self.focus.focus(w, cx);
+        let work = op.clone();
+        self.write_task(
+            op,
+            move |loc| {
+                let plan = ops::plan(&loc.context("Missing working tree")?.root, work)?;
+                plan.check_conflict(&token)?;
+                ops::execute(plan).map(|msg| ops::Attempt::Applied(msg, None))
+            },
+            w,
+            cx,
+        );
+    }
+
     pub fn first_conflict(&mut self, automatic: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.t.stale || self.t.status.is_none() || self.t.unresolved_files() == 0 {
             self.message = "Refresh the working tree to check for conflicts.".into();
@@ -364,7 +451,12 @@ impl Vetvi {
         self.edit.update(cx, |v, cx| v.set_value("", w, cx));
     }
     pub fn resume_resolution(&mut self, warning: String, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.resolution.as_mut().filter(|v| v.matches(&self.t)) {
+        if let Some(editor) = self
+            .resolution
+            .as_mut()
+            .filter(|v| v.saving.is_some() || v.matches(&self.t))
+        {
+            editor.saving = None;
             editor.warning = warning;
             self.dialog(Menu::Conflict, w, cx);
             self.edit.update(cx, |v, cx| v.focus(w, cx));

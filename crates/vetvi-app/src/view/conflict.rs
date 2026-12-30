@@ -135,6 +135,13 @@ impl Vetvi {
         let Some(editor) = &self.resolution else {
             return col().child("Reopen the conflicted file.");
         };
+        if let Some(progress) = editor.saving {
+            return col()
+                .gap_2()
+                .p_3()
+                .child(txt(editor.path.display().to_string()))
+                .child(txt(progress).text_color(rgb(c.accent)));
+        }
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
         let wide = width >= 1000.;
@@ -303,9 +310,11 @@ impl Vetvi {
                 .pt_2()
                 .child(
                     txt(if editor.can_stage() {
-                        "Review before staging"
+                        "Stage the saved working file"
+                    } else if editor.dirty && editor.resolved() {
+                        "Save progress leaves the index unchanged"
                     } else {
-                        "Saving leaves the index unchanged"
+                        "Resolve all markers to stage this file"
                     })
                     .flex_1()
                     .text_color(rgb(c.muted)),
@@ -328,17 +337,12 @@ impl Vetvi {
                     };
                     v.child(call(label, "Use working file", c, cx))
                 })
-                .when(!editor.can_stage(), |v| {
-                    v.child(call(
-                        if editor.count > 0 {
-                            "Save progress"
-                        } else {
-                            "Save result"
-                        },
-                        "Save resolution",
-                        c,
-                        cx,
-                    ))
+                .when(editor.dirty && !editor.resolved(), |v| {
+                    v.child(call("Save progress", "Save resolution", c, cx))
+                })
+                .when(editor.dirty && editor.resolved(), |v| {
+                    v.child(btn("Save progress", "Save resolution", c, cx))
+                        .child(call("Save & stage", "Save and stage", c, cx))
                 }),
         )
     }

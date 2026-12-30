@@ -242,11 +242,14 @@ try {
     Start-Sleep -Seconds 3
     Save-ConflictFrame '00-trust'
     Send-ConflictKey 13 Ctrl 5500
-    Save-ConflictFrame '01-graph'
-    Send-ConflictKey 87
+    Save-ConflictFrame '01-arrival'
+    # A fresh conflicted checkout opens the first file automatically.
+    Send-ConflictKey 27
     Save-ConflictFrame '02-working'
-    Send-ConflictKey 13 None 1500
+    Send-ConflictKey 82 None 1500
     Save-ConflictFrame '03-editor' -WaitForDialog
+    Send-ConflictKey 66 Alt
+    Save-ConflictFrame '03-ancestor' -WaitForDialog
     Send-ConflictKey 40 Alt
     Save-ConflictFrame '04-second'
     Send-ConflictKey 50 Alt
@@ -257,9 +260,7 @@ try {
     if ($edited.entries -cne $before.entries -or $edited.worktree_sha256 -ne $before.worktree_sha256) {
         throw 'Editor changed the index or file before Save'
     }
-    Send-ConflictKey 13 Ctrl 2000
-    Save-ConflictFrame '07-save-preview' -WaitForDialog
-    Send-ConflictKey 13 Ctrl
+    Send-ConflictKey 83 Ctrl
     $deadline = $clock.ElapsedMilliseconds + 30000
     while ([IO.File]::ReadAllText($settings) -ceq $original -and $clock.ElapsedMilliseconds -lt $deadline) {
         Start-Sleep -Milliseconds 300
@@ -271,8 +272,8 @@ try {
         $saved.status -ne 'UU settings.ini') { throw 'Save did not preserve all three stages and the exact edited text' }
     Send-ConflictKey 87
     Save-ConflictFrame '09-use-working-file'
-    Send-ConflictKey 54 Alt 2000
-    Save-ConflictFrame '10-resolve-preview' -WaitForDialog
+    Send-ConflictKey 82 None 1500
+    Save-ConflictFrame '10-saved-result' -WaitForDialog
     Send-ConflictKey 13 Ctrl
     $deadline = $clock.ElapsedMilliseconds + 30000
     while ((Invoke-ConflictGit @('ls-files','--unmerged')) -and $clock.ElapsedMilliseconds -lt $deadline) {

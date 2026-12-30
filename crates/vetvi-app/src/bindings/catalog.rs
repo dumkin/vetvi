@@ -519,6 +519,7 @@ pub const CATALOG: &[Command] = &[
     command("conflict.base", "Toggle base", CONFLICT, "alt+b"),
     command("conflict.lines", "Accept selected lines", CONFLICT, "alt+l"),
     command("conflict.save", "Save resolution", CONFLICT, "mod+s"),
+    command("conflict.stage", "Save and stage", CONFLICT, "mod+enter"),
 
     // rebase
     command("rebase.move_up", "Move step up", REBASE, "alt+up"),

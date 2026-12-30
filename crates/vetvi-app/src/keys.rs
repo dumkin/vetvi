@@ -199,6 +199,11 @@ impl Vetvi {
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.t.conflict_arrival = resolution::Arrival::Idle;
+        if self.saving_resolution() {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         self.cancel_hints(cx);
         let k = e.keystroke.key.as_str();
         if k != "enter" {
@@ -313,7 +318,7 @@ impl Vetvi {
                     }
                 }
                 "enter"
-                    if (ctrl && !shift && !m.alt)
+                    if (ctrl && !shift && !m.alt && !matches!(self.menu, Some(Menu::Conflict)))
                         || matches!(
                             self.menu,
                             Some(Menu::List(_) | Menu::Form(..) | Menu::Notice(..))

@@ -105,11 +105,12 @@ Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It
 | Resolve the selected conflict, move by conflict | R in working files, Alt+Up/Down |
 | Choose ours, theirs, both, reverse order or base | Alt+1/2/3/4/5 in the resolver |
 | Show or hide the common ancestor, toggle the line view | Alt+B, Alt+L |
-| Save progress, use the working file, continue | Ctrl+S, Alt+6, Alt+Enter in the repository |
+| Save progress, save and stage, use the saved working file | Ctrl+S, Ctrl+Enter, Alt+6 in the resolver |
+| Continue after resolving all conflicts | Alt+Enter in the repository |
 
 The first time you open a conflicted checkout, Vetvi selects the first available conflict. Your input or an explicit navigation destination takes precedence. **Show base** opens a separate pane above **Ours**, **Result**, and **Theirs**. Use the branch labels to tell the sides apart, especially during a rebase. Only a base block from a three-way conflict marker can replace a block directly. **Full file** is read-only context. **Continue** is available after all affected paths are resolved in the index.
 
-Saving a conflict result and staging it are separate operations. Inspect the result before selecting **Use working file**. Check the meaning of each side during rebase.
+**Save progress** writes the current text without staging, even if some blocks are unfinished. When all markers are gone, inspect the result and choose **Save & stage** to resolve just this file. **Ctrl+Enter** also stages an already saved result. **Alt+6** only uses the working file when you have no unsaved edits. Canceling a dirty editor asks before discarding the in-memory changes.
 
 ## Customize a profile
 
