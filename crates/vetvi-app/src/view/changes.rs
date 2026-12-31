@@ -2,6 +2,20 @@
 use super::*;
 use explorer::{Change, Changes};
 
+pub(super) fn working_summary(t: &Tab, from: &str, included: bool) -> String {
+    let files = t.files.len();
+    let untracked = match (included, t.review_untracked) {
+        (true, Some(n)) => format!("{n} untracked included"),
+        (false, Some(n)) if !t.stale => format!("{n} untracked excluded"),
+        (true, None) => "Untracked included".to_owned(),
+        (false, _) => "Untracked excluded".to_owned(),
+    };
+    format!(
+        "{from} → disk · {files} {} · {untracked}",
+        if files == 1 { "file" } else { "files" }
+    )
+}
+
 impl Change {
     fn presentation(self, c: Paint) -> (&'static str, &'static str, u32) {
         match self {

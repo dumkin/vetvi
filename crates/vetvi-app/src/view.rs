@@ -853,27 +853,44 @@ impl Vetvi {
                     let branch = matches!(cmp.request, Review::Branch { .. });
                     let pair = branch || matches!(cmp.request, Review::Trees { .. });
                     if pair {
-                        let mode = if branch {
-                            "Merge base → B"
+                        let mode = if branch && cmp.from.is_none() {
+                            "No unique merge base"
+                        } else if branch {
+                            "From merge base"
                         } else {
-                            "A → B"
+                            "Exact trees"
                         };
                         let toggle = if branch {
-                            "Use A → B"
+                            "Use exact trees"
                         } else {
                             "Use merge base"
                         };
                         details = details.child(
                             line()
                                 .gap_1()
-                                .child(txt(mode).text_color(rgb(c.muted)).flex_1())
+                                .child(
+                                    txt(mode)
+                                        .id("comparison-mode")
+                                        .role(Role::Label)
+                                        .aria_label(format!(
+                                            "{mode} · {} · {a} to {b}",
+                                            t.caption()
+                                        ))
+                                        .text_color(rgb(c.muted))
+                                        .flex_1(),
+                                )
                                 .child(
                                     btn(toggle, "Comparison mode", c, cx).text_color(rgb(c.link)),
                                 ),
                         );
                     }
                     if let Some(untracked) = t.combined_review() {
-                        details = details.child(self.working_scope(untracked, c, cx));
+                        let scope = changes::working_summary(t, a, untracked);
+                        details = details.child(txt(scope.clone()).id("working-summary")
+                            .role(Role::Label)
+                            .aria_label(scope.clone()).text_color(rgb(c.muted))
+                            .tooltip(move |w,cx| Tooltip::new(format!("{scope}. Counts include the full comparison before filtering. Excluded files use the last working tree status.")).build(w,cx)))
+                            .child(self.working_scope(untracked, c, cx));
                     } else if (!branch || cmp.from.is_some())
                         && cmp.push_state != Some(read::PushState::Unknown)
                     {

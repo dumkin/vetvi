@@ -15,6 +15,7 @@ pub(crate) struct Finder {
     step_when_ready: Option<isize>,
     expanded: bool,
     head_only: bool,
+    direct: bool,
     explicit_ref: Option<String>,
     error: Option<String>,
     selected: Option<usize>,
@@ -26,6 +27,36 @@ pub(crate) struct Finder {
     scroll: UniformListScrollHandle,
 }
 impl Finder {
+    fn scope_summary(&self) -> String {
+        let scope = self.explicit_ref.as_deref().unwrap_or(if self.head_only {
+            "HEAD"
+        } else {
+            "All refs"
+        });
+        if self.direct {
+            return "Exact SHA in the loaded graph".into();
+        }
+        let limit = if self.expanded {
+            read::MAX_SEARCH_RESULTS
+        } else {
+            FIRST_PAGE
+        };
+        let n = self.token.scanned();
+        let phase = if self.busy {
+            format!("Searching · {n} scanned · up to {limit} matches")
+        } else if self.results.more {
+            format!(
+                "Partial · {n} scanned · limit {limit} or {} MiB",
+                read::MAX_SEARCH_BYTES / (1024 * 1024)
+            )
+        } else if self.selected.is_none() && self.count() > 1 {
+            format!("Choose a match · {n} scanned")
+        } else {
+            format!("{n} scanned · search complete")
+        };
+        format!("{scope} · {phase}")
+    }
+
     fn count(&self) -> usize {
         self.exact.len() + self.results.commits.len()
     }
@@ -166,6 +197,7 @@ impl Vetvi {
             step_when_ready: None,
             expanded: false,
             head_only: false,
+            direct: false,
             explicit_ref: None,
             error: None,
             scroll: Default::default(),
@@ -193,6 +225,7 @@ impl Vetvi {
         f.token.cancel();
         f.token = Arc::default();
         f.expanded = more;
+        f.direct = false;
         f.step_when_ready = step;
         f.explicit_ref = None;
         if !more {
@@ -251,6 +284,7 @@ impl Vetvi {
         } else {
             None
         };
+        f.direct = loaded.is_some();
         let tick = f.token.clone();
         cx.spawn(async move |this, cx| {
             loop {
@@ -532,6 +566,7 @@ impl Vetvi {
         let toggle = |title: &'static str, glyph, get: fn(&mut Finder) -> &mut bool, expanded| {
             line()
                 .id(title)
+                .debug_selector(move || title.into())
                 .role(Role::Button)
                 .aria_label(title)
                 .aria_expanded(expanded)
@@ -569,6 +604,7 @@ impl Vetvi {
         };
         let scope_button = line()
             .id("search-scope")
+            .debug_selector(|| "search-scope".into())
             .gap_1()
             .p_1()
             .rounded_sm()
@@ -582,8 +618,13 @@ impl Vetvi {
             .when(width > 490., |v| v.child(scope))
             .aria_label(help.clone())
             .tooltip(move |w, cx| Tooltip::new(help.clone()).build(w, cx))
+            .role(if f.explicit_ref.is_some() {
+                Role::Label
+            } else {
+                Role::Button
+            })
             .when(f.explicit_ref.is_none(), |v| {
-                v.role(Role::Button)
+                v.aria_toggled(f.head_only.into())
                     .cursor_pointer()
                     .hover(move |el| el.bg(rgb(c.hover)))
                     .on_click(cx.listener(|s, _, w, cx| {
@@ -663,12 +704,8 @@ impl Vetvi {
             .border_b_1()
             .border_color(rgb(c.edge))
             .child(bar);
-        if f.results.more && !f.busy {
-            let hint = if f.expanded {
-                "Result limit reached. Use filters to narrow the search."
-            } else {
-                "More matches available"
-            };
+        if !self.t.last_query.is_empty() && f.error.is_none() {
+            let hint = f.scope_summary();
             panel = panel.child(
                 line()
                     .px_2()
@@ -676,15 +713,22 @@ impl Vetvi {
                     .h(px(30.))
                     .bg(rgb(c.panel))
                     .child(
-                        txt(hint)
+                        txt(hint.clone())
+                            .id("search-progress")
+                            .role(Role::Status)
+                            .aria_label(hint.clone())
+                            .accessibility_id("graph.search.progress")
                             .text_size(px(12.))
-                            .text_color(rgb(c.muted))
-                            .truncate(),
+                            .text_color(rgb(if f.results.more { c.gold } else { c.muted }))
+                            .flex_1()
+                            .truncate()
+                            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
                     )
-                    .when(!f.expanded, |row| {
+                    .when(f.results.more && !f.expanded && !f.busy, |row| {
                         row.child(
                             line()
                                 .id("search-more")
+                                .debug_selector(|| "search-more".into())
                                 .role(Role::Button)
                                 .aria_label("Load more matches")
                                 .px_2()
@@ -711,10 +755,19 @@ impl Vetvi {
                 .pl_2()
                 .gap_1()
                 .overflow_hidden();
-            for name in ["path:", "author:", "ref:", "since:", "until:"] {
+            for (name, sample) in [
+                ("path:", "path:src/lib.rs"),
+                ("author:", "author:\"Sam Smith\""),
+                ("ref:", "ref:origin/main"),
+                ("since:", "since:2026-01-01"),
+                ("until:", "until:2026-12-31"),
+            ] {
                 filters = filters.child(
                     line()
                         .id(name)
+                        .role(Role::Button)
+                        .aria_label(format!("Add filter · {sample}"))
+                        .tooltip(move |w, cx| Tooltip::new(sample).build(w, cx))
                         .cursor_pointer()
                         .px_2()
                         .py_1()
@@ -736,7 +789,30 @@ impl Vetvi {
                         })),
                 );
             }
-            panel = panel.child(filters);
+            panel = panel.child(
+                filters.child(fill()).child(
+                    line()
+                        .id("search-clear")
+                        .debug_selector(|| "search-clear".into())
+                        .role(Role::Button)
+                        .aria_label("Clear search and filters")
+                        .px_2()
+                        .cursor_pointer()
+                        .child(icon("x"))
+                        .when(width > 480., |v| v.child("Clear"))
+                        .tooltip(|w, cx| Tooltip::new("Clear search and filters").build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            if let Some(f) = &mut s.finder {
+                                f.head_only = false;
+                                f.input.update(cx, |input, cx| {
+                                    input.set_value("", w, cx);
+                                    input.focus(w, cx);
+                                });
+                                s.queue_search(w, cx);
+                            }
+                        })),
+                ),
+            );
         }
         if let Some(error) = &f.error {
             return panel.child(txt(error.clone()).px_2().py_1().text_color(rgb(c.gold)));

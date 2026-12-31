@@ -165,6 +165,8 @@ struct Tab {
     updates: revision::Updates,
     review_loading: bool,
     files: Vec<FileItem>,
+    // Counted when the comparison is installed, never during a frame.
+    review_untracked: Option<usize>,
     file: usize,
     viewing: bool,
     patch: Option<read::Patch>,
@@ -402,7 +404,7 @@ impl Tab {
             }
             Some(Review::Trees { from, to }) => format!("Trees   {} → {}", brief(from), brief(to)),
             Some(Review::Branch { base, tip, .. }) => {
-                format!("Branch   {} … {}", brief(base), brief(tip))
+                format!("Branch   {} → {}", brief(base), brief(tip))
             }
             Some(Review::Push {
                 destination,
@@ -423,11 +425,7 @@ impl Tab {
                 .into()
             }
             Some(Review::Worktree(Mode::Untracked)) => "Untracked files".into(),
-            Some(Review::WorkingFrom { base, untracked }) => format!(
-                "{} → Working tree{}",
-                short(base),
-                if *untracked { " + untracked" } else { "" }
-            ),
+            Some(Review::WorkingFrom { base, .. }) => format!("{} → Working tree", brief(base)),
             Some(Review::Worktree(Mode::Unstaged)) => "Index → Working tree".into(),
             Some(Review::Worktree(Mode::Staged)) => "HEAD → Index".into(),
             _ => format!("Commit   {}", short(&self.oid())),

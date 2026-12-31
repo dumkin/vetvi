@@ -1542,6 +1542,21 @@ impl Vetvi {
             })
             .collect();
         self.t.comparison = Some(c);
+        self.t.review_untracked = match self.t.combined_review() {
+            Some(true) => Some(
+                self.t
+                    .files
+                    .iter()
+                    .filter(|file| file.status == '?')
+                    .count(),
+            ),
+            Some(false) if !self.t.stale => self
+                .t
+                .status
+                .as_ref()
+                .map(|status| status.files.iter().filter(|file| file.untracked()).count()),
+            _ => None,
+        };
         if matches!(self.t.request, Some(Review::Push { .. })) {
             self.load_push_endpoint(w, cx);
         }

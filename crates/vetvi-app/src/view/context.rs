@@ -411,11 +411,20 @@ impl Vetvi {
                                     let separator = n > 0
                                         && title != "Branch actions"
                                         && group(&s.options[hits[pos - 1]].1) != group(action);
-                                    let hint = full.clone();
+                                    let consequence = match action {
+                                        Action::Plan(Op::Reset { mode, .. }) => Some(match mode {
+                                            ops::ResetMode::Soft => "Move the branch. Keep the index and working files unchanged.",
+                                            ops::ResetMode::Mixed => "Replace the index. Staged-only edits may be lost. Keep files on disk.",
+                                            ops::ResetMode::Hard => "Replace the index and tracked files on disk. Unsaved changes to tracked files will be lost.",
+                                        }),
+                                        _ => None,
+                                    };
+                                    let hint = consequence.map_or_else(|| full.clone(), str::to_owned);
                                     Some(
                                         button(("context-row", i), Action::Choose(i), c, cx)
                                             .role(Role::MenuItem)
                                             .aria_label(full.clone())
+                                            .when_some(consequence, |v, help| v.aria_description(help))
                                             .when(s.pick == pos, |v| v.aria_active_descendant())
                                             .h(px(row))
                                             .when(separator, |v| {
@@ -433,7 +442,7 @@ impl Vetvi {
                                                 }
                                             }))
                                             .when(
-                                                label.chars().count() as f32 * s.font * 0.55 + 54.
+                                                consequence.is_some() || label.chars().count() as f32 * s.font * 0.55 + 54.
                                                     > width,
                                                 |v| {
                                                     v.tooltip(move |w, cx| {

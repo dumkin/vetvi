@@ -94,9 +94,9 @@ impl Tab {
         }
         let moving = self.head()? != oid;
         let options = [
-            ("Soft · Keep staged and unstaged changes", Reset::Soft),
-            ("Mixed · Unstage changes and keep files", Reset::Mixed),
-            ("Hard · Discard tracked changes", Reset::Hard),
+            ("Soft · Keep the index and files", Reset::Soft),
+            ("Mixed · Replace the index, keep files", Reset::Mixed),
+            ("Hard · Discard staged and unstaged edits", Reset::Hard),
         ]
         .into_iter()
         .filter(|(_, mode)| moving || !matches!(mode, Reset::Soft))
@@ -342,6 +342,9 @@ mod tests {
         };
         assert_eq!(label, "Reset main to origin/main");
         assert_eq!(modes.len(), 3);
+        assert!(modes[0].0.contains("Keep the index and files"));
+        assert!(modes[1].0.contains("Replace the index, keep files"));
+        assert!(modes[2].0.contains("Discard staged and unstaged"));
         assert!(
             matches!(&modes[0].1, Action::Plan(Op::Reset { target, mode: Reset::Soft }) if target == "b")
         );

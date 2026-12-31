@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 #[path = "../../vetvi-git/tests/ops_support/checkout.rs"]
 mod checkout;
+mod history;
 #[path = "../../vetvi-git/tests/ops_support/mod.rs"]
 mod ops_support;
 pub(crate) mod reader;
@@ -293,9 +294,13 @@ fn sidebar_timings(cx: &mut TestAppContext) {
 }
 
 fn open(cx: &mut TestAppContext, fx: &checkout::Branches) -> (Entity<Vetvi>, VisualTestContext) {
+    open_at(cx, fx.repo.root())
+}
+
+fn open_at(cx: &mut TestAppContext, root: &std::path::Path) -> (Entity<Vetvi>, VisualTestContext) {
     // A real checkout wakes GPUI from the file watcher's OS thread.
     cx.background_executor.allow_parking();
-    let loc = read::locate(fx.repo.root()).unwrap();
+    let loc = read::locate(root).unwrap();
     let db = Profile::open(None).unwrap();
     db.remember(&loc.root, &profile::identity(&loc).unwrap())
         .unwrap();
@@ -470,13 +475,18 @@ fn exercise(cx: &mut TestAppContext, dirty: bool, nested: bool, count: usize) {
 
 // Both commits change the same five paths. File counts alone cannot
 // distinguish a stale inspector from the newly selected commit.
-fn assert_inspector(tab: &Tab, tip: &str) {
+fn assert_commit(tab: &Tab, tip: &str) {
     assert!(!tab.working, "expected a commit, got the working tree");
     assert!(!tab.review_loading, "still reading {tip}");
     assert_eq!(tab.oid(), tip);
     assert_eq!(tab.detail.as_ref().unwrap().commit.oid, tip);
     let comparison = tab.comparison.as_ref().unwrap();
     assert_eq!(comparison.to.as_deref(), Some(tip));
+}
+
+fn assert_inspector(tab: &Tab, tip: &str) {
+    assert_commit(tab, tip);
+    let comparison = tab.comparison.as_ref().unwrap();
     assert_eq!(tab.files.len(), 5);
     for (i, file) in tab.files.iter().enumerate() {
         assert_eq!(file.path, format!("delta/{i}"));

@@ -1797,7 +1797,6 @@ impl Vetvi {
                             .cursor_pointer()
                             .when(matched == Some(false) && !selected, |v| {
                                 v.opacity(if c.dark { 0.5 } else { 0.6 })
-                                    .hover(|el| el.opacity(1.))
                             })
                             .when(matched == Some(true), |v| {
                                 v.relative()
@@ -1817,7 +1816,7 @@ impl Vetvi {
                                 v.bg(rgb(c.select)).font_weight(FontWeight::MEDIUM)
                             })
                             .when(!selected, |v| {
-                                v.hover(move |e| e.bg(rgb(tint(c.bg, c.hover, 66))))
+                                v.hover(move |e| e.bg(rgb(tint(c.bg, c.hover, 66))).opacity(1.))
                             })
                             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                                 s.focus.focus(w, cx);

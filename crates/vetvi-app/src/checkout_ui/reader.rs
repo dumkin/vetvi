@@ -11,7 +11,7 @@ pub(crate) fn tree(screen: &mut VisualTestContext) -> Value {
     })
 }
 
-fn keys(screen: &mut VisualTestContext, chords: &'static str) {
+pub(super) fn keys(screen: &mut VisualTestContext, chords: &'static str) {
     for key in chords.split_whitespace() {
         screen.simulate_keystrokes(key);
         screen.simulate_event(gpui::KeyUpEvent {

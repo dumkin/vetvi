@@ -134,6 +134,7 @@ impl HistoryFilter {
 }
 
 pub const MAX_SEARCH_RESULTS: usize = 10_000;
+pub const MAX_SEARCH_BYTES: usize = 8 * 1024 * 1024;
 
 pub fn search_history(
     root: &Path,
@@ -227,7 +228,7 @@ pub fn search_history(
                 }
                 let fields = [hash, parents, name, date, subject, email];
                 retained += fields.iter().map(|f| f.len() + 1).sum::<usize>();
-                if hits.commits.len() == limit || retained > 8 * 1024 * 1024 {
+                if hits.commits.len() == limit || retained > MAX_SEARCH_BYTES {
                     hits.more = true;
                     return Ok(hits);
                 }
