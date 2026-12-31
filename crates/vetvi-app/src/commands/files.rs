@@ -476,6 +476,7 @@ impl Vetvi {
         if folder.is_none() && !multiple {
             commands.extend([
                 "Open in editor",
+                "Open in diff tool",
                 "Reveal in folder",
                 "Terminal here",
                 "Copy path",
@@ -491,6 +492,9 @@ impl Vetvi {
                     commands.extend(["Blame line", "File authors"]);
                 }
             }
+        }
+        if t.working && t.linked.is_none() && !multiple && !patch {
+            commands.push("Check patch");
         }
         let blocked = if multiple || folder.is_some() {
             t.selection_collides()

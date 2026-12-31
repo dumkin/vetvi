@@ -177,6 +177,28 @@ Scroll to zoom at the pointer, drag to pan and double-click to switch between fi
 
 Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It aligns both images at the top left without stretching either one. Pixels outside both images are excluded. The preview supports PNG, JPEG, WebP, GIF, BMP and ICO. Each side is limited to 16 MiB. The shared canvas must fit within 12 million pixels and 8192 pixels per edge. LFS pointers stay local. Animation, metadata and higher bit depth still need separate review.
 
+## Import and compare patches
+
+Choose **Check patch** from the Working tree header, the file menu, or
+the command palette. Select a unified Git patch with standard a/ and b/
+prefixes. For a single text modification with multiple hunks, check the
+whole patch or just one hunk. Review the affected paths and diff before
+choosing **Apply patch**. Vetvi checks the same bytes again and applies
+them to the working tree only. Use `git diff --binary --no-renames` for
+binary changes or moves. Symlinks and submodules need separate review.
+A patch can contain up to 16 MiB and 512 file entries.
+
+Choose **Open in diff tool** from the file menu to compare read-only
+before and after copies. The first use prompts for an application. You can
+change it under **External tools**. A missing side is an empty file labeled
+`absent`. Changes to copies never update the working tree or index.
+
+In the conflict editor, Base is the common ancestor. Ours and Theirs
+identify the two index stages, including the upstream and replayed sides
+during a rebase. If **Save & stage** saves the result but cannot update
+the index, **Retry stage** checks that the saved file and conflict stages
+still match. External edits must be reviewed first.
+
 ## Make changes
 
 For an untracked file, open **Ignore in .gitignore** and pick the file, its

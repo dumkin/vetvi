@@ -633,6 +633,16 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
     })
 }
 
+/// The disk write succeeded. Bind a retry to the new bytes and the
+/// exact three stages read before saving, even if another writer won.
+#[derive(Debug)]
+pub struct ConflictSaved(pub ConflictToken);
+impl std::fmt::Display for ConflictSaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Saved the file, but staging failed. Check the index, then retry staging.")
+    }
+}
+
 /// Feed Git the reviewed buffer, including the real path for clean filters
 /// and EOL conversion. A concurrent edit after the save must never get
 /// swept into the index by a later 'git add'.
@@ -641,7 +651,7 @@ fn resolution_entry(
     path: &Path,
     contents: &[u8],
     metadata: &fs::Metadata,
-) -> Result<Cmd> {
+) -> Result<(Cmd, ConflictToken)> {
     let raw = conflict::stages(git, path)?;
     conflict::present(&raw)?;
     let mode = resolution_mode(git, &raw, metadata)?;
@@ -661,18 +671,21 @@ fn resolution_entry(
     // --cacheinfo alone stores zero stat data. Git's merge --abort then
     // refuses even identical bytes until an incidental status or diff.
     // Refresh in the same index transaction without adding any other path.
-    Ok(Cmd::new(&[
-        "update-index",
-        "-q",
-        "--unmerged",
-        "--ignore-submodules",
-        "--add",
-        "--cacheinfo",
-        mode,
-        &oid,
-    ])
-    .arg(path)
-    .arg("--refresh"))
+    Ok((
+        Cmd::new(&[
+            "update-index",
+            "-q",
+            "--unmerged",
+            "--ignore-submodules",
+            "--add",
+            "--cacheinfo",
+            mode,
+            &oid,
+        ])
+        .arg(path)
+        .arg("--refresh"),
+        conflict::token(&raw, contents),
+    ))
 }
 
 fn resolution_mode(_git: &Git, stages: &[u8], _metadata: &fs::Metadata) -> Result<&'static str> {
@@ -720,6 +733,16 @@ pub(super) fn save_conflict(
     let entry = stage
         .then(|| resolution_entry(git, path, contents, &metadata))
         .transpose()?;
+    if contents == original
+        && let Some((command, _)) = &entry
+    {
+        ensure!(
+            load_text(&git.root, path)? == original,
+            "The saved file changed. Review it again."
+        );
+        git.write(command)?;
+        return Ok("Staged the saved resolution.".into());
+    }
     let mut temp = tempfile::NamedTempFile::new_in(target.parent().context("Missing parent")?)?;
     temp.write_all(contents)?;
     temp.as_file().set_permissions(metadata.permissions())?;
@@ -729,10 +752,8 @@ pub(super) fn save_conflict(
         "The conflict changed outside the editor."
     );
     temp.persist(target)?;
-    if let Some(entry) = entry {
-        git.write(&entry).context(
-            "Saved the file, but staging failed. Check the index and reopen the conflict.",
-        )?;
+    if let Some((entry, token)) = entry {
+        git.write(&entry).context(ConflictSaved(token))?;
         return Ok("Saved and staged the resolution.".into());
     }
     Ok("Saved. Review and mark as resolved.".into())

@@ -1761,6 +1761,9 @@ impl Vetvi {
             Menu::Confirm { .. } if matches!(self.pending, Some(Op::UndoIgnore(_))) => {
                 "Undo ignore rule?"
             }
+            Menu::Confirm { .. } if matches!(self.pending, Some(Op::ApplyPatch(_))) => {
+                "Patch ready to apply"
+            }
             Menu::Confirm { .. } => "Review operation",
             Menu::FetchGroup(_) => "Fetch repository group?",
             Menu::Conflict => "Resolve conflict",
@@ -2016,7 +2019,11 @@ impl Vetvi {
                     );
             }
             Menu::Confirm { .. } => {
-                ok = "Confirm";
+                ok = if matches!(self.pending, Some(Op::ApplyPatch(_))) {
+                    "Apply patch"
+                } else {
+                    "Confirm"
+                };
                 if let Some(p) = &self.plan {
                     if let Some(edit) = p.ignore_edit() {
                         let undo = matches!(self.pending, Some(Op::UndoIgnore(_)));

@@ -4,6 +4,7 @@ use ops::{ChangeKind, ResetMode as Reset, Resolution as Side};
 mod files;
 mod graph;
 mod patch_export;
+mod patch_import;
 pub(crate) use files::{AfterIndex, FileTarget, PatchEdit, PatchTarget};
 pub(crate) use graph::GraphTarget;
 
@@ -1332,6 +1333,16 @@ impl Vetvi {
                 if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. })
                     && self.resolution.is_some()
                 {
+                    if let (Op::SaveConflict { contents, .. }, Some(saved), Some(editor)) = (
+                        &op,
+                        e.downcast_ref::<ops::ConflictSaved>(),
+                        &mut self.resolution,
+                    ) {
+                        editor.original.clone_from(contents);
+                        editor.token = saved.0.clone();
+                        editor.saved_unstaged = true;
+                        editor.rebuild(&self.edit.read(cx).value());
+                    }
                     self.resume_resolution(self.message.clone(), w, cx);
                     return;
                 }
@@ -2146,9 +2157,11 @@ impl Vetvi {
             }
             "Accept" => self.submit(w, cx),
             "Open repository" => self.choose(w, cx),
+            "Check patch" => self.choose_patch(w, cx),
             "Open in editor" | "Terminal here" | "Reveal in folder" => self.external(k, w, cx),
-            "Choose editor" | "Choose terminal" => {
-                self.choose_tool(k == "Choose editor", false, w, cx)
+            "Open in diff tool" => self.external_diff(w, cx),
+            "Choose editor" | "Choose terminal" | "Choose diff tool" => {
+                self.choose_tool(k, false, w, cx)
             }
             "Open folder" => prompt(self, vec![("Repository folder", blank)]),
             "Find recent repository" => self.run("Repositories", w, cx),

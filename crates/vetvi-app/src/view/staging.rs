@@ -169,6 +169,7 @@ impl Vetvi {
             .child(
                 line()
                     .id("working-branch")
+                    .min_w(px(0.))
                     .gap_1()
                     .px_1()
                     .h(px(22.))
@@ -181,6 +182,7 @@ impl Vetvi {
                     .child(txt(branch.clone()).flex_shrink(1.))
                     .tooltip(move |w, cx| Tooltip::new(branch.clone()).build(w, cx)),
             )
+            .child(tool_help("file-code", "", "Check patch", "Check a patch before applying it".to_owned(), c, cx))
     }
 
     pub(super) fn staging_controls(&self, width: f32, c: Paint, cx: &Context<Self>) -> Div {

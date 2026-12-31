@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use vetvi_core::conflicts;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConflictToken([u8; 32]);
 
 pub struct ConflictFile {
@@ -17,6 +17,7 @@ pub struct ConflictFile {
     /// Text previews. A large or binary blob can exist without a preview.
     pub versions: [Option<String>; 3],
     pub labels: [String; 3],
+    pub blobs: [Option<String>; 3],
 }
 
 fn marker_size(git: &Git, path: &Path) -> Result<Option<usize>> {
@@ -107,7 +108,7 @@ pub(super) fn present(raw: &[u8]) -> Result<[bool; 3]> {
     Ok(present)
 }
 
-fn token(stages: &[u8], original: &[u8]) -> ConflictToken {
+pub(super) fn token(stages: &[u8], original: &[u8]) -> ConflictToken {
     let mut hash = Sha256::new();
     hash.update(stages.len().to_le_bytes());
     hash.update(stages);
@@ -193,6 +194,7 @@ pub fn conflict_file(root: &Path, path: &Path) -> Result<ConflictFile> {
     let raw = stages(&git, path)?;
     let original = conflict_bytes(root, path)?;
     let mut versions = [None, None, None];
+    let mut blobs = [None, None, None];
     for entry in raw.split(|b| *b == 0).filter(|v| !v.is_empty()) {
         let (prefix, name) = entry.split_at(
             entry
@@ -215,6 +217,7 @@ pub fn conflict_file(root: &Path, path: &Path) -> Result<ConflictFile> {
                 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "Invalid conflict stage."
         );
+        blobs[n - 1] = Some(id.to_owned());
         // An ordinary marker block can be tiny in a very large file.
         if git.text(&["cat-file", "-s", id])?.parse::<u64>()? <= 8 * 1024 * 1024 {
             let bytes = git.read(&["cat-file", "blob", id])?;
@@ -232,6 +235,7 @@ pub fn conflict_file(root: &Path, path: &Path) -> Result<ConflictFile> {
         original,
         present: present(&raw)?,
         versions,
+        blobs,
         marker_size: marker_size(&git, path)?,
         labels: labels(&git, &dir),
     })

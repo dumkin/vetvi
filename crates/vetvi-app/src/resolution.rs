@@ -104,6 +104,7 @@ pub struct Session {
     pub token: ops::ConflictToken,
     pub original: Vec<u8>,
     pub labels: [String; 3],
+    pub blobs: [Option<String>; 3],
     pub present: [bool; 3],
     marker_size: Option<usize>,
     full: [Option<Source>; 3],
@@ -117,6 +118,7 @@ pub struct Session {
     pub picked: Vec<(usize, usize)>,
     pub scroll: [UniformListScrollHandle; 3],
     pub dirty: bool,
+    pub saved_unstaged: bool,
     pub warning: String,
     pub saving: Option<&'static str>,
 }
@@ -130,6 +132,7 @@ impl Session {
             token: doc.token,
             original: doc.original,
             labels: doc.labels,
+            blobs: doc.blobs,
             present: doc.present,
             marker_size: doc.marker_size,
             full: doc.versions.map(|v| v.map(Source::new)),
@@ -143,6 +146,7 @@ impl Session {
             picked: Vec::new(),
             scroll: Default::default(),
             dirty: false,
+            saved_unstaged: false,
             warning: String::new(),
             saving: None,
         }
@@ -330,8 +334,10 @@ impl Vetvi {
         }
         let path = editor.path.clone();
         let token = editor.token.clone();
-        let op = if changed {
-            editor.saving = Some(if stage {
+        let op = if changed || (stage && editor.saved_unstaged) {
+            editor.saving = Some(if !changed {
+                "Retrying stage…"
+            } else if stage {
                 "Saving and staging…"
             } else {
                 "Saving progress…"

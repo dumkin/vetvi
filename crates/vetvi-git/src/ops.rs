@@ -10,6 +10,8 @@ use branches::{branches, stash_oid};
 pub use conflict::{ConflictFile, ConflictToken, conflict_file};
 pub use direct::{Attempt, Direct, IndexUpdate};
 mod history;
+mod incoming;
+pub use incoming::IncomingPatch;
 mod index;
 mod init;
 pub use init::{AlreadyInitialized, initial_branch};
@@ -44,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub use history::{RebaseAction, RebaseStep, editor_entry, operation_in_progress, rebase_steps};
-pub use index::{ChangeChunk, ChangeKind, change_chunks, conflict_bytes};
+pub use index::{ChangeChunk, ChangeKind, ConflictSaved, change_chunks, conflict_bytes};
 pub use safety::path_collisions;
 pub use undo::{UndoStatus, undo_status, undo_status_at};
 
@@ -145,6 +147,7 @@ pub enum Operation {
         choice: IgnoreChoice,
     },
     UndoIgnore(Box<IgnoreEdit>),
+    ApplyPatch(Box<IncomingPatch>),
     StashSelected {
         message: String,
         paths: Vec<PathBuf>,
@@ -312,6 +315,7 @@ impl Operation {
             Stash { .. } => "Stash changes",
             Ignore { .. } => "Add ignore rule",
             UndoIgnore(_) => "Undo ignore rule",
+            ApplyPatch(_) => "Apply patch",
             StashSelected { .. } => "Stash selected files",
             RestoreStashed { .. } => "Restore file from stash",
             ApplyStash { pop: true, .. } => "Pop stash",
@@ -608,6 +612,7 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         Undo | Redo => undo::preview(git, op, s),
         Ignore { path, choice } => ignore::prepare(git, s, path, *choice),
         UndoIgnore(edit) => ignore::undo(git, edit),
+        ApplyPatch(patch) => incoming::prepare(git, patch),
         StashSelected { message, paths } => stash::selected(message, paths, s),
         RestoreStashed { index, oid, file } => stash::restore(git, s, *index, oid, file),
         Init { .. } | Clone { .. } => bail!("Not a repository operation"),
@@ -893,6 +898,9 @@ fn apply_checked(
                 // A lost transport response cannot prove that nothing was published.
                 let _ = undo::barrier(&before.git_dir);
             }
+            if error.is::<ConflictSaved>() {
+                return Err(error);
+            }
             if let Ok(Some(active)) = operation_in_progress(&git.root) {
                 bail!(
                     "{error}\n{active} in progress. Review the current worktree before continuing."
@@ -1062,7 +1070,7 @@ fn run_steps(plan: &Plan) -> Result<String> {
                     "Push succeeded. Could not update local tracking. Check the upstream settings.\n{e:#}"
                 )
             }
-            Err(e) => bail!("{e:#}"),
+            Err(e) => return Err(e),
         }
     }
     Ok(if notes.is_empty() {

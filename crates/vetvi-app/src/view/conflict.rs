@@ -31,7 +31,12 @@ impl Vetvi {
             return pane;
         };
         let local = editor.local(side);
-        let subtitle = editor.labels[side].clone();
+        let mut subtitle = editor.labels[side].clone();
+        if let Some(id) = &editor.blobs[side] {
+            subtitle.push_str(&format!(" · blob {}", short(id)));
+        } else {
+            subtitle.push_str(" · Absent");
+        }
         pane = pane.child(
             line()
                 .gap_2()
@@ -386,7 +391,9 @@ impl Vetvi {
                         },
                     )
                     .when(editor.can_stage(), |v| {
-                        let label = if editor.present[1] && editor.present[2] {
+                        let label = if editor.saved_unstaged {
+                            "Retry stage"
+                        } else if editor.present[1] && editor.present[2] {
                             "Stage resolved file"
                         } else {
                             "Keep and stage file"

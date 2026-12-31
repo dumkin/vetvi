@@ -208,8 +208,8 @@ impl Vetvi {
         row(
             0,
             "External tools",
-            "Choose applications for the current worktree. Historical versions open as read-only copies.",
-            &["Choose editor", "Choose terminal"],
+            "Choose an editor, terminal, or diff tool. A diff tool opens two read-only snapshots.",
+            &["Choose editor", "Choose terminal", "Choose diff tool"],
             None,
         );
         row(
@@ -417,7 +417,7 @@ impl Vetvi {
         let yes = i == 1;
         let value = if yes { "yes" } else { "no" };
         let cmd = match title {
-            "External tools" => Some(["Choose editor", "Choose terminal"][i]),
+            "External tools" => Some(["Choose editor", "Choose terminal", "Choose diff tool"][i]),
             "Restore tabs" => {
                 self.prefs.restore = yes;
                 self.save("reopen", value);
