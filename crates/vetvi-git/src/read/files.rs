@@ -101,3 +101,59 @@ pub fn regular_path(root: &Path, path: &Path) -> Result<PathBuf> {
     crate::ops::worktree_file(root, path)?;
     Ok(root.join(path))
 }
+
+/// One directory from an immutable tree. Resolve children by full object ID,
+/// never by a reconstructed or lossy filename.
+#[derive(Clone, Debug)]
+pub struct TreeEntry {
+    pub name: String,
+    pub oid: String,
+    pub mode: String,
+}
+impl TreeEntry {
+    pub fn folder(&self) -> bool {
+        self.mode == "040000"
+    }
+    pub fn gitlink(&self) -> bool {
+        self.mode == "160000"
+    }
+    pub fn link(&self) -> bool {
+        self.mode == "120000"
+    }
+}
+
+pub fn tree_entries(root: &Path, id: &str) -> Result<Vec<TreeEntry>> {
+    ensure!(oid(id), "Choose a full commit or tree ID.");
+    let raw = super::process::capture(
+        command(root)?.args(["ls-tree", "-z", "--full-tree", id]),
+        None,
+        16 * 1024 * 1024,
+        &[0],
+    )?;
+    ensure!(
+        !raw.truncated,
+        "This directory exceeds the 16 MiB listing limit."
+    );
+    let mut rows = Vec::new();
+    for item in raw.bytes.split(|b| *b == 0).filter(|v| !v.is_empty()) {
+        let tab = item
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or_else(|| anyhow::anyhow!("Missing entry name."))?;
+        let parts = std::str::from_utf8(&item[..tab])?
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>();
+        ensure!(parts.len() == 3 && oid(parts[2]), "Invalid tree entry.");
+        let name = String::from_utf8_lossy(&item[tab + 1..])
+            .chars()
+            .map(|c| if c.is_control() { '�' } else { c })
+            .collect();
+        rows.push(TreeEntry {
+            name,
+            oid: parts[2].to_owned(),
+            mode: parts[0].to_owned(),
+        });
+    }
+    rows.sort_by_key(|e| !e.folder());
+    Ok(rows)
+}

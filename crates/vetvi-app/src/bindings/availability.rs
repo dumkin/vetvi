@@ -46,6 +46,10 @@ impl Vetvi {
             | "Unstage lines"
             | "Discard hunk"
             | "Discard lines"
+            | "Stage block"
+            | "Unstage block"
+            | "Stash hunk"
+            | "Stash lines"
             | "Stage replacement"
             | "Unstage replacement" => self
                 .t
@@ -141,6 +145,13 @@ impl Tab {
             return available;
         }
         match title {
+            "Browse commit tree" => self.command_oid().is_some(),
+            "Open diff in new window" => {
+                self.viewing
+                    && self.reader.continuous.is_none()
+                    && self.reader.full.is_none()
+                    && self.patch.as_ref().is_some_and(|p| !p.binary)
+            }
             "Copy original path" => self
                 .item()
                 .and_then(|item| self.previous_path(item))

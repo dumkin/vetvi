@@ -54,6 +54,7 @@ impl AfterIndex {
 pub(crate) enum PatchEdit {
     Line { right: bool },
     Replacement { right: bool },
+    Block { right: bool },
     Hunk,
     DiscardHunk,
 }
@@ -92,6 +93,18 @@ impl PatchTarget {
                         "Unstage replacement"
                     } else {
                         "Stage replacement"
+                    },
+                    None,
+                )
+            }
+            PatchEdit::Block { right } => {
+                source::block(&t.diff, split, row, right)?;
+                t.right = right;
+                (
+                    if staged {
+                        "Unstage block"
+                    } else {
+                        "Stage block"
                     },
                     None,
                 )
@@ -351,6 +364,15 @@ impl Tab {
                     "Stage replacement"
                 });
             }
+            if self.patch_selection(split).is_none()
+                && source::block(&self.diff, split, self.cursor, self.right).is_some()
+            {
+                commands.push(if staged {
+                    "Unstage block"
+                } else {
+                    "Stage block"
+                });
+            }
             if self.patch_selection(split).is_some() {
                 commands.push(if staged {
                     "Unstage lines"
@@ -358,11 +380,13 @@ impl Tab {
                     "Stage lines"
                 });
                 if !staged {
+                    commands.push("Stash lines");
                     commands.push("Discard lines");
                 }
             }
             commands.push(if staged { "Unstage hunk" } else { "Stage hunk" });
             if !staged {
+                commands.push("Stash hunk");
                 commands.push("Discard hunk");
             }
         }
@@ -464,8 +488,11 @@ impl Vetvi {
             .and_then(|f| t.previous_path(f))
             .is_some();
         if text && !t.collision {
-            commands.extend(["File view", "Word wrap"]);
+            commands.extend(["File view", "Word wrap", "Show whitespace"]);
             if t.reader.full.is_none() {
+                if t.reader.continuous.is_none() && t.patch.as_ref().is_some_and(|p| !p.binary) {
+                    commands.push("Open diff in new window");
+                }
                 commands.extend(["Expand context", "Collapse context"]);
             }
         }
@@ -620,6 +647,14 @@ impl Vetvi {
                 name.to_owned()
             } else {
                 self.binding_label(name)
+            };
+            let label = if name.ends_with(" block")
+                && let Some((_, lines, removed)) =
+                    source::block(&t.diff, self.split, t.cursor, t.right)
+            {
+                format!("{label}  −{removed} +{}", lines.len() - removed)
+            } else {
+                label
             };
             let label = if moved && name == "Copy path" {
                 label.replacen(name, "Copy new path", 1)
@@ -821,6 +856,12 @@ mod tests {
         ] {
             let target = PatchTarget::new(&t.diff, split, row, PatchEdit::Replacement { right });
             assert!(target.select(&mut t, split, false).is_none());
+            let block = PatchTarget::new(&t.diff, split, row, PatchEdit::Block { right });
+            assert_eq!(block.select(&mut t, split, false), Some("Unstage block"));
+            assert_eq!(
+                source::block(&t.diff, split, row, right),
+                Some((0, 2..5, 1))
+            );
         }
     }
 

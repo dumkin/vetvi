@@ -202,7 +202,7 @@ pub(super) fn paths(op: &Operation) -> Vec<&Path> {
         AddSubmodule { path, .. } | UnlinkSubmodule(path) => vec![path, Path::new(".gitmodules")],
         RestoreStashed { file, .. } => vec![&file.path],
         Resolve { path, .. } | SaveConflict { path, .. } | UpdateSubmodule(path) => vec![path],
-        Partial { chunk, .. } => vec![&chunk.path],
+        Partial { chunk, .. } | StashFragment { chunk, .. } => vec![&chunk.path],
         _ => vec![],
     }
 }
@@ -235,6 +235,7 @@ impl Snapshot {
                 | RestoreStashed { .. }
                 | Stash { .. }
                 | StashSelected { .. }
+                | StashFragment { .. }
                 | Ignore { .. }
                 | UndoIgnore(_)
                 | ApplyPatch(_)

@@ -207,7 +207,12 @@ impl VerifiedPatch {
     }
 }
 
-fn partial(git: &Git, chunk: &ChangeChunk, lines: &[usize], s: &Snapshot) -> Result<Prepared> {
+pub(super) fn partial(
+    git: &Git,
+    chunk: &ChangeChunk,
+    lines: &[usize],
+    s: &Snapshot,
+) -> Result<Prepared> {
     let checked;
     let current = match &s.verified_patch {
         Some(current) => current,

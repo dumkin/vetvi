@@ -36,6 +36,7 @@ pub(super) fn code_site(
 #[derive(Copy, Clone)]
 pub(super) struct Paint {
     pub(super) hints: bool,
+    pub(super) spaces: bool,
     pub(super) reader: bool,
     pub(super) focus: Option<Focus>,
     pub(super) bg: u32,
@@ -349,6 +350,7 @@ pub(super) fn tool(
         "File authors" => "Show line authors for the selected side of the file",
         "Collapse context" => "Return to three lines of context",
         "Word wrap" => "Wrap long lines",
+        "Show whitespace" => "Show spaces as · and tabs as →",
         "Toggle whitespace" => "Ignore whitespace changes",
         "Toggle tree" => "Switch between paths and folders",
         "Create branch" => "Create a branch from HEAD",
@@ -448,7 +450,10 @@ impl Vetvi {
             && self.edit_branch.is_none()
             && self.focus.is_focused(w))
         .then_some(self.t.focus);
-        Paint::palette(self.dark, reader, focus, self.hints.shown)
+        Paint {
+            spaces: self.show_spaces,
+            ..Paint::palette(self.dark, reader, focus, self.hints.shown)
+        }
     }
 }
 
@@ -456,6 +461,7 @@ impl Paint {
     fn palette(dark: bool, reader: bool, focus: Option<Focus>, hints: bool) -> Self {
         if dark {
             Paint {
+                spaces: false,
                 reader,
                 focus,
                 hints,
@@ -475,6 +481,7 @@ impl Paint {
             }
         } else {
             Paint {
+                spaces: false,
                 reader,
                 focus,
                 hints,

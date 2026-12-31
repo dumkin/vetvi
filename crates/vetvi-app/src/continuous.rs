@@ -1594,7 +1594,7 @@ mod tests {
             let tab = editing(staged, Page::build(patch(EDIT), file(), false, true));
             assert_eq!(
                 tab.patch_commands(false, false).len(),
-                if staged { 4 } else { 5 }
+                if staged { 4 } else { 6 }
             );
             for (scope, expected) in [
                 (Scope::Hunk, vec![]),

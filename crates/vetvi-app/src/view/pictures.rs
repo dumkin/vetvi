@@ -76,11 +76,14 @@ pub(crate) fn available(t: &Tab, title: &str) -> Option<bool> {
         | "Expand context"
         | "Collapse context"
         | "Toggle whitespace"
+        | "Show whitespace"
         | "Copy selected text"
         | "Copy patch lines"
         | "Select all code"
         | "Blame line"
-            if image.is_some() || t.reader.continuous.is_some() && title != "Toggle whitespace" =>
+            if image.is_some()
+                || t.reader.continuous.is_some()
+                    && !matches!(title, "Toggle whitespace" | "Show whitespace") =>
         {
             Some(false)
         }

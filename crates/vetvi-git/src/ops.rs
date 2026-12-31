@@ -35,6 +35,7 @@ pub use remote_settings::remote_settings;
 pub use request_checkout::{RequestHead, RequestWorktree, request_worktree};
 mod safety;
 pub(crate) use safety::{collisions_from_index, is_link, regular_file, validate_path};
+mod fragment;
 mod stash;
 pub use stash::{StashFile, StashVersion, stash_files};
 pub(crate) fn worktree_file(root: &Path, relative: &Path) -> Result<std::fs::File> {
@@ -157,6 +158,10 @@ pub enum Operation {
     },
     UndoIgnore(Box<IgnoreEdit>),
     ApplyPatch(Box<IncomingPatch>),
+    StashFragment {
+        chunk: ChangeChunk,
+        lines: Vec<usize>,
+    },
     StashSelected {
         message: String,
         paths: Vec<PathBuf>,
@@ -331,6 +336,7 @@ impl Operation {
             Ignore { .. } => "Add ignore rule",
             UndoIgnore(_) => "Undo ignore rule",
             ApplyPatch(_) => "Apply patch",
+            StashFragment { .. } => "Stash selected changes",
             StashSelected { .. } => "Stash selected files",
             RestoreStashed { .. } => "Restore file from stash",
             ApplyStash { pop: true, .. } => "Pop stash",
@@ -561,6 +567,7 @@ pub(super) struct Prepared {
     confirmation: Option<Confirmation>,
     index_recovery: Option<IndexRecovery>,
     commands: Vec<Cmd>,
+    fragment: Option<Box<fragment::Edit>>,
     ignore: Option<Box<IgnoreEdit>>,
     push_check: Option<Box<PushCheck>>,
     stash: Option<(usize, String)>,
@@ -579,6 +586,7 @@ impl Prepared {
             confirmation: None,
             index_recovery: None,
             commands: vec![],
+            fragment: None,
             ignore: None,
             push_check: None,
             stash: None,
@@ -632,6 +640,7 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         UndoIgnore(edit) => ignore::undo(git, edit),
         ApplyPatch(patch) => incoming::prepare(git, patch),
         LfsFile(pointer) => lfs::prepare(git, pointer),
+        StashFragment { chunk, lines } => fragment::prepare(git, s, chunk, lines),
         StashSelected { message, paths } => stash::selected(message, paths, s),
         RestoreStashed { index, oid, file } => stash::restore(git, s, *index, oid, file),
         Init { .. } | Clone { .. } => bail!("Not a repository operation"),
@@ -772,7 +781,7 @@ fn build_controlled(
         });
     let summary = if matches!(op, Operation::Fetch(_) | Operation::FetchAll) {
         format!("{}\n{}", prepared.description, git.root.display())
-    } else if prepared.ignore.is_some() {
+    } else if prepared.ignore.is_some() || prepared.fragment.is_some() {
         prepared.description.clone()
     } else if let Some(s) = &before {
         format!(
@@ -1044,6 +1053,9 @@ fn apply_checked(
 }
 
 fn run_steps(plan: &Plan) -> Result<String> {
+    if let Some(edit) = &plan.prepared.fragment {
+        return fragment::execute(plan, edit);
+    }
     if let Some(edit) = &plan.prepared.ignore {
         return ignore::apply(&plan.git, edit, matches!(plan.op, Operation::UndoIgnore(_)));
     }

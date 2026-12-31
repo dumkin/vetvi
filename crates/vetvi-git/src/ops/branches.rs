@@ -383,8 +383,11 @@ pub(super) fn branches(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepar
             pop,
             restore_index,
         } => {
-            s.clean()?;
             let oid = stash_oid(git, *index)?;
+            if let Some(prepared) = fragment::restoration(git, &oid, *index, *pop)? {
+                return Ok(prepared);
+            }
+            s.clean()?;
             safety::incoming(git, &oid)?;
             if let Some(third) =
                 git.optional(&["rev-parse", "--verify", "-q", &format!("{oid}^3")])?

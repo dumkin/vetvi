@@ -523,18 +523,19 @@ impl Vetvi {
                             (true, _) => "Unstage removed line only  −1",
                         };
                         cell = cell.group(group.clone());
-                        if t.replacement(split, i, right).is_some() {
+                        let block = source::block(&t.diff, split, i, right);
+                        if block.is_some() || t.replacement(split, i, right).is_some() {
                             // Borrow the line-number space on hover. Both
                             // scopes are visible before the user clicks and
                             // neither button covers code or changes its width.
                             let action = |key: &'static str,
                                           kind,
-                                          label: &'static str,
-                                          tip: &'static str,
+                                          label: String,
+                                          tip: String,
                                           w: f32,
                                           primary| {
                                 button_base((key, id), edit(kind), c, cx)
-                                    .aria_label(tip)
+                                    .aria_label(tip.clone())
                                     .px_0()
                                     .w(px(w))
                                     .h(px(height - 2.))
@@ -555,12 +556,31 @@ impl Vetvi {
                                         cx.stop_propagation()
                                     })
                                     .child(label)
-                                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                             };
-                            let pair_title = if staged {
-                                "Unstage replacement  −1 +1"
+                            let verb = if staged { "Unstage" } else { "Stage" };
+                            let multi = block.is_some();
+                            let (counts, pair_title) = if let Some((_, range, deleted)) = block {
+                                let counts = format!("−{deleted} +{}", range.len() - deleted);
+                                let title = format!("{verb} block  {counts}");
+                                (
+                                    (if counts.chars().count() > 6 {
+                                        "Both".to_owned()
+                                    } else {
+                                        counts
+                                    }),
+                                    title,
+                                )
                             } else {
-                                "Stage replacement  −1 +1"
+                                (
+                                    "−1 +1".into(),
+                                    if staged {
+                                        "Unstage replacement  −1 +1"
+                                    } else {
+                                        "Stage replacement  −1 +1"
+                                    }
+                                    .into(),
+                                )
                             };
                             pair_tools = Some(
                                 line()
@@ -574,8 +594,12 @@ impl Vetvi {
                                     .group_hover(group, |v| v.opacity(1.))
                                     .child(action(
                                         "stage-pair",
-                                        PatchEdit::Replacement { right },
-                                        "−1 +1",
+                                        if multi {
+                                            PatchEdit::Block { right }
+                                        } else {
+                                            PatchEdit::Replacement { right }
+                                        },
+                                        counts,
                                         pair_title,
                                         44.,
                                         true,
@@ -583,8 +607,8 @@ impl Vetvi {
                                     .child(action(
                                         "stage-line",
                                         PatchEdit::Line { right },
-                                        if l.kind == '+' { "+1" } else { "−1" },
-                                        title,
+                                        if l.kind == '+' { "+1" } else { "−1" }.into(),
+                                        title.into(),
                                         26.,
                                         false,
                                     )),
@@ -660,7 +684,8 @@ impl Vetvi {
                     .selection
                     .filter(|s| s.right == right && s.includes(&t.diff.lines[idx]))
                     .and_then(|s| s.fragment(i, text));
-                let mut displayed = DisplayLine::fragment(text, fragment, t.pan, self.prefs.tab);
+                let mut displayed =
+                    DisplayLine::part(text, fragment, t.pan, self.prefs.tab, c.spaces);
                 let mut runs = Vec::new();
                 let mut start = 0;
                 let run = |len: usize, color: u32| TextRun {

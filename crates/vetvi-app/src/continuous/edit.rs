@@ -19,6 +19,9 @@ pub(crate) enum Scope {
     Line,
     Selection,
     Replacement,
+    Block,
+    StashSelection,
+    StashHunk,
     DiscardHunk,
     DiscardSelection,
 }
@@ -54,6 +57,10 @@ impl Edit {
 
     pub fn title(&self) -> &'static str {
         match (self.scope, self.staged) {
+            (Scope::StashSelection, _) => "Stash lines",
+            (Scope::StashHunk, _) => "Stash hunk",
+            (Scope::Block, true) => "Unstage block",
+            (Scope::Block, false) => "Stage block",
             (Scope::DiscardHunk, _) => "Discard hunk",
             (Scope::DiscardSelection, _) => "Discard lines",
             (Scope::File, false) => "Stage file",
@@ -116,9 +123,16 @@ impl Edit {
                     .context("Choose an isolated one-line replacement.")?
                     .1
                     .to_vec(),
+                Scope::Block => source::block(&page.diff, false, row, true)
+                    .context("Choose a replacement block.")?
+                    .1
+                    .collect(),
                 Scope::Line => vec![line.offset],
-                Scope::Hunk | Scope::DiscardHunk => vec![],
-                Scope::File | Scope::Selection | Scope::DiscardSelection => unreachable!(),
+                Scope::Hunk | Scope::DiscardHunk | Scope::StashHunk => vec![],
+                Scope::File
+                | Scope::Selection
+                | Scope::DiscardSelection
+                | Scope::StashSelection => unreachable!(),
             };
             (line.hunk, lines)
         };
@@ -130,7 +144,11 @@ impl Edit {
             ChangeKind::Stage
         };
         let chunk = ops::ChangeChunk::from_preview(preview, paths.remove(0), kind, hunk)?;
-        Ok(Op::Partial { chunk, lines })
+        if matches!(self.scope, Scope::StashSelection | Scope::StashHunk) {
+            Ok(Op::StashFragment { chunk, lines })
+        } else {
+            Ok(Op::Partial { chunk, lines })
+        }
     }
 }
 
@@ -169,10 +187,21 @@ impl Tab {
             {
                 return None;
             }
-            if staged && matches!(scope, Scope::DiscardHunk | Scope::DiscardSelection) {
+            if staged
+                && matches!(
+                    scope,
+                    Scope::DiscardHunk
+                        | Scope::DiscardSelection
+                        | Scope::StashHunk
+                        | Scope::StashSelection
+                )
+            {
                 return None;
             }
-            if matches!(scope, Scope::Selection | Scope::DiscardSelection) {
+            if matches!(
+                scope,
+                Scope::Selection | Scope::DiscardSelection | Scope::StashSelection
+            ) {
                 if list.current != i {
                     return None;
                 }
@@ -182,6 +211,9 @@ impl Tab {
                 let line = page.diff.lines.get(row)?;
                 match scope {
                     Scope::Line if !matches!(line.kind, '+' | '-') => return None,
+                    Scope::Block => {
+                        source::block(&page.diff, false, row, true)?;
+                    }
                     Scope::Replacement => {
                         source::replacement(&page.diff, false, row, true)?;
                     }
@@ -206,13 +238,20 @@ impl Tab {
             .as_ref()
             .is_some_and(|list| list.selection.is_some())
         {
-            &[Scope::Selection, Scope::File, Scope::DiscardSelection][..]
+            &[
+                Scope::Selection,
+                Scope::StashSelection,
+                Scope::File,
+                Scope::DiscardSelection,
+            ][..]
         } else {
             &[
                 Scope::Replacement,
+                Scope::Block,
                 Scope::Line,
                 Scope::Hunk,
                 Scope::File,
+                Scope::StashHunk,
                 Scope::DiscardHunk,
             ][..]
         };
@@ -272,7 +311,7 @@ impl Vetvi {
         self.t.focus = Focus::Diff;
         self.t.show_file(self.tree);
         self.focus.focus(w, cx);
-        if !target.discards() {
+        if !target.discards() && !matches!(op, Op::StashFragment { .. }) {
             trace_load("index_click");
         }
         self.plan_action(op, false, w, cx);

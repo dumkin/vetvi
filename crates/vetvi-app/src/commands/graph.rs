@@ -194,6 +194,7 @@ impl Tab {
             "Compare",
             "Create branch here",
             "Copy SHA",
+            "Browse commit tree",
             "Highlight path",
             "Pin base",
         ];

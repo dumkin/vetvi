@@ -159,6 +159,34 @@ Click **Review all** above the files, choose **Continuous review** from a file's
 - Click a line or press **Enter** to inspect it in the regular reader, including split view, image comparison and staging tools. **Esc** returns to the list, then closes it. **Alt+A** switches between the current file and the list.
 - Switch worktrees with **Alt+Q** or navigate with **Back / Forward** to return to a continuous review. Vetvi checks the file, side, and patch before restoring the row. A changed patch opens at the file heading. A file opened from the list keeps its **Esc** route back to the list.
 
+### Inspect exact changes
+
+**Show whitespace** (¶) draws spaces as `·` and tab stops with a leading arrow.
+The display setting also applies to continuous and hosted review. Clipboard
+text and Git patches keep the original bytes. **Ignore spaces** filters the
+diff instead. Turn that filter off before editing individual lines.
+
+In a working diff hover over a replacement to see the sizes of both sides.
+**Stage block** applies the contiguous group of removals and additions between
+context lines. A one-line pair has **Stage replacement** (`Alt+J`). The
+neighboring single-line button affects only that line. The staged side has
+the corresponding Unstage actions.
+
+Right-click an unstaged selection and choose **Stash lines**, or choose
+**Stash hunk** for the entire hunk. Review the removals and additions before
+confirming. Only regular, unfiltered UTF-8 text with a complete preview is
+eligible. The stash stores two snapshots of the file so its diff contains just
+the chosen changes. It can contain private text from elsewhere in that file.
+Vetvi leaves the index intact. Apply or pop the fragment in Vetvi while the
+remaining file still matches. If it changed, inspect the stash and compare
+the versions first. A failed restore keeps the stash.
+
+**Browse commit tree** opens the full directory tree of the selected commit in
+a read-only window, including unchanged files. Use ↑/↓ and Enter to browse,
+← to go up, and Tab to focus the code. **Open diff in new window** holds a
+snapshot of the displayed text patch, even if you switch files or change the
+checkout. Use ←/→ to pan the code. Esc closes the extra window.
+
 ## Compare images
 
 | Key | Action |

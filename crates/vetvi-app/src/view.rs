@@ -31,6 +31,7 @@ mod returning;
 pub(crate) use returning::Excerpt;
 mod resize;
 pub(crate) use resize::StagingSplit;
+mod snapshot;
 mod staging;
 mod versions;
 use super::*;
@@ -758,6 +759,25 @@ impl Vetvi {
                                 .child(icon("copy")),
                             )
                             .child(fill())
+                            .when(width > 276., |v| {
+                                v.child(
+                                    button(
+                                        "browse-tree",
+                                        Action::BrowseRevision(d.commit.oid.clone()),
+                                        c,
+                                        cx,
+                                    )
+                                    .aria_label("Browse commit tree")
+                                    .child(icon("folder"))
+                                    .when(width > 422., |v| v.child("All files"))
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new(
+                                            "Browse all files at this commit in a new window",
+                                        )
+                                        .build(w, cx)
+                                    }),
+                                )
+                            })
                             .child(parent_button),
                     )
                     .child(
@@ -1503,7 +1523,11 @@ impl Vetvi {
                             }),
                     )
                 })
-                .when(!t.collision && width > 705., |v| {
+                .when(
+                    !full && width > 655. && t.patch.as_ref().is_some_and(|p| !p.binary),
+                    |v| v.child(tool("arrow-up-right", "", "Open diff in new window", c, cx)),
+                )
+                .when(!t.collision && width > 760., |v| {
                     v.child(tool("file-clock", "", "File history", c, cx))
                         .child(
                             tool("user-round", "", "Blame line", c, cx)
@@ -1545,10 +1569,15 @@ impl Vetvi {
                         .aria_toggled(self.wrap.into())
                         .when(self.wrap, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
                 )
+                .child(
+                    tool("pilcrow", "", "Show whitespace", c, cx)
+                        .aria_toggled(c.spaces.into())
+                        .when(c.spaces, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
+                )
                 .when(!full, |v| {
                     v.child(
                         tool(
-                            "pilcrow",
+                            "filter",
                             if width > 850. { "Ignore spaces" } else { "" },
                             "Toggle whitespace",
                             c,
@@ -1779,6 +1808,9 @@ impl Vetvi {
             }
             Menu::Confirm { .. } if matches!(self.pending, Some(Op::UndoIgnore(_))) => {
                 "Undo ignore rule?"
+            }
+            Menu::Confirm { .. } if matches!(self.pending, Some(Op::StashFragment { .. })) => {
+                "Stash selected changes?"
             }
             Menu::Confirm { .. } if matches!(self.pending, Some(Op::ApplyPatch(_))) => {
                 "Patch ready to apply"

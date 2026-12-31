@@ -93,6 +93,7 @@ pub(super) fn prepare(
         push.unwrap_or("same as fetch")
     ));
     Ok(Prepared {
+        fragment: None,
         description,
         commands,
         confirmation: None,

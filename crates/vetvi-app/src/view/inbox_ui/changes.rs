@@ -514,6 +514,11 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                     })
                 })
                 .when(width > 685., |v| v.child(status(file, c)))
+                .child(
+                    tool("pilcrow", "", "Show whitespace", c, cx)
+                        .aria_toggled(c.spaces.into())
+                        .when(c.spaces, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
+                )
                 .child(selected(
                     f.split,
                     c,
@@ -924,7 +929,7 @@ fn code_cell(
         .text_color(rgb(c.muted))
         .text_right()
     };
-    let mut text = source::DisplayLine::fragment(&code.text, start..end, 0, tab);
+    let mut text = source::DisplayLine::part(&code.text, start..end, 0, tab, c.spaces);
     let sign = if start != 0 {
         "↳".into()
     } else if code.sign == '@' || code.sign == '\\' {

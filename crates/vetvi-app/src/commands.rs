@@ -71,6 +71,7 @@ pub enum Action {
     MoveBlock(isize),
     PickSource(usize, usize),
     Copy(String),
+    BrowseRevision(String),
     ExportPatch(String),
     RevealGap,
     Prompt(&'static str, Vec<(&'static str, String)>),
@@ -1545,7 +1546,10 @@ impl Vetvi {
             }
         };
         let discard = k.starts_with("Discard");
-        let partial = k.ends_with("hunk") || k.ends_with("lines") || k.ends_with("replacement");
+        let partial = k.ends_with("block")
+            || k.ends_with("hunk")
+            || k.ends_with("lines")
+            || k.ends_with("replacement");
         if partial && (bulk || paths.len() != 1) {
             self.message = "Open one modified file to select individual lines.".into();
             return;
@@ -1578,6 +1582,18 @@ impl Vetvi {
                 return;
             }
             let (hunk, lines) = match self.t.patch_selection(self.split) {
+                selection if k.ends_with("block") => {
+                    let t = &self.t;
+                    let Some((hunk, lines, _)) =
+                        source::block(&t.diff, self.split, t.cursor, t.right)
+                            .filter(|_| selection.is_none() && t.can_edit_hunk(self.ignore))
+                    else {
+                        self.message =
+                            "Choose a changed block with removed and added lines.".into();
+                        return;
+                    };
+                    (hunk, lines.collect())
+                }
                 selection if k.ends_with("replacement") => {
                     let t = &self.t;
                     let Some((hunk, pair)) = t
@@ -1633,6 +1649,10 @@ impl Vetvi {
             let Some(preview) = &self.t.patch else { return };
             match ops::ChangeChunk::from_preview(preview, path, kind, hunk) {
                 Ok(chunk) => {
+                    if k.starts_with("Stash ") {
+                        self.prepare(Op::StashFragment { chunk, lines }, w, cx);
+                        return;
+                    }
                     self.prepare(Op::Partial { chunk, lines }, w, cx);
                     if k.ends_with("replacement")
                         && let Some(p) = &mut self.t.pending_index
@@ -1988,6 +2008,7 @@ impl Vetvi {
                 w,
                 cx,
             ),
+            Action::BrowseRevision(id) => self.browse_revision(id, w, cx),
             Action::Plan(op) => self.prepare(op, w, cx),
             Action::Prompt(title, fields) => {
                 self.dialog(
@@ -2087,6 +2108,12 @@ impl Vetvi {
         cx.notify()
     }
     pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if k == "Show whitespace" {
+            self.show_spaces = !self.show_spaces;
+            self.save("show_spaces", if self.show_spaces { "1" } else { "0" });
+            cx.notify();
+            return;
+        }
         if self.inbox_kind().is_some()
             && self.menu.is_none()
             && self.settings.is_none()
@@ -2570,6 +2597,8 @@ impl Vetvi {
             "Copy selected text" => self.copy_diff(false, w, cx),
             "Copy patch lines" => self.copy_diff(true, w, cx),
             "Select all code" => self.select_code(),
+            "Browse commit tree" => self.browse_revision(oid, w, cx),
+            "Open diff in new window" => self.detach_diff(w, cx),
             "File view" => self.toggle_file_view(w, cx),
             "Add local note" => self.add_local_note(w, cx),
             "Review notes" => self.inbox_action(inbox::Action::Note(inbox::NoteOp::List), w, cx),
@@ -3289,6 +3318,10 @@ impl Vetvi {
             | "Stage lines"
             | "Unstage lines"
             | "Discard lines"
+            | "Stage block"
+            | "Unstage block"
+            | "Stash hunk"
+            | "Stash lines"
             | "Stage replacement"
             | "Unstage replacement" => self.file_op(k, w, cx),
             "Amend" => self.toggle_amend(w, cx),

@@ -118,9 +118,18 @@ impl Vetvi {
                         )
                     })
                     .child(
+                        tool("pilcrow", "", "Show whitespace", c, cx)
+                            .aria_toggled(c.spaces.into())
+                            .when(c.spaces, |v| v.bg(rgb(c.select)).text_color(rgb(c.link))),
+                    )
+                    .child(
                         tool_help(
-                            "pilcrow",
-                            "",
+                            "filter",
+                            if self.ignore && width > 930. {
+                                "Spaces hidden"
+                            } else {
+                                ""
+                            },
                             "Toggle whitespace",
                             if self.ignore {
                                 "Show whitespace changes"
@@ -436,7 +445,7 @@ impl Vetvi {
         let pan = page.map_or(0, |p| {
             p.pan(self.t.pan, self.t.reader.capacity, self.prefs.tab)
         });
-        let mut rendered = source::DisplayLine::new(raw, pan, self.prefs.tab);
+        let mut rendered = source::DisplayLine::shown(raw, pan, self.prefs.tab, c.spaces);
         let text = StyledText::new(std::mem::take(&mut rendered.text));
         let hits = self
             .t

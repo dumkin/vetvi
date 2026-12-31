@@ -15,6 +15,44 @@ pub(crate) fn search_literal(query: &str, case: bool) -> Result<regex::Regex, &'
         .map_err(|_| "Shorten the search text")
 }
 
+/// Return both sides of one contiguous replacement, even when a split
+/// layout has fewer rows on the right. Never cross a context line.
+pub(crate) fn block(
+    diff: &Diff,
+    split: bool,
+    row: usize,
+    right: bool,
+) -> Option<(usize, Range<usize>, usize)> {
+    let i = index(diff, split, row, right)?;
+    let lines = &diff.lines;
+    let hunk = lines.get(i)?.hunk;
+    let edit = |line: &Line| line.hunk == hunk && matches!(line.kind, '-' | '+');
+    if !edit(&lines[i]) {
+        return None;
+    }
+    let mut start = i;
+    let mut end = i + 1;
+    while start > 0 && edit(&lines[start - 1]) {
+        start -= 1;
+    }
+    while end < lines.len() && edit(&lines[end]) {
+        end += 1;
+    }
+    let deleted = lines[start..end]
+        .iter()
+        .take_while(|line| line.kind == '-')
+        .count();
+    let count = end - start;
+    if deleted == 0 || deleted == count || count == 2 {
+        return None;
+    }
+    Some((
+        hunk,
+        lines[start].offset..lines[end - 1].offset + 1,
+        deleted,
+    ))
+}
+
 pub(crate) fn replacement(
     diff: &Diff,
     split: bool,
@@ -386,7 +424,10 @@ pub struct DisplayLine {
 }
 impl DisplayLine {
     pub fn fragment(text: &str, range: Range<usize>, pan: usize, tab: usize) -> Self {
-        let mut part = Self::new(&text[range.clone()], pan, tab);
+        Self::part(text, range, pan, tab, false)
+    }
+    pub fn part(text: &str, range: Range<usize>, pan: usize, tab: usize, marks: bool) -> Self {
+        let mut part = Self::shown(&text[range.clone()], pan, tab, marks);
         if range.start != 0 {
             for (_, pos) in &mut part.stops {
                 *pos += range.start;
@@ -395,6 +436,9 @@ impl DisplayLine {
         part
     }
     pub fn new(text: &str, pan: usize, tab: usize) -> Self {
+        Self::shown(text, pan, tab, false)
+    }
+    pub fn shown(text: &str, pan: usize, tab: usize, marks: bool) -> Self {
         let mut shown = String::new();
         let mut stops = Vec::new();
         let mut col = 0;
@@ -416,7 +460,15 @@ impl DisplayLine {
             }
             stops.push((shown.len(), pos));
             if g == "\t" {
-                shown.push_str(&" ".repeat(width.min(col - pan)));
+                let cells = width.min(col - pan);
+                if marks {
+                    shown.push('→');
+                    shown.push_str(&" ".repeat(cells - 1));
+                } else {
+                    shown.push_str(&" ".repeat(cells));
+                }
+            } else if marks && g == " " {
+                shown.push('·');
             } else if g.as_bytes()[0] < 32 {
                 shown.push('�');
             } else {
@@ -613,6 +665,21 @@ mod tests {
         std::mem::swap(&mut mouse.anchor, &mut mouse.head);
         assert_eq!(mouse.changed_lines(&d, false), Ok((0, vec![2])));
         assert_eq!(mouse.copy(&d, false, true), "-gone");
+    }
+    #[test]
+    fn visible_spaces_preserve_column_and_selection_coordinates() {
+        let input = "x \tab  c";
+        let plain = DisplayLine::new(input, 0, 4);
+        let marked = DisplayLine::shown(input, 0, 4, true);
+        assert_eq!(marked.text, "x·→ ab··c");
+        assert_eq!(marked.text.chars().count(), plain.text.chars().count());
+        for i in 0..=input.len() {
+            assert_eq!(marked.original(marked.display(i)), i);
+        }
+        let clipped = DisplayLine::part(input, 2..input.len(), 2, 4, true);
+        assert!(clipped.text.starts_with("→ "));
+        assert_eq!(clipped.original(0), 2);
+        assert_eq!(clipped.original(clipped.display(5)), 5);
     }
     #[test]
     fn select_all_handles_new_and_deleted_files_without_a_click() {

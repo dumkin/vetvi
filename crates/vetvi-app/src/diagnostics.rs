@@ -98,6 +98,7 @@ fn action(op: &Op) -> Action {
         AddWorktree { .. } | RemoveWorktree(_) | SetWorktreeLock { .. } => Action::Worktree,
         Stash { .. }
         | StashSelected { .. }
+        | StashFragment { .. }
         | RestoreStashed { .. }
         | ApplyStash { .. }
         | DropStash(_) => Action::Stash,

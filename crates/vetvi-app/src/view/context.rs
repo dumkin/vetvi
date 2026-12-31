@@ -103,6 +103,10 @@ fn group(action: &Action) -> usize {
             | "Unstage hunk"
             | "Stage lines"
             | "Unstage lines"
+            | "Stage block"
+            | "Unstage block"
+            | "Stash hunk"
+            | "Stash lines"
             | "Stage replacement"
             | "Unstage replacement"
             | "Resolve conflict",
