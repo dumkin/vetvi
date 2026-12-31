@@ -43,6 +43,17 @@ pub fn undo_status(root: &Path) -> Result<UndoStatus> {
     labels(&dir)
 }
 
+/// Read display labels after `discover_trusted` has verified this worktree.
+/// Recheck the gitfile before opening its journal. An actual restore still
+/// resolves the Git directories and checks the plan under the writer lock.
+pub fn undo_status_at(location: &crate::read::Location) -> Result<UndoStatus> {
+    ensure!(
+        !location.bare && crate::read::locate(&location.root)? == *location,
+        "Repository location changed. Refresh the working tree."
+    );
+    labels(&location.git_dir)
+}
+
 pub(super) fn labels(dir: &Path) -> Result<UndoStatus> {
     if !dir.join(JOURNAL).try_exists()? || history::detect(dir)?.is_some() {
         return Ok(UndoStatus::default());

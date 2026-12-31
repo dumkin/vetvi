@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub use history::{RebaseAction, RebaseStep, editor_entry, operation_in_progress, rebase_steps};
 pub use index::{ChangeChunk, ChangeKind, change_chunks, conflict_bytes};
 pub use safety::path_collisions;
-pub use undo::{UndoStatus, undo_status};
+pub use undo::{UndoStatus, undo_status, undo_status_at};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {

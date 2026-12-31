@@ -451,11 +451,11 @@ impl Vetvi {
                         .join("info/grafts")
                         .try_exists()
                         .unwrap_or(true);
-                Ok((repo, immutable))
+                Ok((repo, immutable, loc))
             },
             move |s, res, w, cx| {
                 let switched = s.t.switched.take();
-                let (repo, immutable) = match res {
+                let (repo, immutable, loc) = match res {
                     Ok(r) => {
                         s.t.health.repository = None;
                         r
@@ -634,7 +634,7 @@ impl Vetvi {
                             if bare {
                                 None
                             } else {
-                                ops::undo_status(&path).ok()
+                                ops::undo_status_at(&loc).ok()
                             },
                         ))
                     },

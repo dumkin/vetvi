@@ -455,6 +455,13 @@ fn worktrees_upstreams_and_foreign_locks() -> Result<()> {
     let redo = plan(r.root(), Redo)?;
     r.git(&["worktree", "add", other.to_str().unwrap(), "linked"]);
     assert_eq!(undo_status(&other)?, UndoStatus::default());
+    let main = vetvi_git::read::locate(r.root())?;
+    let mut linked = vetvi_git::read::locate(&other)?;
+    assert_eq!(undo_status_at(&main)?, undo_status(r.root())?);
+    assert!(undo_status_at(&main)?.redo.is_some());
+    assert_eq!(undo_status_at(&linked)?, UndoStatus::default());
+    linked.git_dir = main.git_dir;
+    assert!(undo_status_at(&linked).is_err());
     assert!(execute(redo).is_err());
     assert!(plan(r.root(), Redo).is_err());
     assert_eq!(fs::read_to_string(other.join("f"))?, "original");
