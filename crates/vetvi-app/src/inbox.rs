@@ -13,7 +13,9 @@ mod links;
 mod manage;
 pub use feedback::{Feedback, Paper, Target};
 pub use manage::{Confirm, Manage, Operation};
+mod delivery;
 mod reader;
+pub use delivery::{DeliveryAction, DeliveryPanel};
 pub use files::{FileAction, FileRow, Files, Piece};
 use reader::Reload;
 pub use reader::{Load, Reading, Section};
@@ -267,6 +269,7 @@ pub struct Desk {
     requests: Queue,
     issues: Queue,
     pub reading: Option<Reading>,
+    pub delivery: DeliveryPanel,
     last_used: Instant,
 }
 
@@ -277,6 +280,7 @@ impl Default for Desk {
             requests: Queue::new(Kind::Request),
             issues: Queue::new(Kind::Issue),
             reading: None,
+            delivery: Default::default(),
             last_used: Instant::now(),
         }
     }
@@ -299,6 +303,7 @@ impl Desk {
 
 #[derive(Clone)]
 pub enum Action {
+    Delivery(DeliveryAction),
     Compose(Compose),
     Manage(Manage),
     Open(Kind),
@@ -472,6 +477,7 @@ impl Vetvi {
             .find(|a| a.id == id && &a.server == space.project.server())?
             .session
             .clone()
+            .map(|session| session.with_journal(self.db.deliveries.clone()))
     }
 
     pub fn refresh_sources(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -789,6 +795,7 @@ impl Vetvi {
         };
         self.hub.search = Some(field(hint, list.query.text.clone(), w, cx));
         self.hub.shown = Some(kind);
+        self.load_deliveries(w, cx);
         self.watch_review(w, cx);
         self.focus.focus(w, cx);
         self.request_queue(kind, false, false, w, cx);
@@ -857,6 +864,7 @@ impl Vetvi {
             self.hub.active_form = None;
         }
         match action {
+            Action::Delivery(op) => self.delivery_action(op, w, cx),
             Action::Compose(op) => self.compose(op, w, cx),
             Action::Manage(op) => self.manage_item(op, w, cx),
             Action::Open(kind) => self.open_inbox(kind, w, cx),

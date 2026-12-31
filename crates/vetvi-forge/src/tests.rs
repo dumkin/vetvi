@@ -9,6 +9,7 @@ use std::{
 };
 
 mod checks;
+mod delivery;
 mod discussion;
 mod files;
 mod lifecycle;
@@ -51,6 +52,8 @@ impl Script {
         let session = Session {
             server,
             transport: script.clone(),
+            journal: None,
+            acknowledgments: None,
             user: Some(user),
         };
         (script, session, project)

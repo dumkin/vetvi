@@ -45,10 +45,18 @@ fn patches() -> Value {
     )
 }
 
+#[derive(Default)]
+struct Scenario {
+    drop_response: usize,
+    writes: Vec<String>,
+    discussions: Vec<Value>,
+}
+
 fn account(
     provider: Provider,
     host: &str,
     changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scenario: std::sync::Arc<std::sync::Mutex<Scenario>>,
 ) -> Result<Session> {
     let stored = std::sync::Mutex::new(std::collections::BTreeMap::<(bool, u64), Value>::new());
     Session::simulated(Server::new(provider, host)?, move |method, url, payload| {
@@ -113,6 +121,25 @@ fn account(
             }
         }
         if let Some(data) = &payload {
+            let mut state = scenario.lock().unwrap();
+            if method != "GET"
+                && (segment != "graphql"
+                    || data["query"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("mutation")))
+            {
+                state.writes.push(segment.into());
+            }
+            let lose = state.drop_response > 0 && state.writes.len() == state.drop_response;
+            if segment == "discussions" && method == "POST" {
+                let mut note = data.clone();
+                note["id"] = json!(100 + state.writes.len());
+                note["created_at"] = json!(jiff::Timestamp::now().to_string());
+                note["author"] = json!({"id":51,"username":"casey"});
+                let entry = json!({"id":format!("sim-{}",state.writes.len()),"notes":[note]});
+                state.discussions.push(entry);
+                anyhow::ensure!(!lose, "Lost acknowledgment.");
+            }
             if method == "POST" && matches!(segment, "pulls" | "merge_requests" | "issues") {
                 let n = 200 + records.len() as u64;
                 let mut item = cards[0].clone();
@@ -135,7 +162,9 @@ fn account(
                     item["source_branch"] = data["source_branch"].clone();
                     item["target_branch"] = data["target_branch"].clone();
                 }
+                item["created_at"] = json!(jiff::Timestamp::now().to_string());
                 records.insert((issues, n), item.clone());
+                anyhow::ensure!(!lose, "Lost acknowledgment.");
                 return Ok((item, false));
             }
             if matches!(method.as_str(), "PUT" | "PATCH")
@@ -191,7 +220,11 @@ fn account(
             "comments" if !issues => json!([note]),
             "comments" | "reviews" | "notes" => json!([]),
             "discussions" if issues => json!([]),
-            "discussions" => json!([{"id":"thread","notes":[note]}]),
+            "discussions" => {
+                let mut entries = vec![json!({"id":"thread","notes":[note]})];
+                entries.extend(scenario.lock().unwrap().discussions.clone());
+                json!(entries)
+            }
             "files" | "diffs" if path.contains("/99/") => {
                 if url.query_pairs().any(|(k, v)| k == "page" && v == "1") {
                     let mut files = vec![];
@@ -296,8 +329,18 @@ fn review_window() -> Result<()> {
     let db = crate::Profile::open(None)?;
     db.remember(&loc.root, &crate::profile::identity(&loc)?)?;
     db.set("theme", "dark")?;
-    let github = account(Provider::GitHub, GITHUB, Default::default())?;
-    let gitlab = account(Provider::GitLab, GITLAB, Default::default())?;
+    let github = account(
+        Provider::GitHub,
+        GITHUB,
+        Default::default(),
+        Default::default(),
+    )?;
+    let gitlab = account(
+        Provider::GitLab,
+        GITLAB,
+        Default::default(),
+        Default::default(),
+    )?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {

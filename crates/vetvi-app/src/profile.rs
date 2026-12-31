@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use vetvi_git::read::Location;
 
+mod deliveries;
 mod file_list;
 mod reports;
 mod reviews;
 
 pub struct Profile {
     db: Connection,
+    pub deliveries: std::sync::Arc<dyn vetvi_forge::DeliveryStore>,
     dropped_reports: std::cell::Cell<u32>,
 }
 
@@ -194,6 +196,7 @@ impl Profile {
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         Ok(Self {
+            deliveries: std::sync::Arc::new(deliveries::Log::new(db.path())),
             db,
             dropped_reports: Default::default(),
         })

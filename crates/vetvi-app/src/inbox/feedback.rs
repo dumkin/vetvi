@@ -561,9 +561,11 @@ impl Vetvi {
         let Some(space) = self.active_source().map(|v| v.space.clone()) else {
             return;
         };
-        let Some(client) = self.connection(&space) else {
+        let Some(mut client) = self.connection(&space) else {
             return;
         };
+        client.hold_receipts();
+        let receipts = client.clone();
         let nonce = self.hub.stamp();
         let paper = self.hub.papers.entry(key.clone()).or_default();
         if paper.pending.is_some() {
@@ -592,6 +594,16 @@ impl Vetvi {
                     return;
                 }
                 s.checkpoint(&key, cx);
+                if !s.hub.papers[&key].write_failed {
+                    s.host_worker(
+                        w,
+                        cx,
+                        move || receipts.checkpoint_deliveries(),
+                        |s, _, w, cx| s.load_deliveries(w, cx),
+                    );
+                } else {
+                    s.load_deliveries(w, cx);
+                }
                 if let Some(r) = s
                     .hub
                     .desks

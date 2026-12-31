@@ -1,6 +1,7 @@
 //! Explicit project mutations. There is no implicit push, checkout, branch
 //! creation or retry. Keep the host, request number and inspected tip together.
 use super::{Detail, Kind, Project, Provider, Session, State, Summary, Ticket};
+use crate::delivery::Step;
 use anyhow::{Context, Result, ensure};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -167,11 +168,20 @@ impl Session {
     ) -> Result<Ticket> {
         self.check(project)?;
         let data = item.payload(self.provider(), title, body)?;
-        let reply = self.request(Method::POST, &project.collection(item.kind()), Some(data))?;
-        let summary = Summary::parse(project, item.kind(), &reply.json).context(
-            "Check the list before trying again. The server did not confirm the new item.",
-        )?;
-        Ok(summary.ticket)
+        let number = self.record(project, item.kind(), 0, Step::Create, &data, || {
+            let reply = self.request(
+                Method::POST,
+                &project.collection(item.kind()),
+                Some(data.clone()),
+            )?;
+            let summary = Summary::parse(project, item.kind(), &reply.json).context(
+                "Check the list before trying again. The server did not confirm the new item.",
+            )?;
+            Ok(summary.ticket.number())
+        })?;
+        project
+            .ticket(item.kind(), number)
+            .context("Invalid item number.")
     }
 
     fn current_item(&self, expected: &Detail) -> Result<Detail> {
@@ -210,20 +220,22 @@ impl Session {
             ),
         };
         let ticket = &item.ticket;
-        let response = self.request(method, &ticket.api(), Some(data))?.json;
-        let summary = Summary::parse(ticket.project(), ticket.kind(), &response)?;
-        ensure!(
-            &summary.ticket == ticket
-                && summary.state != State::Merged
-                && summary.state.open() == open
-                && response["state"].as_str().is_some_and(|s| if open {
-                    matches!(s, "open" | "opened")
-                } else {
-                    s == "closed"
-                }),
-            "Refresh to verify the new state before retrying."
-        );
-        Ok(())
+        self.publish(ticket, Step::Open(open), &Value::Null, || {
+            let response = self.request(method, &ticket.api(), Some(data))?.json;
+            let summary = Summary::parse(ticket.project(), ticket.kind(), &response)?;
+            ensure!(
+                &summary.ticket == ticket
+                    && summary.state != State::Merged
+                    && summary.state.open() == open
+                    && response["state"].as_str().is_some_and(|s| if open {
+                        matches!(s, "open" | "opened")
+                    } else {
+                        s == "closed"
+                    }),
+                "Refresh to verify the new state before retrying."
+            );
+            Ok(())
+        })
     }
 
     /// Re-read the same item before merging. Both providers additionally
@@ -271,26 +283,40 @@ impl Session {
             ),
             "Resolve conflicts and mark the request ready before merging."
         );
-        let response = self
-            .request(Method::PUT, &format!("{}/merge", ticket.api()), Some(data))?
-            .json;
-        let merged = match self.provider() {
-            Provider::GitHub => response["merged"] == true,
-            Provider::GitLab => {
+        let result = self.record(
+            ticket.project(),
+            ticket.kind(),
+            ticket.number(),
+            Step::Merge,
+            &json!(rev.head),
+            || {
+                let response = self
+                    .request(Method::PUT, &format!("{}/merge", ticket.api()), Some(data))?
+                    .json;
+                let merged = match self.provider() {
+                    Provider::GitHub => response["merged"] == true,
+                    Provider::GitLab => {
+                        ensure!(
+                            response["iid"] == ticket.number(),
+                            "Refresh to verify the merge result."
+                        );
+                        if response["state"] == "opened" && response["merge_error"].is_null() {
+                            return Ok(0);
+                        }
+                        response["state"] == "merged"
+                    }
+                };
                 ensure!(
-                    response["iid"] == ticket.number(),
-                    "Refresh to verify the merge result."
+                    merged,
+                    "Merge not confirmed. Check the latest status before retrying."
                 );
-                if response["state"] == "opened" && response["merge_error"].is_null() {
-                    return Ok(MergeResult::Submitted);
-                }
-                response["state"] == "merged"
-            }
-        };
-        ensure!(
-            merged,
-            "Merge not confirmed. Check the latest status before retrying."
-        );
-        Ok(MergeResult::Merged)
+                Ok(ticket.number())
+            },
+        )?;
+        Ok(if result == 0 {
+            MergeResult::Submitted
+        } else {
+            MergeResult::Merged
+        })
     }
 }

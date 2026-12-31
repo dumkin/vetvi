@@ -13,6 +13,7 @@ test-support = []
 
 [dependencies]
 anyhow.workspace = true
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 sha2.workspace = true
 sha1_smol = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }

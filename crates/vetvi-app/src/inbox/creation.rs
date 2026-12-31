@@ -249,6 +249,7 @@ impl Vetvi {
             cx,
             move || client.create(&project, &item, &title, &body),
             move |s, result, w, cx| {
+                s.load_deliveries(w, cx);
                 let Some(form) = s
                     .hub
                     .forms

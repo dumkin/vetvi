@@ -1,5 +1,6 @@
 //! Explicit, user-initiated writes only. Never retry a mutation or publish
 //! unrelated pending comments on the server.
+use crate::delivery::Step;
 use crate::discussion::Address;
 use crate::{Anchor, Kind, Provider, Revision, Session, ThreadRef, Ticket};
 use anyhow::{Context, Result, ensure};
@@ -146,8 +147,11 @@ impl Session {
             Provider::GitHub => Self::gh_comment_endpoint(ticket),
             Provider::GitLab => format!("{}/notes", ticket.api()),
         };
-        self.request(Method::POST, &url, Some(json!({"body":body})))?;
-        Ok(())
+        let data = json!({"body":body});
+        self.publish(ticket, Step::Comment, &data, || {
+            self.request(Method::POST, &url, Some(data.clone()))?;
+            Ok(())
+        })
     }
 
     pub fn reply(&self, target: &ThreadRef, body: &str) -> Result<()> {
@@ -158,8 +162,15 @@ impl Session {
             Address::GitHub { comment, .. } => format!("{api}/comments/{comment}/replies"),
             Address::GitLab(id) => format!("{api}/discussions/{id}/notes"),
         };
-        self.request(Method::POST, &url, Some(json!({"body":body})))?;
-        Ok(())
+        self.publish(
+            target.ticket(),
+            Step::Reply,
+            &json!({"body":body,"thread":target.reply_key()}),
+            || {
+                self.request(Method::POST, &url, Some(json!({"body":body})))?;
+                Ok(())
+            },
+        )
     }
 
     pub fn resolve(&self, target: &ThreadRef, resolved: bool) -> Result<()> {
@@ -168,6 +179,7 @@ impl Session {
             target.ticket().kind() == Kind::Request,
             "Issues do not support this operation."
         );
+        self.publish(target.ticket(),Step::Resolve(resolved), &json!(target.reply_key()),||{
         let confirmed = match &target.address {
             Address::GitLab(id) => {
                 let url = format!("{}/discussions/{id}", target.ticket().api());
@@ -194,6 +206,7 @@ impl Session {
         };
         ensure!(confirmed, "Refresh to verify whether the thread changed.");
         Ok(())
+        })
     }
 
     fn graphql_write(&self, query: &str, variables: Value) -> Result<Value> {
@@ -264,11 +277,14 @@ impl Session {
         {
             let mut data = note.github();
             data["commit_id"] = json!(expected.head);
-            self.request(
-                Method::POST,
-                &format!("{}/comments", ticket.api()),
-                Some(data),
-            )?;
+            self.publish(ticket, Step::Inline, &data, || {
+                self.request(
+                    Method::POST,
+                    &format!("{}/comments", ticket.api()),
+                    Some(data.clone()),
+                )?;
+                Ok(())
+            })?;
             receipt.inline_sent = 1;
             return Ok(());
         }
@@ -286,7 +302,10 @@ impl Session {
             data["comments"] = Value::Array(comments);
         }
         let url = format!("{}/reviews", ticket.api());
-        self.request(Method::POST, &url, Some(data))?;
+        self.publish(ticket, Step::Review, &data, || {
+            self.request(Method::POST, &url, Some(data.clone()))?;
+            Ok(())
+        })?;
         receipt.inline_sent = review.comments.len();
         receipt.summary_sent = !review.body.trim().is_empty();
         Ok(())
@@ -302,7 +321,14 @@ impl Session {
         let api = ticket.api();
         for note in &review.comments {
             let data = note.gitlab(expected);
-            self.request(Method::POST, &format!("{api}/discussions"), Some(data))?;
+            self.publish(ticket, Step::Inline, &data, || {
+                self.request(
+                    Method::POST,
+                    &format!("{api}/discussions"),
+                    Some(data.clone()),
+                )?;
+                Ok(())
+            })?;
             receipt.inline_sent += 1;
         }
         if !review.body.trim().is_empty() {
@@ -312,11 +338,14 @@ impl Session {
         match review.verdict {
             Verdict::Comment => {}
             Verdict::Approve => {
-                self.request(
-                    Method::POST,
-                    &format!("{api}/approve"),
-                    Some(json!({"sha":expected.head})),
-                )?;
+                self.publish(ticket, Step::Approve, &json!(expected.head), || {
+                    self.request(
+                        Method::POST,
+                        &format!("{api}/approve"),
+                        Some(json!({"sha":expected.head})),
+                    )?;
+                    Ok(())
+                })?;
             }
             Verdict::RequestChanges => {
                 // This mutation has no expected-head parameter. Revalidate if
@@ -329,6 +358,7 @@ impl Session {
                 }
                 let variables =
                     json!({"iid":ticket.number().to_string(),"path":ticket.project().path()});
+                self.publish(ticket,Step::Changes,&json!(expected.head),||{
                 let result=self.graphql_write(r#"mutation VetviRequestChanges($iid:String!, $path:ID!) {
                   mergeRequestRequestChanges(input:{projectPath:$path,iid:$iid}) { errors mergeRequest { iid } }
                 }"#,variables)?;
@@ -340,6 +370,8 @@ impl Session {
                             == Some(ticket.number()),
                     "GitLab could not confirm the change request. Check your project tier and review permissions."
                 );
+                Ok(())
+                })?;
             }
         }
         Ok(())

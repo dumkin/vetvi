@@ -8733,6 +8733,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "image",
+ "jiff 0.2.46",
  "libc",
  "notify 8.2.2",
  "regex",
@@ -8760,6 +8761,7 @@ name = "vetvi-forge"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jiff 0.2.46",
  "reqwest",
  "serde",
  "serde_json",

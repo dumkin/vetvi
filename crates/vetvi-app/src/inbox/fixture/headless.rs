@@ -659,6 +659,7 @@ struct Screen {
     app: Entity<Vetvi>,
     cx: VisualTestContext,
     changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scenario: std::sync::Arc<std::sync::Mutex<super::Scenario>>,
 }
 
 impl Screen {
@@ -666,6 +667,7 @@ impl Screen {
         cx.update(gpui_kit::init);
         let mut app = None;
         let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let scenario = std::sync::Arc::new(std::sync::Mutex::new(super::Scenario::default()));
         let handle = cx.open_window(size(px(width), px(800.)), |w, cx| {
             let ui = cx.new(|cx| {
                 let db = crate::Profile::open(None).unwrap();
@@ -677,8 +679,9 @@ impl Screen {
                     (Provider::GitLab, GITLAB, "mirror"),
                     (Provider::GitHub, GITHUB, "origin"),
                 ] {
-                    ui.accounts
-                        .attach_fixture(account(provider, host, changed.clone()).unwrap());
+                    ui.accounts.attach_fixture(
+                        account(provider, host, changed.clone(), scenario.clone()).unwrap(),
+                    );
                     ui.t.hosts
                         .push(Remote::parse(name, &format!("git@{host}:team/atlas.git")).unwrap());
                 }
@@ -693,6 +696,7 @@ impl Screen {
             app: app.unwrap(),
             cx,
             changed,
+            scenario,
         };
         test.cx
             .update(|w, cx| test.app.update(cx, |s, cx| s.refresh_sources(w, cx)));
@@ -729,6 +733,100 @@ impl Screen {
             .update(|w, cx| self.app.update(cx, |s, cx| s.inbox_action(action, w, cx)));
         self.flush();
     }
+}
+
+#[gpui::test]
+fn lost_create_ack_is_checked_without_a_duplicate_on_either_host(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 1240.);
+    ui.click("review-open-0");
+    for source in ui.read(|s| s.hub.sources.clone()) {
+        ui.action(Action::Source(source));
+        ui.click("review-tab-1");
+        ui.click("new-ticket");
+        ui.cx.simulate_input("Confirm once");
+        {
+            let mut scenario = ui.scenario.lock().unwrap();
+            scenario.writes.clear();
+            scenario.drop_response = 1;
+        }
+        ui.click("create-ticket");
+        ui.read(|s| {
+            assert!(
+                s.active_form()
+                    .unwrap()
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .contains("unconfirmed")
+            )
+        });
+        ui.click("check-delivery");
+        ui.read(|s| {
+            assert!(
+                s.desk()
+                    .unwrap()
+                    .delivery
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("Confirmed")
+            )
+        });
+        ui.click("create-ticket");
+        ui.read(|s| {
+            assert!(s.active_form().is_none());
+            assert_eq!(s.hosted_item().unwrap().ticket.number(), 200);
+            assert!(s.desk().unwrap().delivery.items.is_empty());
+        });
+        assert_eq!(ui.scenario.lock().unwrap().writes, ["issues"]);
+    }
+}
+
+#[gpui::test]
+fn interrupted_batch_reconciles_the_middle_note_before_continuing(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 1240.);
+    ui.click("review-open-0");
+    let source = ui.read(|s| {
+        s.hub
+            .sources
+            .iter()
+            .find(|x| x.remote == "mirror")
+            .unwrap()
+            .clone()
+    });
+    ui.action(Action::Source(source));
+    ui.click("review-section-1");
+    for (slot, body) in [
+        ("line-note-5", "First"),
+        ("line-note-7", "Second"),
+        ("line-note-9", "Third"),
+    ] {
+        ui.click(slot);
+        ui.cx.simulate_input(body);
+        ui.click("save-line");
+    }
+    ui.click("finish-review");
+    ui.cx.simulate_input("Summary");
+    ui.scenario.lock().unwrap().drop_response = 2;
+    ui.click("publish-feedback");
+    ui.read(|s| {
+        let paper = s.paper().unwrap();
+        assert_eq!(paper.review.comments.len(), 2);
+        assert_eq!(paper.review.comments[0].body, "Second");
+        assert_eq!(s.desk().unwrap().delivery.items.len(), 1);
+    });
+    ui.click("publish-feedback");
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert!(p.success.is_some(), "{:?}", p.error);
+        assert!(p.review.comments.is_empty());
+    });
+    let scenario = ui.scenario.lock().unwrap();
+    assert_eq!(
+        scenario.writes,
+        ["discussions", "discussions", "discussions", "notes"]
+    );
+    assert_eq!(scenario.discussions[2]["notes"][0]["body"], "Third");
 }
 
 #[gpui::test]

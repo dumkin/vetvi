@@ -3,6 +3,8 @@
 mod checks;
 mod cli;
 mod client;
+mod delivery;
+pub use delivery::{Delivery, DeliveryStore};
 mod discussion;
 mod files;
 mod lifecycle;

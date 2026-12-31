@@ -190,6 +190,7 @@ impl Vetvi {
                         }
                     },
                     move |s, result, w, cx| {
+                        s.load_deliveries(w, cx);
                         let visible = s.edition().as_ref() == Some(&edition);
                         let Some(paper) = s
                             .hub

@@ -264,6 +264,8 @@ pub struct Session {
     pub(crate) server: Server,
     pub(crate) user: Option<User>,
     pub(crate) transport: Arc<dyn Transport>,
+    pub(crate) journal: Option<Arc<dyn crate::DeliveryStore>>,
+    pub(crate) acknowledgments: Option<crate::delivery::Acknowledgments>,
 }
 
 impl Session {
@@ -272,6 +274,8 @@ impl Session {
             server,
             user: None,
             transport: Arc::new(Http::new(None)?),
+            journal: None,
+            acknowledgments: None,
         })
     }
 
@@ -284,6 +288,8 @@ impl Session {
             server,
             user: None,
             transport,
+            journal: None,
+            acknowledgments: None,
         };
         let reply = session.get(&format!("{}/user", session.server.api()))?;
         session.user = Some(User::parse(&reply.json)?);

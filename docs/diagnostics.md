@@ -6,6 +6,12 @@ Use the affected checkout. Open **Logs** with Ctrl+Shift+L (⌘+Shift+L on macOS
 2. Review the preview. **Copy report** (Ctrl+Shift+C or ⌘+Shift+C) copies the displayed text to the clipboard. Nothing is sent automatically.
 3. Include the relevant entries, what you clicked and what you expected. Mention whether a file was saved in an editor or another Git client at the same time. The report cannot see physical clicks that never reached an action in Vetvi. Avoid posting private paths, raw logs, profile files or repository contents.
 
+## Unconfirmed delivery on GitHub or GitLab
+
+If a response is lost after publishing, open the same project with the same account and choose **Check delivery**. This reads the host without sending anything. Vetvi keeps a private receipt in the profile for each uncertain step, including the time, operation, item number and fingerprints of the account, destination and content. Receipts contain no comment text, filenames or credentials. They survive restarts in a persistent profile, even when saving local drafts is off.
+
+Retrying the same draft first checks for a matching receipt. A single verified match counts as delivered. A GitLab batch can then continue from the next unsent step. Multiple matches, an inaccessible discussion, limited results or no match leave the receipt in place. Inspect the actual activity on the host before clearing a receipt. Clearing does not post anything, but allows another attempt. Editing the text, target or revision can create a different action. Check before editing an uncertain draft.
+
 ## Following a series of clicks
 
 The newest completion appears first. The timestamp on each entry is when that operation started. The header gives the current application, platform and Git version. **Now** summarizes the displayed checkout at refresh time. A running write can still have pending clicks.

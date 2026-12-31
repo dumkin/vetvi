@@ -264,30 +264,122 @@ impl Vetvi {
             .hosted_item()
             .filter(|r| r.section == Section::Files && form.is_none());
         let sidebar = crate::inbox::Files::sidebar(width);
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(if let Some(r) = files {
-                changes::tree(r, sidebar, c, cx)
-            } else {
-                self.queue_view(source, desk, kind, sidebar, c, cx)
-            })
-            .child(if let Some(form) = form {
-                creation::editor(source, kind, form, width - sidebar, c, cx)
-            } else {
-                col()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(self.ticket_view(source, desk, kind, width - sidebar, c, cx))
-                    .when_some(
-                        self.hosted_item().and_then(|r| r.detail.as_ref()),
-                        |main, detail| {
-                            main.child(self.feedback_panel(source, detail, width - sidebar, c, cx))
-                        },
+        let mut layout = col().flex_1().min_h_0().overflow_hidden();
+        let panel = &desk.delivery;
+        if let Some(item) = panel.items.first() {
+            use crate::inbox::DeliveryAction::*;
+            let key = item.id();
+            let mut row = line()
+                .gap_2()
+                .px_2()
+                .min_h(px(34.))
+                .bg(rgb(c.panel))
+                .child(div().text_color(rgb(c.gold)).child(icon("circle-alert")))
+                .child(txt(format!("Unconfirmed · {} · {}", item.label(), item.time())).flex_1());
+            if panel.checking {
+                row = row.child("Checking…")
+            } else if panel.confirming {
+                row = row
+                    .child("A new attempt could duplicate this item.")
+                    .child(
+                        control(
+                            "allow-delivery",
+                            Do::Delivery(ConfirmRelease(key.clone())),
+                            "Clear this receipt only. Nothing will be sent.",
+                            c,
+                            cx,
+                        )
+                        .child("I verified on host"),
                     )
-            })
+                    .child(
+                        control(
+                            "cancel-delivery",
+                            Do::Delivery(Check(key)),
+                            "Keep the receipt and check again",
+                            c,
+                            cx,
+                        )
+                        .child("Cancel"),
+                    );
+            } else {
+                if panel.items.len() > 1 {
+                    row = row.child(
+                        control(
+                            "next-delivery",
+                            Do::Delivery(Next(key.clone())),
+                            "Next unconfirmed action",
+                            c,
+                            cx,
+                        )
+                        .child(format!("Next · {}", panel.items.len())),
+                    );
+                }
+                if panel.result.is_some() {
+                    row = row.child(
+                        control(
+                            "clear-delivery",
+                            Do::Delivery(Release(key.clone())),
+                            "Clear the receipt after checking the host",
+                            c,
+                            cx,
+                        )
+                        .child("Clear receipt…"),
+                    );
+                }
+                row = row.child(
+                    control(
+                        "check-delivery",
+                        Do::Delivery(Check(key)),
+                        "Look up this action without publishing anything",
+                        c,
+                        cx,
+                    )
+                    .child("Check delivery"),
+                );
+            }
+            layout = layout.child(row);
+            if let Some(message) = &panel.result {
+                layout = layout.child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .text_size(px(13.))
+                        .child(message.clone()),
+                );
+            }
+        }
+        layout.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(if let Some(r) = files {
+                    changes::tree(r, sidebar, c, cx)
+                } else {
+                    self.queue_view(source, desk, kind, sidebar, c, cx)
+                })
+                .child(if let Some(form) = form {
+                    creation::editor(source, kind, form, width - sidebar, c, cx)
+                } else {
+                    col()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(self.ticket_view(source, desk, kind, width - sidebar, c, cx))
+                        .when_some(
+                            self.hosted_item().and_then(|r| r.detail.as_ref()),
+                            |main, detail| {
+                                main.child(self.feedback_panel(
+                                    source,
+                                    detail,
+                                    width - sidebar,
+                                    c,
+                                    cx,
+                                ))
+                            },
+                        )
+                }),
+        )
     }
 
     fn queue_view(
