@@ -126,6 +126,47 @@ pub enum MergeResult {
 pub struct ProjectInfo {
     pub default_branch: Option<String>,
     pub methods: Vec<MergeMethod>,
+    pub can_merge: Option<bool>,
+}
+
+impl Detail {
+    /// The button and write preflight must apply the same host rules. A
+    /// failed optional job is a warning, not an inferred branch rule.
+    pub fn merge_block(&self) -> Option<&'static str> {
+        let item = &self.summary;
+        if item.ticket.kind() != Kind::Request || item.state != State::Open {
+            return Some("Select an open, ready request.");
+        }
+        if self.revision.is_none() || item.source.is_empty() || item.target.is_empty() {
+            return Some("Source or target missing. Refresh the request.");
+        }
+        Some(match self.merge_status.as_str() {
+            "clean" | "mergeable" | "can_be_merged" | "unstable" | "has_hooks" => return None,
+            "ci_must_pass" => "Required CI must pass.",
+            "ci_still_running" => "Wait for required CI to finish.",
+            "blocked" => "Branch rules block this merge. Check required reviews and CI.",
+            "dirty" | "conflict" | "cannot_be_merged" => "Resolve merge conflicts first.",
+            "permission_denied" => "This account cannot merge into the target branch.",
+            "behind" | "need_rebase" => "Update the source branch first.",
+            "not_approved" | "approvals_syncing" => "Required approvals are pending.",
+            "requested_changes" => "Address requested changes first.",
+            "discussions_not_resolved" => "Resolve open discussions first.",
+            "draft_status" | "draft" => "Mark this draft ready first.",
+            "merge_request_blocked" => "A blocking request must merge first.",
+            "merge_time" => "The merge window has not opened yet.",
+            "security_policy_violations" => "Project security policy blocks this merge.",
+            "preparing" | "checking" | "unchecked" => {
+                "The host is checking mergeability. Refresh shortly."
+            }
+            _ => "Merge status unknown. Refresh before merging.",
+        })
+    }
+    pub fn merge_warning(&self) -> bool {
+        self.merge_status == "unstable"
+            || self.pipeline.as_ref().is_some_and(|p| {
+                p.status == "failed" && self.revision.as_ref().is_some_and(|r| r.head == p.sha)
+            })
+    }
 }
 
 impl Session {
@@ -156,6 +197,7 @@ impl Session {
         Ok(ProjectInfo {
             default_branch,
             methods,
+            can_merge: data["permissions"]["push"].as_bool(),
         })
     }
 
@@ -276,13 +318,12 @@ impl Session {
             }
         };
         let latest = self.current_item(expected)?;
-        ensure!(
-            !matches!(
-                latest.merge_status.as_str(),
-                "dirty" | "conflict" | "draft_status"
-            ),
-            "Resolve conflicts and mark the request ready before merging."
-        );
+        if let Some(reason) = latest.merge_block() {
+            anyhow::bail!(reason)
+        }
+        if let Some(reason) = expected.merge_block() {
+            anyhow::bail!(reason)
+        }
         let result = self.record(
             ticket.project(),
             ticket.kind(),

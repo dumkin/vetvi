@@ -433,7 +433,15 @@ impl Session {
             additions: v["additions"].as_u64(),
             deletions: v["deletions"].as_u64(),
             commits: v["commits"].as_u64(),
-            merge_status: field(&v, github, "mergeable_state", "detailed_merge_status"),
+            merge_status: if v["user"]["can_merge"] == false
+                || v["base"]["repo"]["permissions"]["push"] == false
+            {
+                "permission_denied".into()
+            } else if v["has_conflicts"] == true || github && v["mergeable"] == false {
+                "conflict".into()
+            } else {
+                field(&v, github, "mergeable_state", "detailed_merge_status")
+            },
             pipeline: crate::Pipeline::read(&v["head_pipeline"]),
             source_project: if github {
                 display(&v["head"]["repo"]["full_name"], 1024)

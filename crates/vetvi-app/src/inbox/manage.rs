@@ -22,17 +22,7 @@ impl Operation {
         match self {
             Self::Close => summary.state.open(),
             Self::Reopen => summary.state == State::Closed,
-            Self::Merge => {
-                summary.ticket.kind() == Kind::Request
-                    && summary.state == State::Open
-                    && detail.revision.is_some()
-                    && !summary.source.is_empty()
-                    && !summary.target.is_empty()
-                    && !matches!(
-                        detail.merge_status.as_str(),
-                        "dirty" | "conflict" | "draft_status"
-                    )
-            }
+            Self::Merge => detail.merge_block().is_none(),
         }
     }
 }
@@ -61,6 +51,14 @@ impl Confirm {
 }
 
 impl Vetvi {
+    pub fn merge_in_flight(&self) -> bool {
+        self.desk().is_some_and(|desk| {
+            desk.reading
+                .as_ref()
+                .and_then(|r| r.detail.as_ref())
+                .is_some_and(|d| desk.delivery.items.iter().any(|v| v.waiting_for_merge(d)))
+        })
+    }
     pub(super) fn manage_item(&mut self, op: Manage, w: &mut Window, cx: &mut Context<Self>) {
         let Some(edition) = self.edition() else {
             return;
@@ -75,6 +73,7 @@ impl Vetvi {
             return;
         }
         let serial = self.hub.stamp();
+        let waiting = self.merge_in_flight();
         let Some(r) = self
             .hosted_item_mut()
             .filter(|r| r.section == Section::Overview)
@@ -88,7 +87,11 @@ impl Vetvi {
         };
         match op {
             Manage::Start(operation, expected) => {
-                if *expected != edition || blocked || !operation.allowed(detail) {
+                if *expected != edition
+                    || blocked
+                    || !operation.allowed(detail)
+                    || waiting && operation == Operation::Merge
+                {
                     return;
                 }
                 r.confirm = Some(Confirm {
@@ -116,6 +119,12 @@ impl Vetvi {
                                 return;
                             };
                             match result {
+                                Ok(info) if info.can_merge == Some(false) => {
+                                    panel.error = Some(
+                                        "This account has no write access to the target project."
+                                            .into(),
+                                    );
+                                }
                                 Ok(info) if !info.methods.is_empty() => {
                                     panel.selected = info.methods.first().copied();
                                     panel.methods = info.methods;
@@ -146,11 +155,13 @@ impl Vetvi {
                 }
             }
             Manage::Submit(id) => {
-                let Some(panel) = r
-                    .confirm
-                    .as_ref()
-                    .filter(|p| p.id == id && p.ready() && !blocked && p.operation.allowed(detail))
-                else {
+                let Some(panel) = r.confirm.as_ref().filter(|p| {
+                    p.id == id
+                        && p.ready()
+                        && !blocked
+                        && p.operation.allowed(detail)
+                        && (!waiting || p.operation != Operation::Merge)
+                }) else {
                     return;
                 };
                 let operation = panel.operation;

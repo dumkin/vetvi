@@ -994,12 +994,63 @@ fn reopening_a_review_reuses_the_exact_diff_and_position_only_for_its_account(
 }
 
 #[gpui::test]
+fn required_pipeline_disables_merge_and_a_deferred_response_cannot_issue_a_second_put(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Screen::new(cx, 1200.);
+    ui.click("review-open-0");
+    let source = ui.read(|s| {
+        s.hub
+            .sources
+            .iter()
+            .find(|x| x.remote == "mirror")
+            .unwrap()
+            .clone()
+    });
+    ui.action(Action::Source(source));
+    assert!(ui.cx.debug_bounds("merge-item").is_none());
+    ui.click("merge-reason");
+    ui.read(|s| assert!(s.hosted_item().unwrap().section == Section::Checks));
+    ui.action(Action::Show(Section::Overview));
+    ui.scenario.lock().unwrap().allow_failed_ci = true;
+    ui.action(Action::Refresh);
+    ui.click("merge-item");
+    // A branch rule can change while the confirmation is on screen.
+    ui.scenario.lock().unwrap().allow_failed_ci = false;
+    ui.click("confirm-item-action");
+    ui.read(|s| {
+        assert!(
+            s.paper()
+                .unwrap()
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("Required CI")
+        )
+    });
+    assert!(ui.scenario.lock().unwrap().writes.is_empty());
+    {
+        let mut scenario = ui.scenario.lock().unwrap();
+        scenario.allow_failed_ci = true;
+        scenario.delayed_merge = true;
+    }
+    ui.action(Action::Refresh);
+    ui.click("merge-item");
+    ui.click("confirm-item-action");
+    ui.click("merge-reason");
+    ui.action(Action::Refresh);
+    assert!(ui.cx.debug_bounds("merge-item").is_none());
+    assert_eq!(ui.scenario.lock().unwrap().writes, ["merge"]);
+}
+
+#[gpui::test]
 fn close_reopen_and_merge_use_one_confirmation_bound_to_the_current_revision(
     cx: &mut TestAppContext,
 ) {
     use crate::inbox::Manage;
     use vetvi_forge::State;
     let mut ui = Screen::new(cx, 980.);
+    ui.scenario.lock().unwrap().allow_failed_ci = true;
     ui.click("review-open-0");
     for source in ui.read(|s| s.hub.sources.clone()) {
         ui.action(Action::Source(source.clone()));

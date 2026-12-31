@@ -47,6 +47,8 @@ fn patches() -> Value {
 
 #[derive(Default)]
 struct Scenario {
+    allow_failed_ci: bool,
+    delayed_merge: bool,
     partial: bool,
     drop_response: usize,
     writes: Vec<String>,
@@ -107,7 +109,11 @@ fn account(
             } else {
                 item["pull_request"] = json!({});
                 item["mergeable_state"] = json!("clean");
-                item["detailed_merge_status"] = json!("ci_must_pass");
+                item["detailed_merge_status"] = if scenario.lock().unwrap().allow_failed_ci {
+                    json!("mergeable")
+                } else {
+                    json!("ci_must_pass")
+                };
                 if provider == Provider::GitLab {
                     item["head_pipeline"] =
                         json!({"id":103, "status":"failed", "sha":item["diff_refs"]["head_sha"]});
@@ -180,6 +186,9 @@ fn account(
                 let mut item = cards.iter().find(|c| c["number"] == n).unwrap().clone();
                 item["state"] = if segment == "merge" {
                     anyhow::ensure!(data["sha"] == "a".repeat(40));
+                    if state.delayed_merge {
+                        return Ok((json!({"iid":n,"state":"opened"}), false));
+                    }
                     item["merged"] = json!(true);
                     json!("merged")
                 } else if data["state"] == "closed" || data["state_event"] == "close" {

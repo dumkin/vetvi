@@ -80,6 +80,16 @@ fn position(v: &Value) -> Value {
 }
 
 impl Delivery {
+    pub fn waiting_for_merge(&self, detail: &crate::Detail) -> bool {
+        self.step == Step::Merge
+            && self.kind == Kind::Request
+            && detail.summary.ticket.kind() == Kind::Request
+            && self.number == detail.summary.ticket.number()
+            && detail
+                .revision
+                .as_ref()
+                .is_some_and(|r| self.signature == digest(json!(r.head)))
+    }
     fn prefix(session: &Session, project: &Project) -> Result<String> {
         session.check(project)?;
         let id = session.user().context("Reconnect your review account.")?.id;
@@ -331,6 +341,11 @@ impl Session {
                 .is_some_and(|e| (400..500).contains(&e.status) && e.status != 408)
         {
             bail!("Delivery unconfirmed. Check the result before sending again. {e}")
+        }
+        if step == Step::Merge && matches!(result, Ok(0)) {
+            // An accepted background merge is still in progress. Until a
+            // read confirms it, even a second client may only read status.
+            return result;
         }
         if result.is_ok() {
             self.acknowledge(store.as_ref(), &key, &raw)

@@ -697,7 +697,18 @@ impl Vetvi {
         self.host_worker(
             w,
             cx,
-            move || client.session()?.detail(&ticket),
+            move || {
+                let client = client.session()?;
+                let detail = client.detail(&ticket)?;
+                if detail.summary.state == vetvi_forge::State::Merged && client.user().is_some() {
+                    for item in client.deliveries(ticket.project()).unwrap_or_default() {
+                        if item.waiting_for_merge(&detail) {
+                            let _ = client.forget_delivery(ticket.project(), &item);
+                        }
+                    }
+                }
+                Ok(detail)
+            },
             move |s, result, w, cx| {
                 let Some(desk) = s.hub.desks.get_mut(&space) else {
                     return;
@@ -710,6 +721,11 @@ impl Vetvi {
                 reading.probing = false;
                 match result {
                     Ok(detail) => {
+                        if detail.summary.state == vetvi_forge::State::Merged {
+                            desk.delivery
+                                .items
+                                .retain(|d| !d.waiting_for_merge(&detail));
+                        }
                         if reading.hold_update(&detail, reload) {
                             if reload == Reload::Poll
                                 && reading.incoming.is_none()

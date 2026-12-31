@@ -140,7 +140,9 @@ fn merge_pins_reviewed_head_rechecks_target_and_reports_the_actual_outcome() {
     for host in [Provider::GitHub, Provider::GitLab] {
         let (script, session, project) = Script::session(host);
         let ticket = project.ticket(Kind::Request, 17).unwrap();
-        let raw = detail(host);
+        let mut raw = detail(host);
+        raw["mergeable_state"] = json!("clean");
+        raw["detailed_merge_status"] = json!("mergeable");
         script.reply(raw.clone());
         let expected = session.detail(&ticket).unwrap();
         script.take();
@@ -211,6 +213,51 @@ fn merge_pins_reviewed_head_rechecks_target_and_reports_the_actual_outcome() {
 }
 
 #[test]
+fn merge_rechecks_host_rules_and_never_puts_when_permissions_or_readiness_are_missing() {
+    for provider in [Provider::GitHub, Provider::GitLab] {
+        let (script, session, project) = Script::session(provider);
+        let t = project.ticket(Kind::Request, 17).unwrap();
+        let mut raw = detail(provider);
+        raw["mergeable_state"] = json!("clean");
+        raw["detailed_merge_status"] = json!("mergeable");
+        script.reply(raw.clone());
+        let expected = session.detail(&t).unwrap();
+        for state in [
+            "checking",
+            "unknown",
+            "ci_must_pass",
+            "conflict",
+            "not_approved",
+            "blocked",
+            "ci_still_running",
+            "requested_changes",
+            "future_status",
+            "",
+        ] {
+            let mut changed = raw.clone();
+            changed["mergeable_state"] = json!(state);
+            changed["detailed_merge_status"] = json!(state);
+            script.reply(changed);
+            assert!(
+                session
+                    .merge_request(&expected, MergeMethod::Merge)
+                    .is_err()
+            );
+        }
+        raw["user"]["can_merge"] = json!(false);
+        script.reply(raw);
+        assert!(
+            session
+                .merge_request(&expected, MergeMethod::Merge)
+                .unwrap_err()
+                .to_string()
+                .contains("account")
+        );
+        assert!(script.take().iter().all(|call| call.method == Method::GET));
+    }
+}
+
+#[test]
 fn project_settings_gate_method_choices_and_default_branch() {
     for host in [Provider::GitHub, Provider::GitLab] {
         let (script, session, project) = Script::session(host);
@@ -219,6 +266,7 @@ fn project_settings_gate_method_choices_and_default_branch() {
             session.project_info(&project).unwrap(),
             ProjectInfo {
                 default_branch: Some("next".into()),
+                can_merge: None,
                 methods: vec![MergeMethod::Squash]
             }
         );

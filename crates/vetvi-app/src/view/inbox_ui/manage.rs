@@ -9,17 +9,10 @@ fn status(d: &Detail, c: Paint) -> (&'static str, u32) {
         State::Closed => return ("Closed", c.muted),
         State::Open => (),
     }
-    match d.merge_status.as_str() {
-        "clean" | "mergeable" | "can_be_merged" => ("Mergeable", c.green),
-        "dirty" | "conflict" | "cannot_be_merged" => ("Merge conflicts", c.red),
-        "behind" | "need_rebase" => ("Update source branch", c.gold),
-        "blocked" => ("Merge blocked", c.gold),
-        "unstable" | "ci_must_pass" => ("Check CI", c.gold),
-        "discussions_not_resolved" => ("Unresolved discussions", c.gold),
-        "not_approved" | "requested_changes" => ("Review required", c.gold),
-        "ci_still_running" => ("CI running", c.link),
-        "preparing" | "checking" => ("Checking…", c.link),
-        _ => ("Merge status unavailable", c.muted),
+    match d.merge_block() {
+        Some(reason) => (reason, c.gold),
+        None if d.merge_warning() => ("Check CI before merging", c.gold),
+        None => ("Mergeable", c.green),
     }
 }
 
@@ -125,7 +118,19 @@ impl Vetvi {
                 )
                 .child("Cancel"),
             );
-            if panel.ready() {
+            let waiting = self.merge_in_flight();
+            if op == Operation::Merge {
+                if let Some(reason) = detail.merge_block() {
+                    box_ = box_.child(div().text_color(rgb(c.gold)).child(reason));
+                } else if detail.merge_warning() {
+                    box_ = box_.child(
+                        div()
+                            .text_color(rgb(c.gold))
+                            .child("Some checks did not pass. Review CI before merging."),
+                    );
+                }
+            }
+            if panel.ready() && op.allowed(detail) && (op != Operation::Merge || !waiting) {
                 let label = format!("{} {}", op.verb(), ticket.label());
                 let color = if op == Operation::Close {
                     c.red
@@ -153,9 +158,31 @@ impl Vetvi {
             return box_.child(actions);
         }
         let mut row = line().gap_1().flex_wrap();
+        let waiting = self.merge_in_flight();
         if ticket.kind() == Kind::Request {
-            let (hint, tone) = status(detail, c);
-            row = row.child(txt(hint).text_size(px(12.)).text_color(rgb(tone)));
+            let (hint, tone) = if waiting {
+                ("Merge submitted · Check status", c.link)
+            } else {
+                status(detail, c)
+            };
+            row = row.child(div().text_size(px(12.)).text_color(rgb(tone)).child(hint));
+            if detail.summary.state == State::Open && (waiting || detail.merge_block().is_some()) {
+                let (label, action) = match detail.merge_status.as_str() {
+                    "ci_must_pass" | "ci_still_running" if !waiting => {
+                        ("View checks", Do::Show(Section::Checks))
+                    }
+                    "discussions_not_resolved"
+                    | "requested_changes"
+                    | "not_approved"
+                    | "blocked" => ("View on host", Do::Browser(ticket.clone())),
+                    _ => ("Refresh status", Do::Refresh),
+                };
+                row = row.child(
+                    control("merge-reason", action, label, c, cx)
+                        .text_color(rgb(c.link))
+                        .child(label),
+                );
+            }
         }
         row = row.child(fill());
         for (op, id) in [
@@ -163,7 +190,7 @@ impl Vetvi {
             (Operation::Reopen, "reopen-item"),
             (Operation::Merge, "merge-item"),
         ] {
-            if !op.allowed(detail) {
+            if !op.allowed(detail) || waiting && op == Operation::Merge {
                 continue;
             }
             let label = if op == Operation::Merge {
