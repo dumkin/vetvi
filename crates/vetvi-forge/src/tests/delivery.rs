@@ -83,6 +83,33 @@ fn ambiguous_same_author_and_time_show_both_candidates_and_never_resend() -> Res
 }
 
 #[test]
+fn a_second_github_remote_with_different_casing_reconciles_the_first_attempt() -> Result<()> {
+    let (s, session, project) = Script::session(Provider::GitHub);
+    let other = session.server().project("Team/Widget")?;
+    let session = session.with_journal(Arc::new(Store::default()));
+    lost(&s);
+    assert!(
+        session
+            .comment(&other.ticket(Kind::Issue, 1).unwrap(), "hello")
+            .is_err()
+    );
+    let receipt = session
+        .deliveries(&project)?
+        .pop()
+        .expect("missing receipt");
+    s.reply(json!([{
+        "id": 23, "user": {"id": 21}, "body":"hello", "created_at":receipt.time()
+    }]));
+    session.comment(&project.ticket(Kind::Issue, 1).unwrap(), "hello")?;
+    assert!(session.deliveries(&other)?.is_empty());
+    let requests = s.take();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, Method::POST);
+    assert_eq!(requests[1].method, Method::GET);
+    Ok(())
+}
+
+#[test]
 fn each_gitlab_step_recovers_only_the_acknowledged_prefix_after_restart() -> Result<()> {
     let p = Provider::GitLab;
     for lost_at in 0..5 {

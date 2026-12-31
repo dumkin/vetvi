@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::{borrow::Cow, hash::Hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Provider {
@@ -27,6 +28,16 @@ impl Provider {
         match self {
             Self::GitHub => "github.com",
             Self::GitLab => "gitlab.com",
+        }
+    }
+
+    /// Project identifiers and their URLs only. Never fold branch or file names.
+    /// GitHub treats both owner and repository as case insensitive.
+    pub fn project_key(self, path: &str) -> Cow<'_, str> {
+        if self == Self::GitHub && path.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(path.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(path)
         }
     }
 
@@ -312,13 +323,30 @@ impl Remote {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Eq)]
 pub struct Project {
     server: Server,
     path: String,
 }
 
+impl PartialEq for Project {
+    fn eq(&self, other: &Self) -> bool {
+        self.server == other.server && self.key() == other.key()
+    }
+}
+
+impl Hash for Project {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.server.hash(state);
+        self.key().hash(state);
+    }
+}
+
 impl Project {
+    fn key(&self) -> Cow<'_, str> {
+        self.provider().project_key(&self.path)
+    }
+
     pub fn provider(&self) -> Provider {
         self.server.provider
     }
@@ -440,6 +468,25 @@ mod tests {
                 .unwrap()
                 .cloud()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn github_owner_and_repo_case_do_not_split_review_state() {
+        let cloud = Provider::GitHub.cloud();
+        let a = cloud.project("Team/Project").unwrap();
+        let b = cloud.project("team/project").unwrap();
+        let server = Server::new(Provider::GitHub, "hub.test").unwrap();
+        let c = server.project(a.path()).unwrap();
+        let d = server.project(b.path()).unwrap();
+        assert_eq!(a.path(), "Team/Project");
+        assert_eq!(a.web(), "https://github.com/Team/Project");
+        let keys = std::collections::HashSet::from([a, b, c, d]);
+        assert_eq!(keys.len(), 2);
+        let gitlab = Provider::GitLab.cloud();
+        assert_ne!(
+            gitlab.project("a/B").unwrap(),
+            gitlab.project("a/b").unwrap()
         );
     }
 

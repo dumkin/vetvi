@@ -262,6 +262,8 @@ fn review_inbox_deduplicates_aliases_and_returns_to_the_filtered_queue(cx: &mut 
             s.t.hosts.push(
                 Remote::parse("upstream", &format!("https://{GITHUB}/team/atlas.git")).unwrap(),
             );
+            s.t.hosts
+                .push(Remote::parse("backup", &format!("git@{GITHUB}:Team/Atlas.git")).unwrap());
             s.t.hosts.push(
                 Remote::parse("public", "https://github.com/example/no-account.git").unwrap(),
             );

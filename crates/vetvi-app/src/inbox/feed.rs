@@ -9,12 +9,20 @@ mod actions;
 const FAVORITES: &str = "reviews/favorites/v1";
 const MAX_FAVORITES: usize = 48;
 
-#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[derive(Serialize, Deserialize, Eq, Clone)]
 struct Favorite {
     provider: Provider,
     host: String,
     path: String,
     account: u64,
+}
+impl PartialEq for Favorite {
+    fn eq(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.host == other.host
+            && self.account == other.account
+            && self.provider.project_key(&self.path) == self.provider.project_key(&other.path)
+    }
 }
 impl Favorite {
     fn new(space: &Space) -> Option<Self> {

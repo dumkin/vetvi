@@ -16,7 +16,10 @@ impl Edition {
             Provider::GitHub => "pr",
             Provider::GitLab => "mr",
         };
-        let project = hex(Sha256::digest(self.ticket.project().web().as_bytes()));
+        let url = self.ticket.project().web();
+        let project = hex(Sha256::digest(
+            self.ticket.provider().project_key(&url).as_bytes(),
+        ));
         format!("vetvi-{tag}-{}-{}-", self.ticket.number(), &project[..8])
     }
 

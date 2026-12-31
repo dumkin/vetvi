@@ -24,7 +24,13 @@ impl Vetvi {
         let mut hash = Sha256::new();
         hash.update(common.as_os_str().as_encoded_bytes());
         hash.update([0]);
-        hash.update(space.project.web());
+        hash.update(
+            space
+                .project
+                .provider()
+                .project_key(&space.project.web())
+                .as_bytes(),
+        );
         hash.update([0]);
         hash.update(space.account?.to_le_bytes());
         hash.update(name.as_bytes());

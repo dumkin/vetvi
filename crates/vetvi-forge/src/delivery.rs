@@ -110,7 +110,11 @@ impl Delivery {
         let id = session.user().context("Reconnect your review account.")?.id;
         Ok(format!(
             "delivery/v1/{}/",
-            digest(json!([session.provider(), id, project.api()]))
+            digest(json!([
+                session.provider(),
+                id,
+                session.provider().project_key(&project.api())
+            ]))
         ))
     }
     fn key(&self) -> String {

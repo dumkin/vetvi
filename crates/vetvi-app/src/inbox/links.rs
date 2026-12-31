@@ -29,9 +29,7 @@ fn destination(sources: &[Source], text: &str) -> Option<(Source, Ticket)> {
     for source in sources {
         let project = &source.space.project;
         if let Some(ticket) = project.server().parse_link(text)
-            && (ticket.project() == project
-                || (project.provider() == Provider::GitHub
-                    && ticket.project().path().eq_ignore_ascii_case(project.path())))
+            && ticket.project() == project
         {
             return Some((
                 source.clone(),
