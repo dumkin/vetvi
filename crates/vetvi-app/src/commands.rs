@@ -691,6 +691,12 @@ impl Vetvi {
                     Op::Clone {
                         url: a0,
                         branch: (!a2.is_empty()).then_some(a2),
+                        folders: a(4)
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
                         depth: if a(3).is_empty() {
                             None
                         } else {
@@ -807,6 +813,10 @@ impl Vetvi {
             "Unshallow" => Op::Unshallow(a0),
             "Download LFS files" => Op::LfsPull(a0),
             "Update submodule" => Op::UpdateSubmodule(a0.into()),
+            "Add submodule" => Op::AddSubmodule {
+                url: a0,
+                path: a1.into(),
+            },
             "Repository identity" => Op::SetIdentity {
                 name: a0,
                 email: a1,
@@ -1199,6 +1209,15 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Op::LfsFile(item) = &op {
+            if r.is_err() {
+                self.t.lfs_retry = Some(item.clone());
+            } else if self.t.lfs_retry.as_ref() == Some(item) {
+                self.t.lfs_retry = None;
+            }
+        } else if matches!(op, Op::LfsPull(_)) && r.is_ok() {
+            self.t.lfs_retry = None;
+        }
         // Only an index-only history step receives a pending marker. If the
         // user left the working tree, use the normal repository refresh.
         let restore = matches!(op, Op::Undo | Op::Redo) && self.t.pending_index.is_some();
@@ -2222,7 +2241,8 @@ impl Vetvi {
                     ("Remote URL or path", blank.clone()),
                     ("Destination folder", blank.clone()),
                     ("Branch (optional)", blank.clone()),
-                    ("Depth (optional)", blank),
+                    ("History depth (optional)", blank.clone()),
+                    ("Folders (optional, comma-separated)", blank),
                 ],
             ),
             "Initialize" => {
@@ -2408,6 +2428,55 @@ impl Vetvi {
             "Redo" => self.prepare(Op::Redo, w, cx),
             "Fetch all" | "Fetch" => self.prepare(Op::FetchAll, w, cx),
             "Stop transfer" => self.stop_transfer(cx),
+            "Git LFS files" => {
+                let key = self.t.key.clone();
+                self.message = "Finding LFS pointers in this working tree…".into();
+                self.worker(
+                    w,
+                    cx,
+                    move || {
+                        profile::verified(&p, &key)?;
+                        ops::lfs_pointers(&p)
+                    },
+                    |s, r, w, cx| match r {
+                        Ok(items) if items.is_empty() => {
+                            s.message = "No supported LFS pointers in this working tree.".into()
+                        }
+                        Ok(items) => {
+                            s.message.clear();
+                            s.list(
+                                "Git LFS · download one file",
+                                items
+                                    .into_iter()
+                                    .map(|p| {
+                                        (
+                                            format!(
+                                                "{}    {} bytes    SHA-256 {}",
+                                                p.path.display(),
+                                                p.size,
+                                                short(&p.oid)
+                                            ),
+                                            Action::Plan(Op::LfsFile(p)),
+                                        )
+                                    })
+                                    .collect(),
+                                w,
+                                cx,
+                            )
+                        }
+                        Err(e) => s.message = e.to_string(),
+                    },
+                );
+            }
+            "Retry LFS download" => {
+                if let Some(item) = self.t.lfs_retry.clone() {
+                    self.prepare(Op::LfsFile(item), w, cx)
+                }
+            }
+            "Dismiss LFS retry" => {
+                self.t.lfs_retry = None;
+                cx.notify();
+            }
             "Retry failed remotes" => self.retry_fetch(w, cx),
             "Last fetch" => {
                 if let Some(text) = self.transfers.report(&self.t.path) {
@@ -3057,6 +3126,13 @@ impl Vetvi {
             "Deepen" => prompt(
                 self,
                 vec![("Remote", remote), ("Additional commits", "1000".into())],
+            ),
+            "Add submodule" => prompt(
+                self,
+                vec![
+                    ("HTTPS or SSH URL", String::new()),
+                    ("New folder", String::new()),
+                ],
             ),
             "Update submodule" => prompt(
                 self,

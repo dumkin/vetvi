@@ -195,6 +195,31 @@ delay the next check to 10 and then 20 minutes. Three failures, lost
 access, a changed destination, or stopping a background fetch pause it.
 Review the remotes before selecting **Every 5 min** again.
 
+## Work with large repositories
+
+In **Clone**, the optional depth limits commit history. **Folders** takes a
+comma-separated list of repository-relative directories (use `/` for nested
+folders). Git's cone mode also includes files at the root and in ancestor
+directories. This limits the working tree. The transfer can still include blobs
+outside those directories. Use **Deepen** above the graph to search further
+back or **Get full history** to lift the depth limit. Both keep the folder selection.
+
+**Submodules** shows the target recorded by the parent and any changes inside a
+trusted child separately. Open a child to stage its own files. Right-click the
+section to add a module over HTTPS or SSH. Initialize or update an existing
+module only after checking its source and target. **Remove registration only**
+stages changes to the gitlink and `.gitmodules`. It leaves the local checkout,
+Git data and configuration on disk. If a step fails, inspect the staged and
+unstaged changes before retrying.
+
+Right-click **Fetch** and choose **Git LFS files** to download one pointer in
+the active working tree. The picker lists plain SHA-256 pointers with the file
+size. A recent Git LFS with JSON listings is required. Vetvi checks the pointer
+against the index, streams into a temporary file and verifies the size and
+digest before replacing it. **Retry LFS download** rechecks that same pointer.
+**Download all LFS files** runs Git LFS pull separately. Historical previews
+never trigger a download.
+
 ## Import and compare patches
 
 Choose **Check patch** from the Working tree header, the file menu, or

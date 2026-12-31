@@ -34,6 +34,7 @@ impl Vetvi {
             }
             "Retry saving reviews" => self.t.progress.unavailable || self.unsaved_marks.pending(),
             "Stop transfer" => self.current_transfer().is_some_and(|j| !j.stopped()),
+            "Retry LFS download" => self.t.lfs_retry.is_some(),
             "Retry failed remotes" => self.retryable_fetch(),
             "Last fetch" => self.transfers.report(&self.t.path).is_some(),
             "Discard" if self.t.reader.continuous.is_some() && self.t.focus == Focus::Diff => false,
@@ -120,6 +121,9 @@ impl Tab {
                     | "remote.deepen"
                     | "remote.unshallow"
                     | "remote.lfs"
+                    | "remote.lfs_files"
+                    | "remote.lfs_retry"
+                    | "remote.add_submodule"
                     | "remote.submodule"
             ),
             "graph" => matches!(command.id, "graph.rebase" | "graph.squash" | "graph.fixup"),

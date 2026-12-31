@@ -325,6 +325,7 @@ fn integration_timings() -> Result<()> {
             &copy,
             "clone_local",
             Clone {
+                folders: Vec::new(),
                 url: upstream.to_str().unwrap().into(),
                 branch: None,
                 depth: None,

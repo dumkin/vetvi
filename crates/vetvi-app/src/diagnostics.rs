@@ -103,7 +103,7 @@ fn action(op: &Op) -> Action {
         | DropStash(_) => Action::Stash,
         Fetch(_) | FetchAll | Prune(_) | Deepen { .. } | Unshallow(_) => Action::Fetch,
         Push { .. } | Publish(_) | PushTag { .. } | PushWithLease { .. } => Action::Push,
-        Pull(_) | PullMerge(_) | PullRebase(_) | LfsPull(_) => Action::Pull,
+        Pull(_) | PullMerge(_) | PullRebase(_) | LfsPull(_) | LfsFile(_) => Action::Pull,
         AddRemote { .. }
         | ConfigureRemote { .. }
         | RenameRemote { .. }

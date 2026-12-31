@@ -284,6 +284,7 @@ fn remote_leases() -> Result<()> {
     run(
         &peer,
         Clone {
+            folders: Vec::new(),
             url: address,
             branch: None,
             depth: None,

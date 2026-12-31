@@ -425,6 +425,7 @@ fn protected_inputs() -> Result<()> {
         plan(
             r.root(),
             Clone {
+                folders: Vec::new(),
                 url: "https://example.invalid/repo".into(),
                 depth: None,
                 branch: None
@@ -626,6 +627,7 @@ fn shallow_clone_and_deepen() -> Result<()> {
     run(
         &path,
         Clone {
+            folders: Vec::new(),
             url: r.root().to_string_lossy().into_owned(),
             branch: Some("main".into()),
             depth: Some(1),

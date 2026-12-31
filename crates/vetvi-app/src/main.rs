@@ -104,6 +104,8 @@ struct Tab {
     path: PathBuf,
     key: String,
     repo: Option<read::Repo>,
+    sparse: Option<String>,
+    lfs_retry: Option<ops::LfsPointer>,
     switched: Option<Switched>,
     health: health::Health,
     refs: Vec<Reference>,

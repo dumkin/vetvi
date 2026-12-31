@@ -65,6 +65,7 @@ fn initialize_keeps_existing_files_and_rechecks_the_folder() -> Result<()> {
         ops::plan(
             &dest,
             Clone {
+                folders: Vec::new(),
                 url: repo.root().display().to_string(),
                 branch: None,
                 depth: None,

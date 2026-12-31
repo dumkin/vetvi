@@ -198,6 +198,8 @@ pub(super) fn paths(op: &Operation) -> Vec<&Path> {
         Ignore { path, .. } => vec![path],
         UndoIgnore(edit) => vec![edit.destination()],
         ApplyPatch(patch) => patch.files.iter().map(PathBuf::as_path).collect(),
+        LfsFile(item) => vec![&item.path],
+        AddSubmodule { path, .. } | UnlinkSubmodule(path) => vec![path, Path::new(".gitmodules")],
         RestoreStashed { file, .. } => vec![&file.path],
         Resolve { path, .. } | SaveConflict { path, .. } | UpdateSubmodule(path) => vec![path],
         Partial { chunk, .. } => vec![&chunk.path],
@@ -260,7 +262,10 @@ impl Snapshot {
                 | Undo
                 | Redo
                 | LfsPull(_)
+                | LfsFile(_)
                 | UpdateSubmodule(_)
+                | AddSubmodule { .. }
+                | UnlinkSubmodule(_)
         ) {
             return Ok(());
         }

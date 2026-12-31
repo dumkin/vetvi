@@ -271,7 +271,10 @@ impl Vetvi {
             Kind::Module(i) => {
                 let module = self.t.modules.get(i)?;
                 details = module.details();
-                metric = module.badge(width < 268.);
+                metric = module.badge(width < 320.);
+                if width >= 250. {
+                    metric.push_str(&format!(" · {}", short(&module.link.oid)));
+                }
                 if module.missing() {
                     details.push_str("   Review the source and recorded commit before downloading");
                 } else if module.root.is_some() {

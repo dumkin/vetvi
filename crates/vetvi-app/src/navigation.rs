@@ -836,12 +836,7 @@ impl Vetvi {
                     .filter_map(|m| {
                         let action = m.primary()?;
                         let verb = if m.missing() { "Initialize" } else { "Open" };
-                        let detail = if m.missing() {
-                            short(&m.link.oid).to_owned()
-                        } else {
-                            m.badge(false)
-                        };
-                        Some((format!("{verb}  {}   ·   {detail}", m.link.path), action))
+                        Some((format!("{verb}  {}", m.details()), action))
                     })
                     .collect::<Vec<_>>();
                 if items.is_empty() {
@@ -1208,7 +1203,10 @@ impl Vetvi {
                     }
                     "Tags" => add("Create tag…", Action::Run("Create tag")),
                     "Stashes" => add("Stash changes…", Action::Run("Stash")),
-                    "Submodules" => add("Update submodule…", Action::Run("Update submodule")),
+                    "Submodules" => {
+                        add("Add submodule…", Action::Run("Add submodule"));
+                        add("Update submodule…", Action::Run("Update submodule"));
+                    }
                     "Local" => add("Create branch…", Action::Run("Create branch")),
                     k if k.starts_with("Local/") => add(
                         "Create branch in folder…",
@@ -1302,6 +1300,14 @@ impl Vetvi {
                 let module = &self.t.modules[i];
                 if let Some(action @ Action::Open(_)) = self.t.nav_action(pos) {
                     add("Open submodule", action);
+                }
+                if module.can_unlink()
+                    && let Ok(path) = module.link.path_buf()
+                {
+                    add(
+                        "Remove registration only…",
+                        Action::Plan(Op::UnlinkSubmodule(path)),
+                    );
                 }
                 if module.can_update()
                     && let Ok(path) = module.link.path_buf()

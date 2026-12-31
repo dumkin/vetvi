@@ -161,6 +161,11 @@ impl Git {
         reading: bool,
         control: Option<&CloneControl>,
     ) -> Result<Output> {
+        let process = self.process(cmd, reading)?;
+        let transfer = self.control.as_deref().filter(|_| cmd.online);
+        self.run_process(process, cmd, reading, control, transfer)
+    }
+    fn process(&self, cmd: &Cmd, reading: bool) -> Result<Command> {
         // Hooks, filters, transports and helpers need the launcher's environment.
         let local =
             !cmd.online && (cmd.builtin || reading && crate::metadata_builtin(cmd.program()));
@@ -265,6 +270,52 @@ impl Git {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        Ok(process)
+    }
+    pub(super) fn smudge_to(
+        &self,
+        cmd: &Cmd,
+        file: &mut fs::File,
+        item: &LfsPointer,
+    ) -> Result<()> {
+        ensure!(cmd.program() == "lfs", "Expected Git LFS.");
+        let mut process = self.process(cmd, false)?;
+        let mut trace = crate::activity::Span::begin(&process);
+        let mut child = process.spawn()?;
+        let mut input = child.stdin.take().context("Missing LFS input")?;
+        let output = child.stdout.take().context("Missing LFS output")?;
+        let stderr = child.stderr.take().context("Missing LFS diagnostics")?;
+        thread::scope(|scope| -> Result<()> {
+            let err = scope.spawn(move || drain(stderr, 128 * 1024));
+            let writer = scope.spawn(move || input.write_all(&cmd.input));
+            let copy = lfs::copy_object(output, file, item);
+            let status = child.wait()?;
+            trace.finish(status.code());
+            let stderr = err
+                .join()
+                .map_err(|_| anyhow::anyhow!("LFS diagnostics interrupted"))??;
+            check(
+                cmd,
+                &Output {
+                    status,
+                    stdout: vec![],
+                    stderr,
+                },
+            )?;
+            writer
+                .join()
+                .map_err(|_| anyhow::anyhow!("LFS input interrupted"))??;
+            copy
+        })
+    }
+    fn run_process(
+        &self,
+        mut process: Command,
+        cmd: &Cmd,
+        reading: bool,
+        control: Option<&CloneControl>,
+        transfer: Option<&TransferControl>,
+    ) -> Result<Output> {
         let mut trace = crate::activity::Span::begin(&process);
         if let Some(control) = control {
             let result = clone::transfer(process, control)?;

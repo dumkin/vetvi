@@ -65,6 +65,18 @@ impl Module {
         self.root.clone().map(Action::Open)
     }
 
+    pub fn can_unlink(&self) -> bool {
+        matches!(
+            self.state,
+            State::Missing
+                | State::Checked {
+                    edits: 0,
+                    moved: false,
+                    ..
+                }
+        )
+    }
+
     pub fn can_update(&self) -> bool {
         matches!(
             self.state,
@@ -119,7 +131,7 @@ impl Module {
 
     pub fn details(&self) -> String {
         let mut text = format!(
-            "{}   Index {}   {}",
+            "{}   Target {}   {}",
             self.link.path,
             short(&self.link.oid),
             self.badge(false)
@@ -246,11 +258,12 @@ mod tests {
         assert!(!module.can_update());
         assert_eq!(module.badge(false), "Commit + 1 changed");
         assert!(module.has_edits());
+        assert!(!module.can_unlink());
         assert_eq!(
             Module::notice(std::slice::from_ref(&module)).unwrap().0,
             "1 nested"
         );
-        assert!(module.details().contains("Index aaaaaaaa"));
+        assert!(module.details().contains("Target aaaaaaaa"));
         assert!(module.details().contains("HEAD bbbbbbbb"));
     }
 

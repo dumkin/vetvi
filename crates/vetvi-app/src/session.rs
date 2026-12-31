@@ -452,11 +452,12 @@ impl Vetvi {
                         .join("info/grafts")
                         .try_exists()
                         .unwrap_or(true);
-                Ok((repo, immutable, loc))
+                let sparse = ops::sparse_scope(&repo.root, &repo.git_dir);
+                Ok((repo, immutable, loc, sparse))
             },
             move |s, res, w, cx| {
                 let switched = s.t.switched.take();
-                let (repo, immutable, loc) = match res {
+                let (repo, immutable, loc, sparse) = match res {
                     Ok(r) => {
                         s.t.health.repository = None;
                         r
@@ -475,6 +476,7 @@ impl Vetvi {
                     s.t.work.clear();
                 }
                 trace_load("discovered");
+                s.t.sparse = sparse;
                 s.t.history.immutable = immutable;
                 if s.t
                     .repo
@@ -1245,7 +1247,14 @@ impl Vetvi {
                 return;
             }
             self.t.stop_jump();
-            self.message = format!("{} is outside this history", short(&id));
+            self.message = if self.t.repo.as_ref().is_some_and(|r| r.shallow) {
+                format!(
+                    "{} is outside this shallow history. Choose Deepen to fetch older commits.",
+                    short(&id)
+                )
+            } else {
+                format!("{} is outside this history", short(&id))
+            };
         }
         if first && !self.t.working {
             let row = if self.t.solo.is_none() {

@@ -2,7 +2,7 @@
 //! Call these blocking functions on a worker, after establishing repository trust.
 mod branches;
 mod clone;
-pub use clone::{CloneControl, ClonePhase};
+pub use clone::{CloneControl, ClonePhase, sparse_scope};
 mod command;
 mod conflict;
 mod direct;
@@ -11,7 +11,10 @@ pub use conflict::{ConflictFile, ConflictToken, conflict_file};
 pub use direct::{Attempt, Direct, IndexUpdate};
 mod history;
 mod incoming;
+mod lfs;
+mod modules;
 pub use incoming::IncomingPatch;
+pub use lfs::{LfsPointer, lfs_pointers};
 mod index;
 mod init;
 pub use init::{AlreadyInitialized, initial_branch};
@@ -80,6 +83,7 @@ pub enum Operation {
         url: String,
         branch: Option<String>,
         depth: Option<u32>,
+        folders: Vec<String>,
     },
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
@@ -259,7 +263,13 @@ pub enum Operation {
     },
     Unshallow(String),
     LfsPull(String),
+    LfsFile(LfsPointer),
     UpdateSubmodule(PathBuf),
+    AddSubmodule {
+        url: String,
+        path: PathBuf,
+    },
+    UnlinkSubmodule(PathBuf),
     SetIdentity {
         name: String,
         email: String,
@@ -373,7 +383,10 @@ impl Operation {
             Deepen { .. } => "Deepen history",
             Unshallow(_) => "Fetch complete history",
             LfsPull(_) => "Download LFS files",
+            LfsFile(_) => "Download LFS object",
             UpdateSubmodule(_) => "Update submodule",
+            AddSubmodule { .. } => "Add submodule",
+            UnlinkSubmodule(_) => "Remove submodule registration",
             SetIdentity { .. } => "Change repository identity",
         }
     }
@@ -618,6 +631,7 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         Ignore { path, choice } => ignore::prepare(git, s, path, *choice),
         UndoIgnore(edit) => ignore::undo(git, edit),
         ApplyPatch(patch) => incoming::prepare(git, patch),
+        LfsFile(pointer) => lfs::prepare(git, pointer),
         StashSelected { message, paths } => stash::selected(message, paths, s),
         RestoreStashed { index, oid, file } => stash::restore(git, s, *index, oid, file),
         Init { .. } | Clone { .. } => bail!("Not a repository operation"),
@@ -661,8 +675,10 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
         | RemoveRemote(_)
         | Deepen { .. }
         | Unshallow(_)
-        | LfsPull(_)
-        | UpdateSubmodule(_) => network::prepare(git, op, s),
+        | LfsPull(_) => network::prepare(git, op, s),
+        UpdateSubmodule(path) => modules::existing(git, path, false),
+        UnlinkSubmodule(path) => modules::existing(git, path, true),
+        AddSubmodule { url, path } => modules::add(git, url, path),
         _ => branches(git, op, s),
     }
 }
@@ -1036,6 +1052,7 @@ fn run_steps(plan: &Plan) -> Result<String> {
     for (i, cmd) in plan.prepared.commands.iter().enumerate() {
         let result = match &plan.op {
             Operation::Init { .. } => init::run(plan, cmd),
+            Operation::LfsFile(pointer) => lfs::download(git, pointer, cmd),
             Operation::SaveConflict {
                 path,
                 original,

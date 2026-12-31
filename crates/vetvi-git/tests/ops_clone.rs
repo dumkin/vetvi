@@ -11,6 +11,7 @@ fn download(from: &Fixture, to: &Path) -> Result<Plan> {
     ops::plan(
         to,
         Operation::Clone {
+            folders: Vec::new(),
             url: from.root().to_str().unwrap().into(),
             branch: None,
             depth: None,

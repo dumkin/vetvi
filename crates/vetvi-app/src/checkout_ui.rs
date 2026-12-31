@@ -12,6 +12,7 @@ mod checkout;
 mod history;
 mod ignore;
 mod incoming;
+mod large;
 #[path = "../../vetvi-git/tests/ops_support/mod.rs"]
 pub(crate) mod ops_support;
 pub(crate) mod reader;

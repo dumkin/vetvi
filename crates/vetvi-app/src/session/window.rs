@@ -166,6 +166,10 @@ impl Vetvi {
                         s.append(window.walk, window.rows, w, cx, true);
                         return;
                     }
+                    Ok(None) if s.t.repo.as_ref().is_some_and(|r| r.shallow) => format!(
+                        "{} is outside this shallow history. Choose Deepen to fetch older commits.",
+                        short(&oid)
+                    ),
                     Ok(None) => format!(
                         "{} is outside this history. Check the active filters.",
                         short(&oid)

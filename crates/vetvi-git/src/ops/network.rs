@@ -54,7 +54,12 @@ pub(super) fn validate_url(url: &str) -> Result<()> {
 pub(super) fn create(git: &Git, op: &Operation, dest: &Path) -> Result<Prepared> {
     match op {
         Operation::Init { branch } => init::prepare(git, dest, branch),
-        Operation::Clone { url, branch, depth } => {
+        Operation::Clone {
+            url,
+            branch,
+            depth,
+            folders,
+        } => {
             command::empty_or_missing(dest)?;
             validate_url(url)?;
             let mut cmd = Cmd::new(&[
@@ -74,10 +79,16 @@ pub(super) fn create(git: &Git, op: &Operation, dest: &Path) -> Result<Prepared>
                 ensure!(*n > 0, "Choose a positive history depth.");
                 cmd = cmd.arg("--depth").arg(n.to_string())
             }
-            Ok(Prepared::new(
-                format!("Clone {url}. LFS content and submodules can be downloaded separately."),
-                cmd.arg("--").arg(url).arg(dest),
-            ))
+            clone::validate_folders(folders)?;
+            let mut summary = format!("Clone {url}.");
+            if let Some(n) = depth {
+                summary.push_str(&format!("\nDepth {n} · Older commits and other branches may be missing until you fetch more history."));
+            }
+            if !folders.is_empty() {
+                summary.push_str(&format!("\nCheck out {} plus files in their parent directories. All objects are downloaded for the selected history.",folders.join(", ")));
+            }
+            summary.push_str("\nDownload LFS content and submodules separately.");
+            Ok(Prepared::new(summary, cmd.arg("--").arg(url).arg(dest)))
         }
         _ => bail!("Expected clone or init"),
     }
@@ -523,99 +534,6 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             Prepared::new(
                 format!("Download LFS objects from {remote}"),
                 Cmd::new(&["lfs", "pull", remote]).online(),
-            )
-        }
-        UpdateSubmodule(path) => {
-            let entry = git.read_cmd(&Cmd::new(&["ls-files", "--stage", "-z", "--"]).arg(path))?;
-            ensure!(
-                entry.starts_with(b"160000 ") && entry.iter().filter(|&&c| c == 0).count() == 1,
-                "Only a single registered gitlink may be updated."
-            );
-            let target = entry
-                .split(|&c| c == b' ')
-                .nth(1)
-                .context("Missing submodule commit.")?;
-            let target = std::str::from_utf8(target)?;
-            let directory = git.root.join(path);
-            let mut action = "Initialize";
-            if let Ok(meta) = fs::symlink_metadata(&directory) {
-                ensure!(
-                    meta.is_dir() && !safety::is_link(&meta),
-                    "Cannot update a submodule through a symbolic link."
-                );
-                if directory.join(".git").try_exists()? {
-                    action = "Update";
-                    let nested = Git::new(&directory)?;
-                    let (dir, _) = nested.git_dirs()?;
-                    ensure!(
-                        history::detect(&dir)?.is_none()
-                            && nested
-                                .read(&["status", "--porcelain", "--ignored", "-uall"])?
-                                .is_empty(),
-                        "Commit or move local submodule changes first."
-                    );
-                } else {
-                    command::empty_or_missing(&directory)?
-                }
-            }
-            ensure!(
-                fs::symlink_metadata(git.root.join(".gitmodules"))?.is_file(),
-                "Invalid submodule metadata."
-            );
-            let path = path
-                .to_str()
-                .context("Unsupported path.")?
-                .replace(std::path::MAIN_SEPARATOR, "/");
-            ensure!(
-                !path.starts_with('-') && !path.contains(['\r', '\n']),
-                "Invalid submodule path."
-            );
-            let key = git.text(&[
-                "config",
-                "--file",
-                ".gitmodules",
-                "--get-regexp",
-                "^submodule\\..*\\.path$",
-            ])?;
-            let key = key
-                .lines()
-                .filter_map(|s| s.split_once(' '))
-                .find_map(|(k, v)| (v == path).then_some(k))
-                .context("Select a registered submodule.")?;
-            let key = format!("{}.url", key.trim_end_matches(".path"));
-            let url = match git.optional(&["config", "--get", &key])? {
-                Some(url) => url,
-                None => git.text(&["config", "--file", ".gitmodules", "--get", &key])?,
-            };
-            validate_url(&url)?;
-            if url.starts_with("./") || url.starts_with("../") {
-                ensure!(
-                    !url.contains(['?', '#', '@', ':']) && !url.chars().any(char::is_control),
-                    "Use an explicit HTTPS or SSH submodule URL."
-                );
-                bail!(
-                    "{path} uses the relative source {url}. Set an explicit HTTPS or SSH submodule URL before continuing."
-                );
-            }
-            ensure!(
-                url.starts_with("https://") || url.starts_with("ssh://"),
-                "Use an explicit HTTPS or SSH submodule URL."
-            );
-            // Resolve insteadOf rules without contacting a remote. Validate
-            // again before placing the configured source in the question.
-            let url = git.text(&["ls-remote", "--get-url", "--", &url])?;
-            validate_url(&url)?;
-            ensure!(
-                url.starts_with("https://") || url.starts_with("ssh://"),
-                "Use an explicit HTTPS or SSH submodule URL."
-            );
-            Prepared::new(
-                format!("{action} {path} at {target} from {url}"),
-                Cmd::new(&["submodule", "update", "--init", "--checkout", "--", &path]).online(),
-            )
-            .ask(
-                action,
-                format!("{action} {path} at {:.10} from {url}?", target),
             )
         }
         _ => bail!("Not a network operation"),

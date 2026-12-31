@@ -122,13 +122,67 @@ pub(super) fn run(plan: &Plan, control: &CloneControl) -> Result<String> {
             dest.display()
         )
     })?;
-    checkout(dest).with_context(|| format!(
+    let Operation::Clone { folders, .. } = &plan.op else {
+        bail!("Missing clone options.")
+    };
+    checkout(dest,folders).with_context(|| format!(
         "The repository was downloaded to {}, but checkout did not finish. Open that folder to inspect it before continuing.", dest.display()
     ))?;
     Ok("Clone completed".into())
 }
 
-fn checkout(dest: &Path) -> Result<()> {
+pub(super) fn validate_folders(folders: &[String]) -> Result<()> {
+    ensure!(
+        folders.len() <= 64 && folders.iter().map(String::len).sum::<usize>() < 16 * 1024,
+        "Choose up to 64 folders."
+    );
+    for folder in folders {
+        ensure!(
+            !folder.starts_with('-')
+                && !folder.contains(['\\', ':', '*', '?', '[', ']'])
+                && !folder.chars().any(char::is_control)
+                && folder.split('/').all(|p| !p.is_empty()
+                    && p != "."
+                    && p != ".."
+                    && !p.eq_ignore_ascii_case(".git")),
+            "Use relative directory names with / separators, without wildcards or parent paths."
+        );
+    }
+    Ok(())
+}
+
+pub fn sparse_scope(root: &Path, git_dir: &Path) -> Option<String> {
+    if !git_dir.join("info/sparse-checkout").is_file() {
+        return None;
+    }
+    let git = Git::new(root).ok()?;
+    if git
+        .optional(&["config", "--bool", "--get", "core.sparseCheckout"])
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some("true")
+    {
+        return None;
+    }
+    let entries = git.text(&["sparse-checkout", "list"]).unwrap_or_default();
+    let shown = entries.lines().take(64).collect::<Vec<_>>().join(", ");
+    Some(if shown.is_empty() {
+        "Sparse checkout is active. Only paths selected by Git are available.".into()
+    } else {
+        format!(
+            "Sparse checkout · {}{}",
+            shown.chars().take(2048).collect::<String>(),
+            if entries.lines().count() > 64 || shown.len() > 2048 {
+                "…"
+            } else {
+                ""
+            }
+        )
+    })
+}
+
+fn checkout(dest: &Path, folders: &[String]) -> Result<()> {
     let repo = Git::new(dest)?;
     ensure!(
         repo.root == dest,
@@ -157,6 +211,24 @@ fn checkout(dest: &Path) -> Result<()> {
             "The remote has no valid default branch. Open the clone and choose a branch."
         );
         return Ok(());
+    }
+    if !folders.is_empty() {
+        let mut cmd = Cmd::new(&[
+            "sparse-checkout",
+            "set",
+            "--cone",
+            "--no-sparse-index",
+            "--",
+        ]);
+        for name in folders {
+            ensure!(
+                repo.text(&["cat-file", "-t", &format!("HEAD:{name}")])
+                    .is_ok_and(|kind| kind == "tree"),
+                "Folder {name} is missing at the selected revision."
+            );
+            cmd = cmd.arg(name);
+        }
+        repo.write(&cmd)?;
     }
     repo.write(&Cmd::new(&[
         "checkout",

@@ -345,6 +345,9 @@ pub const CATALOG: &[Command] = &[
     command("remote.deepen", "Deepen", REPO, ""),
     command("remote.unshallow", "Unshallow", REPO, ""),
     command("remote.lfs", "Download LFS files", REPO, ""),
+    command("remote.lfs_files", "Git LFS files", REPO, ""),
+    command("remote.lfs_retry", "Retry LFS download", REPO, ""),
+    command("remote.add_submodule", "Add submodule", REPO, ""),
     command("remote.submodule", "Update submodule", REPO, ""),
 
     // graph

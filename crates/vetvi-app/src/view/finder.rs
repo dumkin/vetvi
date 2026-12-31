@@ -841,6 +841,26 @@ impl Vetvi {
                     }),
             );
         }
+        if count == 0
+            && !self.t.last_query.is_empty()
+            && !f.busy
+            && !f.results.more
+            && self.t.repo.as_ref().is_some_and(|r| r.shallow)
+        {
+            panel = panel.child(
+                line()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .bg(rgb(c.panel))
+                    .child(
+                        txt("Search covers downloaded history only.")
+                            .flex_1()
+                            .text_color(rgb(c.gold)),
+                    )
+                    .child(button("deepen-search", Action::Run("Deepen"), c, cx).child("Deepen")),
+            );
+        }
         if count == 0 || !f.show_list {
             return panel;
         }

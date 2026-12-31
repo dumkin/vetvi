@@ -378,6 +378,13 @@ impl Vetvi {
                                 (format!("Fetch {r}"), Action::Plan(Op::Fetch(r.clone())))
                             }),
                         );
+                        if !s.t.bare() {
+                            items.push(("Git LFS files…".into(), Action::Run("Git LFS files")));
+                            items.push((
+                                "Download all LFS files…".into(),
+                                Action::Run("Download LFS files"),
+                            ));
+                        }
                         if s.transfers.report(&s.t.path).is_some() {
                             items.push((s.binding_label("Last fetch"), Action::Run("Last fetch")));
                         }
@@ -1690,7 +1697,10 @@ impl Vetvi {
                             .flex_1()
                             .id("preview-summary")
                             .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx)),
-                    ),
+                    )
+                    .when(t.reader.summary.pointer && !t.bare(), |row| {
+                        row.child(btn("Working tree LFS files", "Git LFS files", c, cx))
+                    }),
             );
         }
         if t.diff.lines.is_empty() {
@@ -2334,6 +2344,43 @@ impl Render for Vetvi {
             } else {
                 let available = width - left - right;
                 let mut history = col().flex_1().overflow_hidden();
+                let shallow = self.t.repo.as_ref().is_some_and(|r| r.shallow);
+                if shallow || self.t.sparse.is_some() {
+                    history = history.child(
+                        line()
+                            .px_2()
+                            .gap_2()
+                            .h(px(30.))
+                            .flex_none()
+                            .bg(rgb(c.panel))
+                            .when(shallow, |row| {
+                                row.child(txt("Shallow history").text_color(rgb(c.gold)))
+                                    .child(tool_help(
+                                        "arrow-down-to-line",
+                                        "Deepen",
+                                        "Deepen",
+                                        "Download older commits to find missing history".to_owned(),
+                                        c,
+                                        cx,
+                                    ))
+                            })
+                            .when_some(self.t.sparse.clone(), |row, folders| {
+                                row.child(
+                                    txt(folders.clone())
+                                        .id("sparse-scope")
+                                        .text_color(rgb(c.muted))
+                                        .flex_1()
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(folders.clone()).build(w, cx)
+                                        }),
+                                )
+                            })
+                            .when(shallow && available > 520., |row| {
+                                row.child(fill())
+                                    .child(btn("Get full history", "Unshallow", c, cx))
+                            }),
+                    );
+                }
                 if let Some(f) = &self.finder {
                     history = history.child(self.finder_view(f, c, available, cx));
                 }
@@ -2643,6 +2690,13 @@ impl Render for Vetvi {
                         v.child(
                             btn("Retry failed remotes", "Retry failed remotes", c, cx).h(px(22.)),
                         )
+                    },
+                )
+                .when(
+                    self.menu.is_none() && self.t.lfs_retry.is_some() && !self.writing(),
+                    |v| {
+                        v.child(btn("Retry LFS download", "Retry LFS download", c, cx).h(px(22.)))
+                            .child(btn("Dismiss", "Dismiss LFS retry", c, cx).h(px(22.)))
                     },
                 )
                 .when(self.t.history.busy(), |v| {
