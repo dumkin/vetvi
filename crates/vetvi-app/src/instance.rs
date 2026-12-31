@@ -481,7 +481,7 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{process::Command, time::Instant};
+    use std::time::Instant;
 
     fn next(instance: &Instance) -> Option<PathBuf> {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -530,7 +530,7 @@ mod tests {
         let profile = temp.path().join("profile");
         let instance = acquire(&profile, None)?.unwrap();
         // Spawn only this Rust test in the child, never the application.
-        let result = Command::new(std::env::current_exe()?)
+        let result = crate::test_command(std::env::current_exe()?)
             .args(["--exact", thread::current().name().unwrap()])
             .current_dir(&profile)
             .env(CHILD, &profile)

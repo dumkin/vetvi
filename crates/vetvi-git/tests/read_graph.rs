@@ -1,11 +1,8 @@
 //! Compare the read adapter with Git's own revision walk, not the row layout.
 //! All refs and objects are local to a fresh, disposable repository.
-use std::{
-    fmt::Write as _,
-    io::Write as _,
-    path::Path,
-    process::{Command, Stdio},
-};
+#[path = "ops_support/background.rs"]
+mod background;
+use std::{fmt::Write as _, io::Write as _, path::Path, process::Stdio};
 use vetvi_git::read::{self, Commit, History};
 
 // Commit number is the one-based index. Two roots, a criss-cross pair (6,7),
@@ -39,7 +36,7 @@ const ROOTS: &[&str] = &[
 ];
 
 fn git(root: &Path, args: &[&str], input: &str) -> String {
-    let mut cmd = Command::new(vetvi_git::git_path());
+    let mut cmd = background::test_command(vetvi_git::git_path());
     for (key, _) in std::env::vars_os() {
         if key
             .to_string_lossy()

@@ -1,5 +1,6 @@
+mod background;
+pub use background::test_command;
 use std::path::Path;
-use std::process::Command;
 
 /// Re-exec this test in its own clean environment without mutating the test runner.
 pub fn isolated(test: Option<&str>) -> bool {
@@ -17,7 +18,7 @@ pub fn isolated_with_config(test: Option<&str>, protocols: &str, extra_config: &
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("gitconfig");
     std::fs::write(&config,format!("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[core]\n\tautocrlf = false\n[init]\n\tdefaultBranch = main\n{extra_config}")).unwrap();
-    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    let mut cmd = test_command(std::env::current_exe().unwrap());
     if let Some(test) = test {
         // Re-run the specifically requested case, including an opt-in benchmark.
         cmd.args(["--exact", test, "--nocapture", "--include-ignored"]);
@@ -45,7 +46,7 @@ pub fn isolated_with_config(test: Option<&str>, protocols: &str, extra_config: &
 }
 
 pub fn git(root: &Path, args: &[&str]) -> String {
-    let result = Command::new("git")
+    let result = test_command("git")
         .current_dir(root)
         .args(args)
         .output()

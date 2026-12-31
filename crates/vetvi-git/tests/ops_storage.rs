@@ -2,7 +2,7 @@ mod ops_support;
 
 use anyhow::Result;
 use ops_support::*;
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 use vetvi_git::{
     ops::{Operation::*, *},
     read,
@@ -20,7 +20,9 @@ fn ids_and_ref_backends() -> Result<()> {
     if !isolated(Some("ids_and_ref_backends")) {
         return Ok(());
     }
-    let help = Command::new("git").args(["init", "-h"]).output()?;
+    let help = ops_support::test_command("git")
+        .args(["init", "-h"])
+        .output()?;
     let supports_reftable = [help.stdout, help.stderr]
         .iter()
         .any(|out| String::from_utf8_lossy(out).contains("--ref-format"));

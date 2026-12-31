@@ -1,4 +1,7 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
 mod avatars;
 mod bindings;
 mod brand;
@@ -51,6 +54,8 @@ mod workspace;
 mod wrap;
 mod writes;
 use anyhow::{Context as ErrorContext, Result};
+#[cfg(test)]
+use checkout_ui::ops_support::test_command;
 use commands::Action;
 use commands::Menu;
 use gpui::{prelude::*, *};

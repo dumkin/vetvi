@@ -215,7 +215,7 @@ fn select_signed_commit_then_change_allowed_signers(cx: &mut TestAppContext) {
     let workspace = tempfile::tempdir().unwrap();
     let private = workspace.path().join("test");
     let allowed = workspace.path().join("principals");
-    let generated = std::process::Command::new("ssh-keygen")
+    let generated = crate::test_command("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
         .arg(&private)
         .status();

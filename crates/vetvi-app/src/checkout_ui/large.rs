@@ -79,7 +79,7 @@ fn retry_only_selected_lfs_file(cx: &mut TestAppContext) {
     }
     cx.update(gpui_kit::init);
     let r = ops_support::Fixture::new();
-    if !std::process::Command::new("git")
+    if !crate::test_command("git")
         .args(["lfs", "version"])
         .current_dir(r.root())
         .output()

@@ -1,10 +1,12 @@
 //! Only disposable repositories. No global Git config is changed.
-use std::{fs, path::Path, process::Command};
+#[path = "ops_support/background.rs"]
+mod background;
+use std::{fs, path::Path};
 use tempfile::{TempDir, tempdir};
 use vetvi_git::read::*;
 
 fn run(root: &Path, args: &[&str]) -> String {
-    let mut cmd = Command::new(vetvi_git::git_path());
+    let mut cmd = background::test_command(vetvi_git::git_path());
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("GIT_") {
             cmd.env_remove(k);

@@ -499,7 +499,7 @@ fn review_window() -> Result<()> {
     let path = dir.path().join("Atlas");
     std::fs::create_dir(&path)?;
     let git = |args: &[&str]| -> Result<()> {
-        let result = std::process::Command::new("git")
+        let result = crate::test_command("git")
             .current_dir(&path)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "NUL")

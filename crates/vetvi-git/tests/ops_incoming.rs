@@ -1,6 +1,6 @@
 mod ops_support;
 use ops_support::{Fixture, isolated};
-use std::{fs, process::Command};
+use std::fs;
 use vetvi_git::ops::{self, IncomingPatch, Operation};
 
 #[test]
@@ -20,7 +20,7 @@ fn import_is_atomic_on_bad_context_and_skips_the_index() -> anyhow::Result<()> {
     repo.git(&["commit", "-m", "binary"]);
     fs::write(&path, [0, 6, 5, 4, 3])?;
     fs::remove_file(&deleted)?;
-    let out = Command::new("git")
+    let out = ops_support::test_command("git")
         .args(["diff", "--binary"])
         .current_dir(root)
         .output()?;

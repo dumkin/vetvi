@@ -19,7 +19,7 @@ fn recover_after_save(cx: &mut TestAppContext) {
     fx.repo.git(&["switch", "topic"]);
     fx.repo.commit("delta/0", "incoming\n", "Diverge");
     fx.repo.git(&["switch", "main"]);
-    let merge = std::process::Command::new("git")
+    let merge = crate::test_command("git")
         .args(["merge", "--no-edit", "topic"])
         .current_dir(root)
         .output()
@@ -100,7 +100,7 @@ fn check_a_patch_and_apply_one_hunk(cx: &mut TestAppContext) {
         .replace("item 2\n", "first\n");
     let path = root.join("code file.rs");
     fs::write(&path, after).unwrap();
-    let bytes = std::process::Command::new("git")
+    let bytes = crate::test_command("git")
         .arg("diff")
         .current_dir(root)
         .output()
@@ -156,17 +156,13 @@ fn external_diff_compares_index_and_disk_without_exposing_the_worktree(cx: &mut 
     let bin = probe
         .path()
         .join(format!("diff test{}", std::env::consts::EXE_SUFFIX));
-    let status =
-        std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .arg("--edition=2024")
-            .arg(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/diff_probe.rs"),
-            )
-            .arg("-o")
-            .arg(&bin)
-            .status()
-            .unwrap();
+    let status = crate::test_command(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg("--edition=2024")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/diff_probe.rs"))
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .unwrap();
     assert!(status.success());
     let repo = ops_support::Fixture::new();
     let file = "a & b.bin";

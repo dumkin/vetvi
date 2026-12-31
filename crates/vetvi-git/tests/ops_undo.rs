@@ -533,7 +533,7 @@ fn normal_push_never_exports_recovery_objects_and_breaks_history() -> Result<()>
         "refs/heads/main"
     );
     assert!(
-        !std::process::Command::new("git")
+        !ops_support::test_command("git")
             .current_dir(&server)
             .args(["cat-file", "-e", &blob])
             .output()?

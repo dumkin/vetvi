@@ -25,7 +25,7 @@ fn missing_git_never_searches_the_repository() -> Result<()> {
             .join(if cfg!(windows) { "git.exe" } else { "git" }),
         b"fixture",
     )?;
-    let status = std::process::Command::new(std::env::current_exe()?)
+    let status = ops_support::test_command(std::env::current_exe()?)
         .args(["--exact", "missing_git_never_searches_the_repository"])
         .current_dir(dir.path())
         .env("VETVI_PATH_TEST_CHILD", "1")

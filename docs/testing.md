@@ -245,6 +245,8 @@ cargo test --locked -p vetvi-app -- checkout_ui:: --test-threads=1
 cargo test --release --locked -p vetvi-app -- checkout_ui::sidebar_timings --ignored --exact --nocapture --test-threads=1
 ```
 
+On Windows, use the test executable built by Cargo. Even in release mode it uses the console subsystem so it can inherit the caller's streams. The desktop app still uses the Windows subsystem. Use the shared `test_command` helper for fixture tools, including independent Git assertions. It sets [CREATE_NO_WINDOW](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags) on each child. Redirecting stdout and stderr alone can still create a terminal. When comparing older revisions, rebuild both test harnesses with this behavior. Check one run before collecting timings.
+
 The regular tests switch both ways with local edits, check that an overlapping edit leaves the branch, index and worktree intact, and double-click before the inspector finishes loading. They check the selected commit and its file list as well as the actual Git state. A branch already open in a trusted worktree should activate that worktree in the same tab group and leave both checkouts intact.
 
 The keyboard test undoes and redoes a switch, checking the staged and unstaged versions and the available recovery actions. The paging test scrolls past the first 300 commits after a switch. It compares the complete sequence against Git's date order and checks that the inspector still shows the selected commit.

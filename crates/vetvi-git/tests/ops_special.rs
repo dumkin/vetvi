@@ -3,7 +3,7 @@
 mod ops_support;
 use anyhow::Result;
 use ops_support::{Fixture, git, isolated};
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 use vetvi_git::{
     ops::{self, Operation::*},
     read,
@@ -22,7 +22,7 @@ fn ssh_sign_commit_amend_and_tag() -> Result<()> {
     let keys = tempfile::tempdir()?;
     let private = keys.path().join("one-off");
     assert!(
-        Command::new("ssh-keygen")
+        ops_support::test_command("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-C", "test", "-N", "", "-f"])
             .arg(&private)
             .status()?

@@ -40,13 +40,13 @@ mod tests {
     use super::{Provider, Revision, local_review};
     use crate::{profile, read};
     use anyhow::Result;
-    use std::{fs, process::Command};
+    use std::fs;
 
     #[test]
     fn both_hosts_review_only_the_source_changes_without_switching_branches() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let run = |args: &[&str]| -> Result<()> {
-            let mut git = Command::new(vetvi_git::git_path());
+            let mut git = crate::test_command(vetvi_git::git_path());
             for (key, _) in std::env::vars_os() {
                 if key
                     .to_string_lossy()

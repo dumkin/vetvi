@@ -228,7 +228,7 @@ fn keyboard_undo_and_redo_restore_the_branch_and_keep_partial_edits(cx: &mut Tes
 #[gpui::test]
 fn scrolling_past_the_retained_checkout_page_matches_git(cx: &mut TestAppContext) {
     use std::io::Write as _;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     if !ops_support::isolated(Some(
         "checkout_ui::scrolling_past_the_retained_checkout_page_matches_git",
     )) {
@@ -238,7 +238,7 @@ fn scrolling_past_the_retained_checkout_page_matches_git(cx: &mut TestAppContext
     let fx = checkout::Branches::new(false).unwrap();
     // Keep both branch tips on the first page, with older, unrelated
     // commits beyond it. Do not use hundreds of separate commit commands.
-    let mut child = Command::new(vetvi_git::git_path())
+    let mut child = crate::test_command(vetvi_git::git_path())
         .current_dir(fx.repo.root())
         .args(["fast-import", "--quiet"])
         .stdin(Stdio::piped())

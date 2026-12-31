@@ -337,7 +337,7 @@ fn external_conflict_and_editor() -> Result<()> {
     r.commit("file", "theirs\n", "peer");
     r.git(&["switch", "main"]);
     r.commit("file", "ours\n", "local");
-    let out = std::process::Command::new("git")
+    let out = ops_support::test_command("git")
         .current_dir(r.root())
         .args(["merge", "peer"])
         .output()?;

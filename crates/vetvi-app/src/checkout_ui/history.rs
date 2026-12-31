@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn settle(screen: &mut VisualTestContext) {
     screen.run_until_parked();
@@ -56,7 +56,7 @@ fn remote_history_search_reports_limits_and_accepts_a_distant_sha(cx: &mut TestA
     }
     cx.update(gpui_kit::init);
     let fx = checkout::Branches::new(false).unwrap();
-    let mut child = Command::new(vetvi_git::git_path())
+    let mut child = crate::test_command(vetvi_git::git_path())
         .current_dir(fx.repo.root())
         .args(["fast-import", "--quiet"])
         .stdin(Stdio::piped())

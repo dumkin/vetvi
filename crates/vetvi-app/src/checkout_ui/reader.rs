@@ -134,7 +134,7 @@ fn conflict_sides_and_keyboard_choices_have_names_and_states(cx: &mut TestAppCon
     fx.repo.git(&["switch", "topic"]);
     fx.repo.commit("delta/0", "incoming\n", "Diverge");
     fx.repo.git(&["switch", "main"]);
-    let merge = std::process::Command::new("git")
+    let merge = crate::test_command("git")
         .args(["merge", "--no-edit", "topic"])
         .current_dir(root)
         .output()

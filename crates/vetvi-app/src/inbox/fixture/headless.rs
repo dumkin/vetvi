@@ -55,12 +55,12 @@ fn request_worktree_button_opens_the_requested_sha_and_preserves_the_commit_edit
 ) {
     cx.background_executor.allow_parking();
     use crate::{profile, read};
-    use std::{fs, process::Command};
+    use std::fs;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("primary");
     fs::create_dir(&root).unwrap();
     let git = |args: &[&str]| {
-        let mut cmd = Command::new(vetvi_git::git_path());
+        let mut cmd = crate::test_command(vetvi_git::git_path());
         for (key, _) in std::env::vars_os() {
             if key
                 .to_string_lossy()

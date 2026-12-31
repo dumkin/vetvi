@@ -325,7 +325,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let git = |args: &[&str]| -> Result<()> {
-            let mut cmd = std::process::Command::new(vetvi_git::git_path());
+            let mut cmd = crate::test_command(vetvi_git::git_path());
             for (k, _) in std::env::vars_os() {
                 if k.to_string_lossy().starts_with("GIT_") {
                     cmd.env_remove(k);
