@@ -17,6 +17,7 @@ mod large;
 #[path = "../../vetvi-git/tests/ops_support/mod.rs"]
 pub(crate) mod ops_support;
 mod precision;
+mod public_reviews;
 pub(crate) mod reader;
 mod staging;
 mod transfers;

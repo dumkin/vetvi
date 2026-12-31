@@ -12,6 +12,23 @@ cargo test --workspace --locked
 
 The optional Git LFS and SSH signing cases use local file transport and a disposable key pair. With `git-lfs` and `ssh-keygen` available, run `cargo test --locked -p vetvi-git --test ops_special -- --include-ignored`. To inspect keyboard defaults or validate a custom file without opening the application, see [Keyboard shortcuts](shortcuts.md).
 
+## Public reviews without an account
+
+These opt-in tests read the public GitHub project `rust-lang/cargo` and
+GitLab project `gitlab-org/cli`. They need network access, available anonymous
+API quota, and open requests and issues. Neither test publishes feedback.
+
+```sh
+cargo test --locked -p vetvi-forge --test public -- --ignored --nocapture --test-threads=1
+cargo test --locked -p vetvi-app checkout_ui::public_reviews:: -- --ignored --nocapture
+```
+
+The second test opens disposable repositories with a real origin URL in an
+in-memory GPUI window. It checks project detection, opens the first request
+from the sidebar, visits Files, Commits, Checks, and Overview, and switches
+to Issues. The regular offline suite supplies simulated accounts, failures,
+and lost responses so it can exercise writes without touching these projects.
+
 ## External diff handoff without a desktop
 
 Run `cargo test --locked -p vetvi-app external_diff_compares -- --ignored` with
