@@ -318,6 +318,7 @@ pub enum Action {
     LoadLatest,
     Close,
     Browser(Ticket),
+    BrowserFiles(Ticket),
     Local,
     Show(Section),
     NextSectionPage,
@@ -1054,6 +1055,18 @@ impl Vetvi {
                 }
             }
             Action::Browser(ticket) => cx.open_url(&ticket.web()),
+            Action::BrowserFiles(ticket) => {
+                if self.hosted_item().is_some_and(|r| r.ticket == ticket)
+                    && ticket.kind() == Kind::Request
+                {
+                    let route = if ticket.provider() == vetvi_forge::Provider::GitHub {
+                        "files"
+                    } else {
+                        "diffs"
+                    };
+                    cx.open_url(&format!("{}/{route}", ticket.web()));
+                }
+            }
         }
         cx.notify();
     }

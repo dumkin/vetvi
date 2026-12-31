@@ -32,6 +32,7 @@ pub enum Feedback {
     Suggest(u64),
     Preview(u64),
     Decide(u64, Verdict),
+    Acknowledge(u64),
     Keep(u64),
     Post(u64),
     Resolve(ThreadRef, bool),
@@ -44,6 +45,7 @@ pub enum Feedback {
 }
 
 pub struct Editor {
+    pub checked_elsewhere: Option<super::reader::Gaps>,
     pub id: u64,
     pub target: Target,
     pub field: Entity<TextareaState>,
@@ -64,6 +66,18 @@ pub struct Paper {
 }
 
 impl Paper {
+    pub fn approval_blocked(&self, reading: &Reading) -> Option<&'static str> {
+        let editor = self.editor.as_ref()?;
+        if editor.target != Target::Review || self.review.verdict != Verdict::Approve {
+            return None;
+        }
+        if reading.changed_revision() {
+            return Some("Load the new revision before approving.");
+        }
+        let gaps = reading.gaps();
+        (gaps.any() && editor.checked_elsewhere.as_ref() != Some(&gaps))
+            .then_some("Check the missing files on the host before approving.")
+    }
     fn stash(&mut self, cx: &App) {
         if let Some(editor) = self.editor.take() {
             let body = editor.field.read(cx).value().to_string();
@@ -361,6 +375,17 @@ impl Vetvi {
             }),
             _ => None,
         };
+        if matches!(action, Feedback::Post(_))
+            && self.hosted_item().is_some_and(|r| {
+                self.paper()
+                    .is_some_and(|p| p.approval_blocked(r).is_some())
+            })
+        {
+            return;
+        }
+        let gaps = matches!(action, Feedback::Acknowledge(_))
+            .then(|| self.hosted_item().map(Reading::gaps))
+            .flatten();
         let paper = self.hub.papers.entry(key.clone()).or_default();
         if let Feedback::Post(id) | Feedback::Keep(id) = action {
             let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {
@@ -438,6 +463,7 @@ impl Vetvi {
                 .detach();
                 field.update(cx, |v, cx| v.focus(w, cx));
                 paper.editor = Some(Editor {
+                    checked_elsewhere: None,
                     id: serial,
                     target,
                     field,
@@ -480,6 +506,17 @@ impl Vetvi {
             Feedback::Dismiss => {
                 paper.success = None;
                 paper.error = None;
+            }
+            Feedback::Acknowledge(id) => {
+                if let Some(e) = paper
+                    .editor
+                    .as_mut()
+                    .filter(|e| e.id == id && e.target == Target::Review)
+                    && let Some(gaps) = gaps.filter(|g| g.any())
+                {
+                    e.checked_elsewhere =
+                        (e.checked_elsewhere.as_ref() != Some(&gaps)).then_some(gaps);
+                }
             }
             Feedback::Decide(id, verdict) => {
                 if let Some(editor) = paper

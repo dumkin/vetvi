@@ -184,10 +184,18 @@ impl Vetvi {
                     f.jump(n);
                 }
             }
-            FileAction::Viewed(index) => {
-                let Some(id) = f.items.get(index).map(|file| file.id) else {
+            FileAction::Viewed(index) | FileAction::CheckedElsewhere(index) => {
+                let Some(file) = f.items.get(index) else {
                     return;
                 };
+                if file.notice.is_some() != matches!(action, FileAction::CheckedElsewhere(_)) {
+                    if file.notice.is_some() {
+                        self.message =
+                            "This patch is unavailable. Review it on the host first.".into();
+                    }
+                    return;
+                }
+                let id = Files::mark_id(file);
                 let now = !f.viewed.remove(&id);
                 if now {
                     f.viewed.insert(id);

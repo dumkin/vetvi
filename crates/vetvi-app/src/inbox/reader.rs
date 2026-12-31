@@ -116,7 +116,100 @@ pub struct Reading {
     pub commits: Feed<Vec<HostCommit>>,
 }
 
+/// Bound to one editor and revision. A newly discovered gap invalidates a
+/// previous acknowledgment even when the total number of files is unchanged.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Gaps {
+    unloaded: bool,
+    loaded: usize,
+    unavailable: Vec<[u8; 32]>,
+}
+impl Gaps {
+    pub fn any(&self) -> bool {
+        self.unloaded || !self.unavailable.is_empty()
+    }
+}
+
 impl Reading {
+    pub fn gaps(&self) -> Gaps {
+        let f = &self.files;
+        let expected = self
+            .detail
+            .as_ref()
+            .and_then(|d| d.files)
+            .into_iter()
+            .chain(f.load.total)
+            .max();
+        Gaps {
+            loaded: f.items.len(),
+            unloaded: f.load.more
+                || f.load.page == 0
+                || f.load.error.is_some()
+                || f.message.is_some()
+                || expected.is_some_and(|n| n > f.items.len()),
+            unavailable: f
+                .items
+                .iter()
+                .filter(|file| file.notice.is_some() && !f.checked(file))
+                .map(|file| file.id)
+                .collect(),
+        }
+    }
+    pub fn coverage(&self) -> String {
+        let f = &self.files;
+        let mut files = format!("{} viewed", f.viewed_count());
+        let external = f.external_count();
+        if external > 0 {
+            files.push_str(&format!(" · {external} checked elsewhere"))
+        }
+        let gaps = self.gaps();
+        if !gaps.unavailable.is_empty() {
+            files.push_str(&format!(" · {} unavailable", gaps.unavailable.len()))
+        }
+        if gaps.unloaded {
+            files.push_str(" · files incomplete")
+        }
+        let conversation = &self.discussion;
+        let access = conversation
+            .load
+            .error
+            .iter()
+            .chain(&conversation.data.warnings)
+            .any(|s| s.contains("HTTP 401") || s.contains("HTTP 403"));
+        let threads = if access {
+            "No access to discussions".into()
+        } else if conversation.load.error.is_some() {
+            "Discussions unavailable".into()
+        } else if !conversation.data.warnings.is_empty() {
+            "Discussions incomplete".into()
+        } else if conversation.load.page == 0 {
+            "Discussions not loaded".into()
+        } else {
+            format!("{} open threads", conversation.data.open_threads())
+        };
+        let ci = &self.checks;
+        let pipeline = self.detail.as_ref().and_then(|d| {
+            let pipe = d.pipeline.as_ref()?;
+            (pipe.sha == d.revision.as_ref()?.head).then_some(pipe.status.as_str())
+        });
+        let status = if ci.load.error.is_some() {
+            "unavailable"
+        } else if ci.data.items.iter().any(|c| c.failed()) || pipeline == Some("failed") {
+            "failed"
+        } else if !ci.data.warnings.is_empty() {
+            "incomplete"
+        } else if ci.load.page == 0 {
+            pipeline.unwrap_or("not loaded")
+        } else if ci.data.items.is_empty() {
+            "no checks"
+        } else if ci.data.items.iter().all(|c| c.passed()) {
+            "passed"
+        } else {
+            "pending or skipped"
+        };
+        format!("{files}   ·   {threads}   ·   CI {status}")
+    }
+
     pub(super) fn new(ticket: Ticket) -> Self {
         Self {
             ticket,

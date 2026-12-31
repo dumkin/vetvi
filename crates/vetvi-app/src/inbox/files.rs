@@ -28,6 +28,7 @@ pub enum FileAction {
     ChangesOnly,
     Jump(usize),
     Viewed(usize),
+    CheckedElsewhere(usize),
     Collapse(usize),
     Split,
     Pick(usize, bool),
@@ -119,10 +120,38 @@ impl Files {
             .map_or(0, FileRow::file)
     }
 
+    // Only explicit external checks can cover an omitted patch. Earlier
+    // versions allowed a plain Viewed mark even for an empty diff.
+    pub(super) fn mark_id(file: &File) -> [u8; 32] {
+        if file.notice.is_some() {
+            use sha2::{Digest, Sha256};
+            return Sha256::new()
+                .chain_update(b"checked-on-host")
+                .chain_update(file.id)
+                .finalize()
+                .into();
+        }
+        file.id
+    }
+    pub fn checked(&self, file: &File) -> bool {
+        self.viewed.contains(&Self::mark_id(file))
+    }
+    pub fn external_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|f| f.notice.is_some() && self.checked(f))
+            .count()
+    }
+    pub fn unavailable_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|f| f.notice.is_some() && !self.checked(f))
+            .count()
+    }
     pub fn viewed_count(&self) -> usize {
         self.items
             .iter()
-            .filter(|f| self.viewed.contains(&f.id))
+            .filter(|f| f.notice.is_none() && self.checked(f))
             .count()
     }
 
@@ -155,7 +184,7 @@ impl Files {
     fn relist(&mut self) {
         self.listed.clear();
         for (i, f) in self.items.iter().enumerate() {
-            if self.unread && self.viewed.contains(&f.id)
+            if self.unread && self.checked(f)
                 || self
                     .updates
                     .as_ref()
@@ -334,7 +363,7 @@ impl Files {
         let (before, after) = self
             .listed
             .split_at(self.listed.partition_point(|i| *i <= active));
-        let eligible = |n: &&usize| !unread || !self.viewed.contains(&self.items[**n].id);
+        let eligible = |n: &&usize| !unread || !self.checked(&self.items[**n]);
         if let Some(&next) = after.iter().find(eligible) {
             self.jump(next);
         } else if self.load.more {

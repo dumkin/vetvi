@@ -47,6 +47,7 @@ fn patches() -> Value {
 
 #[derive(Default)]
 struct Scenario {
+    partial: bool,
     drop_response: usize,
     writes: Vec<String>,
     discussions: Vec<Value>,
@@ -255,7 +256,15 @@ fn account(
                 }
                 files
             }
-            "files" | "diffs" => patches(),
+            "files" | "diffs" => {
+                let mut data = patches();
+                if scenario.lock().unwrap().partial {
+                    data[2]["too_large"] = json!(true);
+                    data[2]["diff"] = Value::Null;
+                    data[2]["patch"] = Value::Null;
+                }
+                data
+            }
             "check-runs" => {
                 json!({"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]})
             }

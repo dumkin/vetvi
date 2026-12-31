@@ -111,7 +111,14 @@ impl Vetvi {
                 );
             }
             if paper.editor.is_some() {
-                return panel.child(editor(paper, d, login, width, c, cx));
+                return panel.child(editor(
+                    paper,
+                    self.hosted_item().unwrap(),
+                    login,
+                    width,
+                    c,
+                    cx,
+                ));
             }
         }
         if let Some(key) = self.edition() {
@@ -188,7 +195,17 @@ impl Vetvi {
     }
 }
 
-fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context<Vetvi>) -> Div {
+fn editor(
+    p: &Paper,
+    reading: &Reading,
+    login: &str,
+    width: f32,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Div {
+    let Some(d) = &reading.detail else {
+        return div();
+    };
     let Some(editor) = &p.editor else {
         return div();
     };
@@ -262,6 +279,44 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
             ));
         }
         panel = panel.child(decisions);
+        panel = panel.child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(c.muted))
+                .child(reading.coverage()),
+        );
+        if p.review.verdict == Verdict::Approve && reading.gaps().any() {
+            let ack = editor.checked_elsewhere.as_ref() == Some(&reading.gaps());
+            panel = panel.child(
+                line()
+                    .gap_2()
+                    .child(
+                        control(
+                            "approval-host",
+                            Do::BrowserFiles(d.summary.ticket.clone()),
+                            "Open the complete diff on the host",
+                            c,
+                            cx,
+                        )
+                        .child(icon("external-link"))
+                        .child("Open on host")
+                        .text_color(rgb(c.link)),
+                    )
+                    .child(
+                        action(
+                            "acknowledge-gaps",
+                            Op::Acknowledge(id),
+                            "I reviewed the missing changes outside Vetvi",
+                            c,
+                            cx,
+                        )
+                        .role(Role::CheckBox)
+                        .aria_toggled(ack.into())
+                        .child(icon(if ack { "square-check" } else { "square" }))
+                        .child("I checked the missing files"),
+                    ),
+            );
+        }
         if !p.review.comments.is_empty() {
             let mut drafts = col()
                 .id("line-drafts")
@@ -346,7 +401,9 @@ fn editor(p: &Paper, d: &Detail, login: &str, width: f32, c: Paint, cx: &Context
         "Ctrl+Enter"
     };
     let queued = p.queued(&editor.target).is_some();
-    let blocked = p.blocked(&text, provider);
+    let blocked = p
+        .blocked(&text, provider)
+        .or_else(|| p.approval_blocked(reading));
     let mut footer = line()
         .gap_2()
         .child(

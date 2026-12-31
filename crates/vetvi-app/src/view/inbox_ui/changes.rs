@@ -53,7 +53,28 @@ fn viewed(
     c: Paint,
     cx: &Context<Vetvi>,
 ) -> Stateful<Div> {
-    let checked = f.viewed.contains(&f.items[i].id);
+    let checked = f.checked(&f.items[i]);
+    if let Some(reason) = f.items[i].notice {
+        let label = if checked {
+            "Checked elsewhere"
+        } else {
+            "Unavailable"
+        };
+        return command(
+            (where_, i),
+            F::Jump(i),
+            format!("{label} · {reason}"),
+            c,
+            cx,
+        )
+        .text_color(rgb(if checked { c.green } else { c.gold }))
+        .child(icon(if checked {
+            "external-link"
+        } else {
+            "circle-alert"
+        }))
+        .when(caption, |b| b.child(label));
+    }
     let tip = if checked {
         "Mark as unviewed · V"
     } else {
@@ -144,6 +165,27 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                     .child("Unviewed"),
                 )),
         );
+    let unavailable = f.unavailable_count();
+    let external = f.external_count();
+    if unavailable + external > 0 {
+        panel = panel.child(
+            control(
+                "review-host-files",
+                Do::BrowserFiles(r.ticket.clone()),
+                "Open all changes on the host",
+                c,
+                cx,
+            )
+            .text_color(rgb(c.link))
+            .child(icon("external-link"))
+            .child(
+                txt(format!(
+                    "{unavailable} unavailable · {external} checked elsewhere"
+                ))
+                .flex_1(),
+            ),
+        );
+    }
     if let Some(u) = &f.updates
         && f.load.page > 0
     {
@@ -226,11 +268,13 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
     }
     if f.listed.is_empty() && f.load.page > 0 {
         panel = panel.child(
-            txt(if f.unread && f.viewed_count() == f.items.len() {
-                "All loaded files viewed"
-            } else {
-                "No matching files"
-            })
+            txt(
+                if f.unread && f.viewed_count() + external == f.items.len() {
+                    "All loaded files checked"
+                } else {
+                    "No matching files"
+                },
+            )
             .p_3()
             .text_color(rgb(c.muted)),
         );
@@ -252,9 +296,7 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                     let mut name = col().flex_1().gap(px(1.)).child(
                         txt(leaf.to_string())
                             .font_weight(FontWeight::MEDIUM)
-                            .when(!active && f.viewed.contains(&file.id), |v| {
-                                v.text_color(rgb(c.muted))
-                            }),
+                            .when(!active && f.checked(file), |v| v.text_color(rgb(c.muted))),
                     );
                     if let Some(from) = &file.previous {
                         name = name.child(
@@ -754,14 +796,42 @@ fn row(
         }
         FileRow::Notice(_) => {
             let message = file.notice?;
-            base = base.child(
-                txt(message)
-                    .id(("patch-notice", i))
-                    .text_color(rgb(c.gold))
-                    .px_3()
-                    .text_size(px(12.))
-                    .tooltip(move |w, cx| Tooltip::new(message).build(w, cx)),
-            );
+            let checked = f.checked(file);
+            base = base
+                .child(
+                    txt(message)
+                        .id(("patch-notice", i))
+                        .flex_1()
+                        .text_color(rgb(c.gold))
+                        .px_3()
+                        .text_size(px(12.))
+                        .tooltip(move |w, cx| Tooltip::new(message).build(w, cx)),
+                )
+                .child(
+                    control(
+                        ("review-host", i),
+                        Do::BrowserFiles(r.ticket.clone()),
+                        "Open changes on the host",
+                        c,
+                        cx,
+                    )
+                    .child(icon("external-link"))
+                    .child("Open on host")
+                    .text_color(rgb(c.link)),
+                )
+                .child(
+                    command(
+                        ("external-check", i),
+                        F::CheckedElsewhere(i),
+                        "I checked this file outside Vetvi",
+                        c,
+                        cx,
+                    )
+                    .role(Role::CheckBox)
+                    .aria_toggled(checked.into())
+                    .child(icon(if checked { "square-check" } else { "square" }))
+                    .child("Checked elsewhere"),
+                );
         }
         FileRow::Comment(_, j) => {
             let t = r.discussion.data.threads.get(j)?;

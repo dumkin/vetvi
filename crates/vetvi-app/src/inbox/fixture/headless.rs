@@ -736,6 +736,62 @@ impl Screen {
 }
 
 #[gpui::test]
+fn omitted_patches_need_explicit_external_review_on_both_input_paths(cx: &mut TestAppContext) {
+    let mut ui = Screen::new(cx, 1240.);
+    ui.scenario.lock().unwrap().partial = true;
+    ui.click("review-open-0");
+    let source = ui.read(|s| {
+        s.hub
+            .sources
+            .iter()
+            .find(|x| x.remote == "mirror")
+            .unwrap()
+            .clone()
+    });
+    ui.action(Action::Source(source));
+    ui.click("review-section-1");
+    ui.press("v v v");
+    ui.flush();
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, _| {
+            let r = s.hosted_item_mut().unwrap();
+            assert_eq!(r.files.viewed_count(), 2);
+            assert_eq!(r.files.unavailable_count(), 1);
+            assert_eq!(r.files.external_count(), 0);
+            r.discussion.load.error = Some("HTTP 401".into());
+            assert!(r.coverage().contains("No access to discussions"));
+            assert!(r.coverage().contains("CI failed"));
+            assert!(r.gaps().any());
+        })
+    });
+    ui.click("finish-review");
+    ui.click("review-verdict-1");
+    ui.press("ctrl-enter");
+    ui.flush();
+    assert!(ui.cx.debug_bounds("publish-feedback").is_none());
+    assert!(ui.scenario.lock().unwrap().writes.is_empty());
+    ui.click("review-verdict-0");
+    ui.cx.simulate_input("I cannot see README.md.");
+    ui.flush();
+    assert!(ui.cx.debug_bounds("publish-feedback").is_some());
+    ui.click("review-verdict-1");
+    ui.click("acknowledge-gaps");
+    assert!(ui.cx.debug_bounds("publish-feedback").is_some());
+    ui.press("escape");
+    ui.flush();
+    ui.click("external-check-2");
+    ui.read(|s| {
+        let r = s.hosted_item().unwrap();
+        assert_eq!(r.files.external_count(), 1);
+        assert_eq!(r.files.viewed_count(), 2);
+        assert!(!r.gaps().any());
+    });
+    ui.click("finish-review");
+    ui.click("publish-feedback");
+    assert_eq!(ui.scenario.lock().unwrap().writes, ["notes", "approve"]);
+}
+
+#[gpui::test]
 fn lost_create_ack_is_checked_without_a_duplicate_on_either_host(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 1240.);
     ui.click("review-open-0");
