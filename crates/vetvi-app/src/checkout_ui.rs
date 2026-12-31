@@ -106,11 +106,25 @@ fn occupied_branch_opens_its_worktree_in_the_same_group(cx: &mut TestAppContext)
             .unwrap();
     });
     for ((name, tip), dest) in fx.tips.iter().zip([&linked, &main]) {
+        let old = screen.update(|_, cx| {
+            let reads = &view.read(cx).reads;
+            [
+                reads.session.clone(),
+                reads.status.background(),
+                reads.patch.clone(),
+                reads.history.clone(),
+                reads.review.clone(),
+            ]
+        });
         double_click(&mut screen, &view, name, tip, true);
         flush_selection(&mut screen);
         screen.update(|_, cx| {
             let s = view.read(cx);
             assert_eq!(s.t.path, dest.root, "{}", s.message);
+            assert!(old.iter().all(read::Cancellation::canceled));
+            assert!(!s.reads.status.canceled());
+            assert!(s.checkout_frame.is_none());
+            assert!(s.db.diagnostics(&s.t.key).unwrap().is_empty());
             assert_eq!(s.t.display_branch(), Some(*name));
             assert_eq!(s.t.display_head(), Some(tip.as_str()));
             assert!(!s.writing() && s.menu.is_none() && !s.t.loading);
@@ -341,6 +355,17 @@ fn double_click(
     });
     screen.update(|w, cx| w.render_frame(cx));
     let elapsed = second.elapsed();
+    if std::env::var_os("VETVI_FRAME_TRACE").is_some() {
+        for item in vetvi_git::activity::during(&root, second, 80).iter().rev() {
+            println!(
+                "git,{},{},{},{:?}",
+                item.started.duration_since(second).as_millis(),
+                item.command,
+                item.elapsed_ms,
+                item.code
+            );
+        }
+    }
     if let Some(selected) = selected {
         screen.update(|_, cx| {
             let s = view.read(cx);
@@ -389,13 +414,44 @@ fn exercise(cx: &mut TestAppContext, dirty: bool, nested: bool, count: usize) {
                     assert_eq!(work.count, changes.len());
                 }
                 assert!(s.t.undo_status.as_ref().unwrap().undo.is_some());
+                let report = s.db.diagnostics(&s.t.key).unwrap()[0].join("\n");
+                assert!(
+                    report.contains("first frame +")
+                        && report.contains("verified HEAD +")
+                        && report.contains("ready frame +"),
+                    "{report}"
+                );
+                assert!(s.checkout_frame.is_none());
+                if nested {
+                    assert_eq!(s.t.modules.len(), 1);
+                }
             });
+            // A painted branch label alone cannot prove that the view
+            // accepts the next keystroke. Open and dismiss the real finder.
+            let probe = Instant::now();
+            let find = if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            };
+            let key = |screen: &mut VisualTestContext, chord: &'static str| {
+                screen.simulate_keystrokes(chord);
+                screen.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse(chord).unwrap(),
+                });
+            };
+            key(&mut screen, find);
+            screen.update(|_, cx| assert!(view.read(cx).finder.is_some()));
+            let response = probe.elapsed();
+            key(&mut screen, "escape");
+            screen.update(|_, cx| assert!(view.read(cx).finder.is_none()));
             fx.verify(name, tip).unwrap();
             let case = if dirty { "carry" } else { "clean" };
             println!(
-                "sidebar,{n},{case},{name},{:.2},{:.2}",
+                "sidebar,{n},{case},{name},{:.2},{:.2},{:.2}",
                 selection.as_secs_f64() * 1000.,
-                elapsed.as_secs_f64() * 1000.
+                elapsed.as_secs_f64() * 1000.,
+                response.as_secs_f64() * 1000.
             );
         }
     }

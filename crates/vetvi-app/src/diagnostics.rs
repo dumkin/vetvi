@@ -269,6 +269,8 @@ pub struct Record {
     pending_render_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     written_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ready_frame_ms: Option<u64>,
     files: usize,
     before: Option<Counts>,
     after: Option<Observation>,
@@ -292,6 +294,46 @@ pub struct Trace {
     pub record: Record,
 }
 
+/// A post-write frame belongs to exactly one refresh. Never carry it into
+/// another tab or a later session which happens to point to the same tip.
+pub struct Checkout {
+    pub generation: u64,
+    pub key: String,
+    pub branch: String,
+    pub tip: String,
+    pub trace: Trace,
+}
+
+impl Checkout {
+    pub fn finish(mut self, db: &crate::Profile) {
+        let elapsed = self.trace.start.elapsed();
+        let record = &mut self.trace.record;
+        let Ok(before) = serde_json::to_vec(record) else {
+            return;
+        };
+        record.ready_frame_ms = Some(elapsed.as_millis() as u64);
+        if record.pending_render_ms.is_none() {
+            record.pending_render_ms = record.ready_frame_ms;
+        }
+        if std::env::var_os("VETVI_FRAME_TRACE").is_some_and(|v| v == "1") {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "checkout,{},{},{},{},{},{}",
+                record.id.unwrap_or_default(),
+                record.started_ms,
+                record.pending_render_ms.unwrap_or_default(),
+                record
+                    .written_ms
+                    .map_or_else(String::new, |ms| ms.to_string()),
+                record.elapsed_ms,
+                elapsed.as_millis()
+            );
+        }
+        db.amend_diagnostic(&self.key, &before, record);
+    }
+}
+
 impl Trace {
     pub fn begin(op: &Op, status: Option<&read::Status>, limited: bool) -> Self {
         Self {
@@ -309,6 +351,7 @@ impl Trace {
                 elapsed_ms: 0,
                 pending_render_ms: None,
                 written_ms: None,
+                ready_frame_ms: None,
                 files: match op {
                     Op::Stage(paths) | Op::Unstage(paths) | Op::Discard(paths) => paths.len(),
                     Op::Partial { .. } => 1,
@@ -330,6 +373,22 @@ impl Trace {
                 commands: Vec::new(),
             },
         }
+    }
+
+    pub fn awaits_switch_frame(&self) -> bool {
+        matches!(self.record.action, Action::Switch) && self.record.pending_render_ms.is_none()
+    }
+
+    pub fn input_at(&mut self, start: Instant) {
+        self.record.started_ms = self
+            .record
+            .started_ms
+            .saturating_sub(self.start.duration_since(start).as_millis() as u64);
+        self.start = start;
+    }
+
+    pub fn switched_at(&mut self, at: Instant) {
+        self.record.written_ms = Some(at.duration_since(self.start).as_millis() as u64);
     }
 
     pub fn pending_render(&mut self) {
@@ -445,10 +504,12 @@ impl Trace {
         r.refs_event = changes.refs;
         r.outcome = match result {
             Ok(ops::Attempt::Applied(message, update)) => {
-                r.written_ms = update.as_ref().and_then(|u| {
-                    u.written_at
-                        .checked_duration_since(self.start)
-                        .map(|d| d.as_millis() as u64)
+                r.written_ms = r.written_ms.or_else(|| {
+                    update.as_ref().and_then(|u| {
+                        u.written_at
+                            .checked_duration_since(self.start)
+                            .map(|d| d.as_millis() as u64)
+                    })
                 });
                 r.after = update.as_ref().map(|u| Observation {
                     counts: Counts::from_status(&u.status),
@@ -578,6 +639,19 @@ impl Record {
                 "{tag}  Input  {:?} · {layout} · {pane} · {preview}",
                 self.origin
             ));
+        }
+        if matches!(self.action, Action::Switch) {
+            let mut phases = vec!["input +0 ms".to_string()];
+            if let Some(render) = self.pending_render_ms {
+                phases.push(format!("first frame +{render} ms"));
+            }
+            if let Some(tip) = self.written_ms {
+                phases.push(format!("verified HEAD +{tip} ms"));
+            }
+            if let Some(ready) = self.ready_frame_ms {
+                phases.push(format!("ready frame +{ready} ms"));
+            }
+            rows.push(format!("{tag}  Checkout  {}", phases.join(" · ")));
         }
         // Only the switch process is on a known boundary. Earlier scans
         // can overlap, as can the checks and Undo work after it exits.

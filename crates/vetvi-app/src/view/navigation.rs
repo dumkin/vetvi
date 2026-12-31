@@ -184,7 +184,8 @@ impl Vetvi {
                     .other_checkout(r)
                     .filter(|_| !ref_active && !was_current);
                 if let Some(tree) = other {
-                    details.push_str(&format!("   {}", tree.display()));
+                    details.push_str(&format!("   In use in {}", tree.display()));
+                    metric.push_str("In use");
                 }
                 if pending {
                     details.push_str("   Switching to this branch…");
@@ -250,10 +251,10 @@ impl Vetvi {
                         "Checking…" => "…".into(),
                         "Open to trust" => "Trust".into(),
                         "Unchecked" => "—".into(),
-                        "Unavailable" | "Missing" | "Changed · Refresh" => "!".into(),
-                        _ if state.contains("conflict") => {
-                            format!("!{}", state.split_whitespace().next().unwrap_or_default())
-                        }
+                        "Unavailable" => "Offline".into(),
+                        "Missing" => "Missing".into(),
+                        "Changed · Refresh" => "Stale".into(),
+                        _ if state.contains("conflict") => state.clone(),
                         _ => state
                             .split_once(' ')
                             .map_or(state.clone(), |(n, _)| format!("•{n}")),

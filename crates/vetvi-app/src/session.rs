@@ -87,6 +87,7 @@ impl Vetvi {
         self.undo_notice = None;
         self.pending_changes = Default::default();
         self.locating = false;
+        self.checkout_frame = None;
         self.next_session();
         self.ui_seq += 1;
         self.busy = false;
@@ -665,45 +666,58 @@ impl Vetvi {
                         Err(e) => s.t.health.metadata = Some(format!("{e:#}")),
                     },
                 );
-                if !bare && s.t.path.join(".gitmodules").is_file() {
-                    let p = s.t.path.clone();
-                    let trusted =
-                        s.db.projects()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|project| project.path.starts_with(&p))
-                            .map(|project| (project.path, project.key))
-                            .collect();
-                    s.read_worker(
-                        &s.reads.session.background(),
-                        w,
-                        cx,
-                        move || modules::inspect(&p, trusted),
-                        |s, r, _, _| {
-                            s.t.modules.clear();
-                            match r {
-                                Ok(m) => s.t.modules = m,
-                                Err(error) => {
-                                    s.message = format!("Submodules unavailable: {error:#}")
-                                }
-                            }
-                            s.strip.modules(
-                                &s.t.path,
-                                s.t.modules.iter().filter_map(|m| m.root.as_deref()),
-                            );
-                            s.t.rebuild_nav();
-                        },
-                    );
-                } else {
+                if bare {
                     s.strip.modules(&s.t.path, std::iter::empty());
-                    if !s.t.modules.is_empty() {
-                        s.t.modules.clear();
-                        s.t.rebuild_nav();
-                    }
+                    s.t.modules.clear();
                 }
             },
         );
         cx.notify();
+    }
+    fn inspect_modules(
+        &mut self,
+        links: Option<Vec<read::Submodule>>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if links.as_ref().is_some_and(Vec::is_empty) {
+            self.strip.modules(&self.t.path, std::iter::empty());
+            if !self.t.modules.is_empty() {
+                self.t.modules.clear();
+                self.t.rebuild_nav();
+            }
+            return;
+        }
+        let p = self.t.path.clone();
+        let key = self.t.key.clone();
+        let trusted = self
+            .db
+            .projects()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|project| project.path.starts_with(&p))
+            .map(|project| (project.path, project.key))
+            .collect();
+        self.read_worker(
+            &self.reads.status.background(),
+            w,
+            cx,
+            move || {
+                profile::verified(&p, &key)?;
+                modules::inspect(&p, links, trusted)
+            },
+            |s, r, _, _| {
+                s.t.modules = r.unwrap_or_else(|error| {
+                    s.message = format!("Submodules unavailable: {error:#}");
+                    Vec::new()
+                });
+                s.strip.modules(
+                    &s.t.path,
+                    s.t.modules.iter().filter_map(|m| m.root.as_deref()),
+                );
+                s.t.rebuild_nav();
+            },
+        );
     }
     // Refresh the tree without moving an open diff to another path or group.
     // Never silently retarget a user's selection onto edited lines.
@@ -822,18 +836,22 @@ impl Vetvi {
             cx,
             move || {
                 profile::verified(&p, &key)?;
-                read::status(&p)
+                read::status_with_links(&p)
             },
             move |s, r, w, cx| {
                 if s.status_seq == tick {
                     match r {
-                        Ok(status) => s.accept_status(status, w, cx),
+                        Ok((status, links)) => {
+                            s.inspect_modules(links, w, cx);
+                            s.accept_status(status, w, cx);
+                        }
                         Err(e) => {
                             s.t.pending_index = None;
                             s.t.conflict_arrival = resolution::Arrival::Idle;
                             s.t.work.remove(&s.t.path);
                             s.t.stale = true;
                             s.t.health.status = Some(format!("{e:#}"));
+                            s.inspect_modules(Some(Vec::new()), w, cx);
                         }
                     }
                 }

@@ -184,11 +184,15 @@ impl Module {
     }
 }
 
-pub(super) fn inspect(parent: &Path, trusted: HashMap<PathBuf, String>) -> Result<Vec<Module>> {
+pub(super) fn inspect(
+    parent: &Path,
+    links: Option<Vec<read::Submodule>>,
+    trusted: HashMap<PathBuf, String>,
+) -> Result<Vec<Module>> {
     // Bound the extra Git queries even in repositories with hundreds of links.
     let mut budget = 12;
     let mut modules = Vec::new();
-    for link in read::submodules(parent)? {
+    for link in links.map_or_else(|| read::submodules(parent), Ok)? {
         let mut module = Module::new(link);
         // One broken checkout must not erase the other entries.
         if module.inspect(parent, &trusted, &mut budget).is_err() {

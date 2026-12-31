@@ -849,6 +849,7 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let input = std::time::Instant::now();
         if self.writing() || self.t.pending_index.is_some() {
             self.message =
                 "Git is still working in this repository. You can read another tab.".into();
@@ -979,7 +980,7 @@ impl Vetvi {
                         |branch| {
                             if let Some(tx) = progress {
                                 trace_load("checkout_tip");
-                                let _ = tx.try_send(branch.to_owned());
+                                let _ = tx.try_send((branch.to_owned(), std::time::Instant::now()));
                             }
                         },
                     )
@@ -987,6 +988,9 @@ impl Vetvi {
                 w,
                 cx,
             );
+            if let Some(trace) = self.writes.trace_mut(self.seq) {
+                trace.input_at(input);
+            }
             if let Some(p) = &mut self.t.pending_index {
                 p.input_revision = revision;
             }

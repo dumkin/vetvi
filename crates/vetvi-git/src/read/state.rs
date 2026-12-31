@@ -821,6 +821,23 @@ pub(crate) fn native_status(raw: &[u8]) -> Option<Status> {
 }
 
 pub fn status(root: &Path) -> Result<Status> {
+    parent_status(root).map(|(status, _)| status)
+}
+
+/// An exact logical index is already available on the native status path.
+/// Reuse its gitlinks for display only. A missing observation still needs
+/// Git, and a present but empty list must clear any previous modules.
+pub fn status_with_links(root: &Path) -> Result<(Status, Option<Vec<Submodule>>)> {
+    let (status, index) = parent_status(root)?;
+    let links = if root.join(".gitmodules").is_file() {
+        index.and_then(|raw| gitlinks(&raw).ok())
+    } else {
+        Some(Vec::new())
+    };
+    Ok((status, links))
+}
+
+fn parent_status(root: &Path) -> Result<(Status, Option<Vec<u8>>)> {
     let config = git(root, ["config", "--null", "--list"])?;
     let command = super::process::from_config(root, &config)?;
     if let Some(native) = super::native::observe_parent(root, &config, true) {
@@ -834,14 +851,14 @@ pub fn status(root: &Path) -> Result<Status> {
         if !result.files.is_empty() {
             result.collisions = crate::ops::collisions_from_index(root, &native.index)?;
         }
-        return Ok(result);
+        return Ok((result, Some(native.index)));
     }
     let mut result = read_status(command)?;
     result.author = CommitAuthor::configured(&config);
     if !result.files.is_empty() {
         result.collisions = collisions(root)?;
     }
-    Ok(result)
+    Ok((result, None))
 }
 
 pub(crate) fn status_from_config(root: &Path, config: &[u8]) -> Result<Status> {
@@ -1073,9 +1090,14 @@ impl Submodule {
 }
 pub fn submodules(root: &Path) -> Result<Vec<Submodule>> {
     let bytes = git(root, ["ls-files", "--stage", "-z"])?;
+    gitlinks(&bytes)
+}
+
+fn gitlinks(bytes: &[u8]) -> Result<Vec<Submodule>> {
     let mut result = vec![];
     for entry in bytes
         .split(|&b| b == 0)
+        .map(|e| e.strip_prefix(b"H ").unwrap_or(e))
         .filter(|e| e.starts_with(b"160000 "))
     {
         let tab = entry
@@ -1100,6 +1122,19 @@ pub fn submodules(root: &Path) -> Result<Vec<Submodule>> {
     }
     Ok(result)
 }
+#[test]
+fn both_index_formats_keep_raw_link_names_and_ignore_conflicts() {
+    for prefix in ["H ", ""] {
+        let bytes = format!(
+            "{prefix}160000 abcd 0\tmodule name\ttest\0{prefix}160000 def1 2\tbad\0{prefix}100644 1234 0\tother\0"
+        );
+        let links = gitlinks(bytes.as_bytes()).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].oid, "abcd");
+        assert_eq!(links[0].raw_path, b"module name\ttest");
+    }
+}
+
 pub fn operation(root: &Path) -> Result<Option<String>> {
     let dir = locate(root)?.git_dir;
     for (marker, name) in [

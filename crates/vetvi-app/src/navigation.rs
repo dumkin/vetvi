@@ -581,6 +581,9 @@ impl Tab {
             if self.switched.is_some() {
                 return "Checking…".into();
             }
+            if self.health.status.is_some() || self.stale {
+                return "Changed · Refresh".into();
+            }
             return self
                 .status
                 .as_ref()

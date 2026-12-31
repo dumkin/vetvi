@@ -17,6 +17,20 @@ impl Profile {
         }
     }
 
+    /// Compare and update the original entry only. A late frame must not
+    /// recreate reports after Clear history, eviction or Forget repository.
+    pub fn amend_diagnostic(&self, key: &str, original: &[u8], record: &Record) {
+        if let Ok(bytes) = serde_json::to_vec(record)
+            && bytes.len() <= MAX_BYTES
+            && self.has_reports().unwrap_or(false)
+        {
+            let _ = self.db.execute(
+                "UPDATE diagnostics_v1 SET data=?1 WHERE repo=?2 AND data=?3",
+                params![bytes, key, original],
+            );
+        }
+    }
+
     fn insert_report(&self, key: &str, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec(record)?;
         ensure!(bytes.len() <= MAX_BYTES, "Diagnostic record too large");
@@ -122,6 +136,8 @@ mod tests {
         assert!(db.diagnostics("first")?.is_empty());
         assert_eq!(db.diagnostics("second")?.len(), 1);
         db.clear_history("second")?;
+        let old = serde_json::to_vec(&trace.record)?;
+        db.amend_diagnostic("second", &old, &trace.record);
         assert!(db.diagnostics("second")?.is_empty());
         Ok(())
     }

@@ -119,10 +119,66 @@ impl Writes {
 }
 
 impl Vetvi {
+    /// Observe frame completion after GPUI has built the view. A repository
+    /// change can finish asynchronously while another tab owns the window.
+    pub fn trace_checkout_frame(&mut self, cx: &mut Context<Self>) {
+        let generation = self.seq;
+        if self
+            .writes
+            .trace_mut(generation)
+            .is_some_and(|trace| trace.awaits_switch_frame())
+        {
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |s, _| {
+                    if let Some(trace) = s.writes.trace_mut(generation) {
+                        trace.pending_render();
+                    }
+                });
+            });
+        }
+        let Some(pending) = &self.checkout_frame else {
+            return;
+        };
+        if pending.generation < generation || pending.key != self.t.key {
+            self.checkout_frame = None;
+            return;
+        }
+        if pending.generation == generation
+            && !self.busy
+            && !self.locating
+            && !self.preview
+            && !self.writing()
+            && !self.t.loading
+            && !self.t.review_loading
+            && self.t.switched.is_none()
+            && self.t.health.issue().is_none()
+            && self.t.undo_status.is_some()
+            && self.pending_changes == watch::Changes::default()
+            && self.t.branch_name() == Some(pending.branch.as_str())
+            && self.t.display_head() == Some(pending.tip.as_str())
+            && self.t.status.as_ref().is_some_and(|status| {
+                status.branch.as_ref() == Some(&pending.branch)
+                    && status.head.as_ref() == Some(&pending.tip)
+            })
+            && let Some(checkout) = self.checkout_frame.take()
+        {
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |s, _| {
+                    if generation == s.seq && s.t.key == checkout.key {
+                        checkout.finish(&s.db);
+                    }
+                });
+            });
+        }
+    }
+
     fn checkout_progress(
         &mut self,
         generation: u64,
         branch: String,
+        written: std::time::Instant,
         tip: String,
         cx: &mut Context<Self>,
     ) {
@@ -134,6 +190,7 @@ impl Vetvi {
         else {
             return;
         };
+        job.trace.switched_at(written);
         job.kind = "Refreshing checkout";
         job.checkout = None;
         if self.seq == generation && self.t.key == job.key {
@@ -172,7 +229,7 @@ impl Vetvi {
     pub fn write_task(
         &mut self,
         operation: Op,
-        checkout: Option<async_channel::Receiver<String>>,
+        checkout: Option<async_channel::Receiver<(String, std::time::Instant)>>,
         run: impl FnOnce(Option<read::Location>) -> Result<ops::Attempt> + Send + 'static,
         w: &Window,
         cx: &mut Context<Self>,
@@ -193,12 +250,13 @@ impl Vetvi {
     pub fn write_task_then<T: Send + 'static>(
         &mut self,
         operation: Op,
-        checkout: Option<async_channel::Receiver<String>>,
+        checkout: Option<async_channel::Receiver<(String, std::time::Instant)>>,
         run: impl FnOnce(Option<read::Location>) -> Result<(ops::Attempt, T)> + Send + 'static,
         after: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.checkout_frame = None;
         let generation = self.seq;
         let ui = self.ui_seq;
         if operation.index_only() {
@@ -284,10 +342,10 @@ impl Vetvi {
             // events are ready in the same frame. On failure, review or an
             // unverified HEAD the worker drops its only sender without a value.
             if let (Some(rx), Op::Checkout { tip, .. }) = (checkout, &operation)
-                && let Ok(branch) = rx.recv().await
+                && let Ok((branch, written)) = rx.recv().await
             {
                 let _ = this.update(cx, |s, cx| {
-                    s.checkout_progress(generation, branch, tip.clone(), cx);
+                    s.checkout_progress(generation, branch, written, tip.clone(), cx);
                 });
             }
             let (result, follow_up) = match work.await {
@@ -365,8 +423,23 @@ impl Vetvi {
                 let logged = log.is_some_and(|id| s.db.log_end(id, result.is_ok()).is_ok());
                 let here = active && ui == s.ui_seq;
                 if active {
+                    let target = match &operation {
+                        Op::Checkout { name, tip, .. } if result.is_ok() => {
+                            Some((name.clone(), tip.clone()))
+                        }
+                        _ => None,
+                    };
                     s.finish_write(operation, result, update, &mut job.trace, w, cx);
                     s.db.record_diagnostic(&job.key, &job.trace.record);
+                    if let Some((branch, tip)) = target {
+                        s.checkout_frame = Some(diagnostics::Checkout {
+                            generation: generation + 1,
+                            key: job.key,
+                            branch,
+                            tip,
+                            trace: job.trace,
+                        });
+                    }
                     if job.canceled_queue {
                         report_canceled_queue(&mut s.message);
                     }

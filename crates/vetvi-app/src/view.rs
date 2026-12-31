@@ -2133,6 +2133,7 @@ impl Render for Vetvi {
             self.leave_file_view();
         }
         self.drain_changes(w, cx);
+        self.trace_checkout_frame(cx);
         if self.hints.shown {
             self.hints.scope = self.shortcut_scope(w, cx);
             self.hints.placed.get_mut().clear();
