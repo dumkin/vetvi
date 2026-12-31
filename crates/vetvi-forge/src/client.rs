@@ -102,6 +102,22 @@ pub struct ApiError {
     pub(crate) retry_after: Option<u64>,
 }
 
+impl ApiError {
+    pub fn rate_limited(&self) -> bool {
+        self.limited
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn simulated(status: u16, limited: bool) -> Self {
+        Self {
+            status,
+            authenticated: true,
+            limited,
+            retry_after: None,
+        }
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.limited {

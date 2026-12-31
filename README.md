@@ -45,6 +45,15 @@ Review the repository path, Git directory and shared directory before trusting a
 
 ![Side-by-side diff with hunk actions and staged and unstaged files](docs/screenshots/review.png)
 
+## Connect GitHub or GitLab
+
+1. Open a trusted local repository. In the sidebar, choose **Connect** beside its review source or open **Settings → Integrations**. If you see **Set up reviews**, add a remote or select the corresponding enterprise or self-managed provider and enter its HTTPS hostname.
+2. Choose **Use signed-in gh account** or **Use signed-in glab account**, or paste a personal access token. Your Git credentials handle fetch and push separately. The CLI manages its own credentials. Vetvi uses the system credential store for saved tokens and identifies the account through the host API.
+3. Check the remote, host, project and username in the source picker. Select another project or account here when using a fork or mirror. Connected projects load their pull or merge requests and issues in the sidebar. Public browsing without an account is read-only.
+4. Choose a request, open **Files** and select a line. **Add to review** keeps a local comment for the summary. **Post now** sends one comment immediately. Use **Finish review** to check the destination and queued feedback before submitting. See [keyboard navigation](docs/shortcuts.md#review-a-pull-or-merge-request).
+
+If the session expires, use **Sign in again**. For a permission error check project membership, token permissions and organization SSO. A private project can also return a not-found response. Check the selected remote and account before retrying. A rate limit may require waiting before another refresh.
+
 ## Review a public pull or merge request
 
 In a local clone, choose **Compare → GitHub pull request or GitLab merge request**. Paste a public request link from github.com or gitlab.com and select **Load preview**. This sends the project path and request number to the host's public API without an account or access token. Vetvi does not send local repository data or follow redirects.

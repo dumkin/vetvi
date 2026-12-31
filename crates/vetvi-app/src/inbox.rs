@@ -169,7 +169,15 @@ impl Edition {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessIssue {
+    SignIn,
+    Forbidden,
+    NotFound,
+}
+
 pub struct Queue {
+    pub access_issue: Option<AccessIssue>,
     pub query: Query,
     pub items: Vec<Summary>,
     pub more: bool,
@@ -186,6 +194,7 @@ impl Queue {
     fn new(kind: Kind) -> Self {
         Self {
             query: Query::open(kind),
+            access_issue: None,
             items: Vec::new(),
             more: false,
             total: None,
@@ -226,6 +235,7 @@ impl Queue {
             self.query = query.clone();
         }
         self.error = None;
+        self.access_issue = None;
         self.pending = Some(nonce);
     }
 
@@ -258,6 +268,15 @@ impl Queue {
                 true
             }
             Err(e) => {
+                self.access_issue = e
+                    .downcast_ref::<vetvi_forge::ApiError>()
+                    .filter(|e| !e.rate_limited())
+                    .and_then(|e| match e.status {
+                        401 => Some(AccessIssue::SignIn),
+                        403 => Some(AccessIssue::Forbidden),
+                        404 => Some(AccessIssue::NotFound),
+                        _ => None,
+                    });
                 self.error = Some(e.to_string());
                 false
             }
@@ -312,6 +331,8 @@ pub enum Action {
     Select(Ticket),
     Source(Source),
     Sources,
+    Connect,
+    SetupRemote,
     Filter,
     Scope(Scope),
     More,
@@ -450,6 +471,22 @@ impl Vetvi {
             .session
             .clone()
             .map(|session| session.with_journal(self.db.deliveries.clone()))
+    }
+
+    // Reconnecting the same identity should actually retry the failed
+    // queue. Do not disturb other accounts or discard cached results.
+    pub fn retry_account_queues(&mut self, server: &vetvi_forge::Server, id: u64) {
+        for (space, desk) in &mut self.hub.desks {
+            if space.account != Some(id) || space.project.server() != server {
+                continue;
+            }
+            for queue in [&mut desk.requests, &mut desk.issues] {
+                if queue.access_issue.take().is_some() {
+                    queue.error = None;
+                    queue.completed = None;
+                }
+            }
+        }
     }
 
     pub fn refresh_sources(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -852,6 +889,23 @@ impl Vetvi {
             self.hub.active_form = None;
         }
         match action {
+            Action::Connect => {
+                if let Some(source) = self.active_source() {
+                    let server = source.space.project.server();
+                    self.account_form(
+                        server.provider(),
+                        (!server.is_cloud()).then(|| server.host().to_owned()),
+                        w,
+                        cx,
+                    );
+                } else {
+                    self.manage_integrations(w, cx);
+                }
+            }
+            Action::SetupRemote => {
+                self.settings = None;
+                self.run("Add remote", w, cx);
+            }
             Action::Delivery(op) => self.delivery_action(op, w, cx),
             Action::Compose(op) => self.compose(op, w, cx),
             Action::Manage(op) => self.manage_item(op, w, cx),

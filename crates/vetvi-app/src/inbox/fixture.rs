@@ -47,6 +47,7 @@ fn patches() -> Value {
 
 #[derive(Default)]
 struct Scenario {
+    queue_status: Option<u16>,
     allow_failed_ci: bool,
     delayed_merge: bool,
     partial: bool,
@@ -66,6 +67,22 @@ fn account(
         let path = url.path();
         let changed = changed.load(std::sync::atomic::Ordering::Relaxed);
         let segment = path.rsplit('/').next().unwrap();
+        if method == "GET"
+            && matches!(segment, "pulls" | "merge_requests" | "issues")
+            && let Some(status) = scenario.lock().unwrap().queue_status
+        {
+            if status == 200 {
+                return Ok((
+                    if path.contains("/search/") {
+                        json!({"items":[],"total_count":0})
+                    } else {
+                        json!([])
+                    },
+                    false,
+                ));
+            }
+            return Err(vetvi_forge::ApiError::simulated(status, status == 429).into());
+        }
         let issues =
             path.contains("/issues") && !url.query().unwrap_or_default().contains("is%3Apr");
         let mut cards = if issues {

@@ -327,6 +327,7 @@ impl Vetvi {
                 let old_key=if cli && previous.is_some_and(|a|a.saved && !a.cli) {
                     keychain_slot(&s.db,session.server(),user.id)
                 }else{None};
+                s.retry_account_queues(session.server(),user.id);
                 s.accounts.install(session,saved,cli);
                 let written = s.accounts.persist(&s.db).is_ok();
                 s.accounts.status = if saved && written {
@@ -438,6 +439,7 @@ impl Vetvi {
                     Ok(session) => {
                         a.login = session.user().unwrap().login.clone();
                         a.session = Some(session);
+                        s.retry_account_queues(&server, id);
                     }
                     Err(e) => a.failure = Some(e.to_string()),
                 }

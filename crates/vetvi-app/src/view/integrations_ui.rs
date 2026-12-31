@@ -34,7 +34,7 @@ impl Vetvi {
         col()
             .gap_2()
             .child(
-                line().id("use-cli").role(Role::Button)
+                line().id("use-cli").debug_selector(||"use-cli".into()).role(Role::Button)
                     .aria_label(format!("Use signed-in {} account",provider.cli()))
                     .cursor_pointer().gap_2().px_3().py_2().rounded(px(6.))
                     .bg(rgb(tint(c.panel,c.link,12))).text_color(rgb(c.link))
@@ -80,6 +80,39 @@ impl Vetvi {
                 .child("Connect an account to see code reviews and issues in repositories with a matching remote."))
             .when(!self.accounts.status.is_empty(), |v| v.child(div().px_3().py_2().rounded(px(6.))
                 .bg(rgb(c.panel)).child(self.accounts.status.clone())));
+        if !self.t.key.is_empty() && self.active_source().is_none() {
+            let hint = if self.t.hosts.is_empty() {
+                "No matching remote. Add a GitHub or GitLab remote to load reviews here."
+            } else {
+                "No matching account. For a private server, choose Enterprise Server or Self-managed and enter its HTTPS hostname."
+            };
+            panel = panel.child(
+                col()
+                    .gap_1()
+                    .id("setup-remote-hint")
+                    .debug_selector(|| "setup-remote-hint".into())
+                    .child(hint)
+                    .child(
+                        div()
+                            .text_color(rgb(c.muted))
+                            .child("Git credentials do not sign you in to the review API."),
+                    )
+                    .when(!self.t.bare(), |v| {
+                        v.child(
+                            button(
+                                "setup-add-remote",
+                                Action::Inbox(Box::new(crate::inbox::Action::SetupRemote)),
+                                c,
+                                cx,
+                            )
+                            .aria_label("Add remote")
+                            .text_color(rgb(c.link))
+                            .child(icon("plus"))
+                            .child("Add remote"),
+                        )
+                    }),
+            );
+        }
         for provider in [Provider::GitHub, Provider::GitLab] {
             let enterprise = if provider == Provider::GitHub {
                 "Enterprise Server"

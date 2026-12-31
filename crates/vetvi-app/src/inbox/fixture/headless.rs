@@ -6,6 +6,64 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn setup_distinguishes_no_remote_expiry_permissions_and_an_empty_queue(cx: &mut TestAppContext) {
+    use crate::inbox::AccessIssue;
+    let mut ui = Screen::with_scenario(
+        cx,
+        1024.,
+        super::Scenario {
+            queue_status: Some(401),
+            ..Default::default()
+        },
+    );
+    ui.click("review-open-0");
+    ui.read(|s| {
+        assert_eq!(
+            s.desk().unwrap().list(Kind::Request).access_issue,
+            Some(AccessIssue::SignIn)
+        )
+    });
+    ui.click("reconnect-queue");
+    assert!(ui.cx.debug_bounds("use-cli").is_some());
+    ui.press("escape");
+    for (status, expected) in [
+        (403, Some(AccessIssue::Forbidden)),
+        (404, Some(AccessIssue::NotFound)),
+        (429, None),
+        (200, None),
+    ] {
+        ui.scenario.lock().unwrap().queue_status = Some(status);
+        ui.click("reload-inbox");
+        ui.read(|s| {
+            let q = s.desk().unwrap().list(Kind::Request);
+            assert_eq!(q.access_issue, expected);
+            assert_eq!(q.error.is_none(), status == 200);
+            assert!(q.items.is_empty());
+        });
+        assert_eq!(
+            ui.cx.debug_bounds("reconnect-queue").is_some(),
+            expected.is_some()
+        );
+    }
+    ui.click("other-review-project");
+    ui.read(|s| assert!(s.menu.is_some() || s.context.is_some()));
+    ui.press("escape");
+    ui.action(Action::Close);
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.t.hosts.clear();
+            s.refresh_sources(w, cx);
+            cx.notify();
+        })
+    });
+    ui.flush();
+    ui.click("setup-reviews");
+    assert!(ui.cx.debug_bounds("setup-remote-hint").is_some());
+    ui.click("setup-add-remote");
+    ui.read(|s| assert!(s.menu.is_some() && s.settings.is_none()));
+}
+
+#[gpui::test]
 fn hosted_keyboard_uses_current_bindings_and_returns_to_the_line(cx: &mut TestAppContext) {
     use crate::{Menu, bindings::Shortcuts, inbox::Target};
     let mut ui = Screen::new(cx, 1250.);
@@ -756,10 +814,13 @@ struct Screen {
 
 impl Screen {
     fn new(cx: &mut TestAppContext, width: f32) -> Self {
+        Self::with_scenario(cx, width, super::Scenario::default())
+    }
+    fn with_scenario(cx: &mut TestAppContext, width: f32, scenario: super::Scenario) -> Self {
         cx.update(gpui_kit::init);
         let mut app = None;
         let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let scenario = std::sync::Arc::new(std::sync::Mutex::new(super::Scenario::default()));
+        let scenario = std::sync::Arc::new(std::sync::Mutex::new(scenario));
         let handle = cx.open_window(size(px(width), px(800.)), |w, cx| {
             let ui = cx.new(|cx| {
                 let db = crate::Profile::open(None).unwrap();

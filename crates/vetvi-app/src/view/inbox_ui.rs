@@ -1,6 +1,6 @@
 use super::*;
 use crate::inbox::Section;
-use crate::inbox::{Action as Do, Desk, Queue, Reading, Source};
+use crate::inbox::{AccessIssue, Action as Do, Desk, Queue, Reading, Source};
 use vetvi_forge::{Kind, Provider, Scope, State, Summary};
 mod activity;
 mod changes;
@@ -141,7 +141,24 @@ fn queue_row(
 impl Vetvi {
     pub(super) fn review_sidebar(&self, c: Paint, cx: &Context<Self>) -> Div {
         let (Some(source), Some(desk)) = (self.active_source(), self.desk()) else {
-            return div();
+            return div()
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(rgb(c.edge))
+                .px_1()
+                .child(
+                    control(
+                        "setup-reviews",
+                        Do::Connect,
+                        "Set up GitHub or GitLab reviews · No matching remote",
+                        c,
+                        cx,
+                    )
+                    .w_full()
+                    .text_color(rgb(c.muted))
+                    .child(icon("git-pull-request"))
+                    .child("Set up reviews"),
+                );
         };
         let mut section = col()
             .flex_shrink_0()
@@ -160,21 +177,29 @@ impl Vetvi {
                         .min_w_0()
                         .text_color(rgb(c.muted))
                         .text_size(px(12.))
-                        .child(txt(format!("{} · {}", provider.name(), source.remote)).flex_1())
+                        .child(
+                            txt(format!(
+                                "{} · {}",
+                                source.space.project.server().host(),
+                                source.remote
+                            ))
+                            .flex_1(),
+                        )
                         .child(icon("chevron-down")),
                 )
                 .child(
-                    tool(
-                        "settings-2",
-                        if source.login.is_some() {
-                            ""
-                        } else {
-                            "Connect"
-                        },
-                        "Integrations",
-                        c,
-                        cx,
-                    )
+                    if source.login.is_some() {
+                        tool("settings-2", "", "Integrations", c, cx)
+                    } else {
+                        control(
+                            "connect-source",
+                            Do::Connect,
+                            "Connect with your CLI or a token",
+                            c,
+                            cx,
+                        )
+                        .child("Connect")
+                    }
                     .px_1()
                     .text_size(px(12.))
                     .text_color(rgb(c.link)),
@@ -477,13 +502,33 @@ impl Vetvi {
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
-                            txt(format!("{} · {identity}", source.remote))
-                                .text_size(px(12.))
-                                .text_color(rgb(c.muted)),
+                            txt(format!(
+                                "{} · {} · {identity}",
+                                source.remote,
+                                source.space.project.server().host()
+                            ))
+                            .text_size(px(12.))
+                            .text_color(rgb(c.muted)),
                         ),
                 )
                 .child(icon("chevron-down")),
         );
+        if source.login.is_none() || queue.access_issue.is_some() {
+            let label = if source.login.is_none() {
+                "Sign in with CLI or token"
+            } else if queue.access_issue == Some(AccessIssue::SignIn) {
+                "Sign in again"
+            } else {
+                "Use another account"
+            };
+            nav = nav.child(
+                control("reconnect-queue", Do::Connect, label, c, cx)
+                    .text_color(rgb(c.link))
+                    .px_3()
+                    .child(icon("user"))
+                    .child(label),
+            );
+        }
         let mut tabs = line().px_2().py_1().gap_1();
         for tab in [Kind::Request, Kind::Issue] {
             let label = provider.plural(tab);
@@ -610,7 +655,12 @@ impl Vetvi {
         } else if queue.pending.is_some() && queue.items.is_empty() {
             view = view.child(txt("Loading…").text_color(rgb(c.muted)).p_3());
         } else if queue.items.is_empty() {
-            view = view.child(txt("No matching results").text_color(rgb(c.muted)).p_3());
+            let label = if queue.query.scope == Scope::Open && queue.query.text.is_empty() {
+                "No open items"
+            } else {
+                "No matching results"
+            };
+            view = view.child(txt(label).text_color(rgb(c.muted)).p_3());
         }
         view.child(controls::list_viewport(
             "review-queue-scroll",
@@ -637,37 +687,58 @@ impl Vetvi {
                     && a.session.is_none()
             });
             let queue = desk.list(kind);
-            let hint = if let Some(account) = locked {
-                account.failure.as_deref().unwrap_or("Connecting…")
+            let project = &source.space.project;
+            let title = project.provider().plural(kind).to_lowercase();
+            let (headline, hint) = if let Some(account) = locked {
+                if let Some(message) = &account.failure {
+                    ("Sign in again".into(), message.clone())
+                } else {
+                    ("Connecting…".into(), String::new())
+                }
+            } else if let Some(error) = &queue.error {
+                let reason = match queue.access_issue {
+                    Some(AccessIssue::SignIn) if source.login.is_none() => {
+                        "Sign in to view this project"
+                    }
+                    Some(AccessIssue::SignIn) => "Session expired or invalid",
+                    Some(AccessIssue::Forbidden) => "Project access denied",
+                    Some(AccessIssue::NotFound) if source.login.is_none() => {
+                        "Private or unknown project"
+                    }
+                    Some(AccessIssue::NotFound) => "Check the project and account",
+                    None => "Could not load this list",
+                };
+                (reason.into(), error.clone())
             } else if queue.pending.is_some() {
-                "Loading…"
-            } else if queue.items.is_empty() && queue.error.is_none() && queue.query.text.is_empty()
-            {
-                "You're caught up"
-            } else if kind == Kind::Issue {
-                "Select an issue or enter its number"
-            } else {
-                "Select a review or enter its number"
-            };
-            return base
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(
-                    div()
-                        .max_w(px(480.))
-                        .text_color(rgb(c.muted))
-                        .child(hint.to_owned()),
+                ("Loading…".into(), String::new())
+            } else if queue.items.is_empty() {
+                let empty = if queue.query.scope == Scope::Open && queue.query.text.is_empty() {
+                    format!("No open {title}")
+                } else {
+                    format!("No matching {title}")
+                };
+                (
+                    empty,
+                    "Try another filter or enter a number in search.".into(),
                 )
-                .when(locked.is_some() || source.login.is_none(), |v| {
-                    v.child(
-                        button("manage-host-accounts", Action::Run("Integrations"), c, cx)
-                            .aria_label("Connect an account")
-                            .child(icon("settings-2"))
-                            .child("Connect an account")
-                            .text_color(rgb(c.link)),
-                    )
-                });
+            } else if kind == Kind::Issue {
+                ("Select an issue or enter its number".into(), String::new())
+            } else {
+                ("Select a review or enter its number".into(), String::new())
+            };
+            return base.items_center().justify_center().gap_3().px_3()
+                .child(integrations_ui::provider_badge(project.provider(),c))
+                .child(txt(headline).font_weight(FontWeight::SEMIBOLD))
+                .child(txt(source.label()).text_color(rgb(c.muted)))
+                .when(!hint.is_empty(),|v|v.child(div().max_w(px(460.)).text_color(rgb(c.muted)).child(hint)))
+                .when(locked.is_some()||source.login.is_none()||queue.access_issue.is_some(), |v| {
+                    v.child(div().max_w(px(460.)).text_size(px(13.)).text_color(rgb(c.muted))
+                        .child("Git and review access are separate. Sign in to the host API to review private projects and post comments."))
+                    .child(control("manage-host-accounts",Do::Connect,"Connect with a CLI account or token",c,cx)
+                        .child(icon("user")).child("Connect an account").text_color(rgb(c.link)))
+                })
+                .when(self.hub.sources.len()>1,|v|v.child(control("other-review-project",Do::Sources,"Switch project or account",c,cx)
+                    .child("Switch project or account").child(icon("chevron-down"))));
         };
         let mut main = base.child(ticket_header(reading, c, cx));
         if let Some(update) = &reading.incoming {
