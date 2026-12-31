@@ -718,6 +718,44 @@ fn rename_blame_and_binary() {
 }
 
 #[test]
+fn stash_rows_follow_git_across_packing_and_clear() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "f", "base");
+    run(root, &["branch", "stash"]);
+    assert!(stashes(root).unwrap().is_empty());
+    for msg in ["first change", "change with a % and a tab\tinside"] {
+        fs::write(root.join("f"), msg).unwrap();
+        run(root, &["stash", "push", "-m", msg]);
+    }
+    let expected = run(
+        root,
+        &[
+            "stash",
+            "list",
+            "--format=%gd%x00%H%x00%gs",
+            "-z",
+            "--no-notes",
+            "--no-patch",
+        ],
+    );
+    let check = || {
+        let st = stashes(root).unwrap();
+        assert_eq!(st.len(), 2);
+        let actual: String = st
+            .iter()
+            .map(|r| format!("{}\0{}\0{}\0", r.name, r.oid, r.subject))
+            .collect();
+        assert_eq!(actual, expected);
+    };
+    check();
+    run(root, &["pack-refs", "--all", "--prune"]);
+    check();
+    run(root, &["stash", "clear"]);
+    assert!(stashes(root).unwrap().is_empty());
+}
+
+#[test]
 fn linked_worktree_detached_head_stash_and_reflog() {
     let dir = repo();
     let root = dir.path();

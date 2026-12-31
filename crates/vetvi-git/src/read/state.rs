@@ -934,17 +934,28 @@ fn parse_log(bytes: &[u8]) -> Result<Vec<ReflogEntry>> {
     Ok(result)
 }
 pub fn stashes(root: &Path) -> Result<Vec<Stash>> {
-    let bytes = git(
-        root,
-        [
-            "stash",
-            "list",
-            "--format=%gd%x00%H%x00%gs",
-            "-z",
-            "--no-notes",
-            "--no-patch",
-        ],
-    )?;
+    // Stash list launches a second Git process to walk this reflog. The
+    // loose ref is only a hint. Let Git read the entries and handle packed
+    // refs, other layouts and a stash cleared during the query normally.
+    let format = [
+        "--format=%gd%x00%H%x00%gs",
+        "-z",
+        "--no-notes",
+        "--no-patch",
+    ];
+    let list = || git(root, ["stash", "list"].into_iter().chain(format));
+    let bytes = if root.join(".git/refs/stash").is_file() {
+        git(
+            root,
+            ["log", "-g"]
+                .into_iter()
+                .chain(format)
+                .chain(["refs/stash", "--"]),
+        )
+        .or_else(|_| list())?
+    } else {
+        list()?
+    };
     Ok(parse_log(&bytes)?
         .into_iter()
         .map(|r| Stash {
