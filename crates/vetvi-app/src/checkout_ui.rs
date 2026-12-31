@@ -132,6 +132,124 @@ fn occupied_branch_opens_its_worktree_in_the_same_group(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn keyboard_undo_and_redo_restore_the_branch_and_keep_partial_edits(cx: &mut TestAppContext) {
+    use super::{Menu, Op};
+    if !ops_support::isolated(Some(
+        "checkout_ui::keyboard_undo_and_redo_restore_the_branch_and_keep_partial_edits",
+    )) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    let mut fx = checkout::Branches::new(false).unwrap();
+    fx.edit().unwrap();
+    let (view, mut screen) = open(cx, &fx);
+    let (name, tip) = &fx.tips[0];
+    double_click(&mut screen, &view, name, tip, true);
+    fx.verify(name, tip).unwrap();
+    let keys = if cfg!(target_os = "macos") {
+        ["cmd-z", "cmd-shift-z"]
+    } else {
+        ["ctrl-z", "ctrl-shift-z"]
+    };
+    let press = |screen: &mut VisualTestContext, key: &'static str| {
+        screen.simulate_keystrokes(key);
+        screen.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        flush_selection(screen);
+    };
+    for (i, key) in keys.into_iter().enumerate() {
+        let (branch, tip) = &fx.tips[1 - i];
+        press(&mut screen, key);
+        screen.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(
+                matches!(s.menu, Some(Menu::Confirm { .. })),
+                "{}",
+                s.message
+            );
+            assert!(matches!(
+                (i, &s.pending),
+                (0, Some(Op::Undo)) | (1, Some(Op::Redo))
+            ));
+        });
+        press(&mut screen, "ctrl-enter");
+        screen.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(
+                s.menu.is_none() && !s.writing() && !s.t.loading,
+                "{}",
+                s.message
+            );
+            assert_eq!(s.t.display_branch(), Some(*branch), "{}", s.message);
+            assert_eq!(s.t.display_head(), Some(tip.as_str()));
+            let history = s.t.undo_status.as_ref().unwrap();
+            assert_eq!(history.redo.is_some(), i == 0);
+            assert_eq!(history.undo.is_some(), i == 1);
+        });
+        fx.verify(branch, tip).unwrap();
+    }
+    assert!(screen.simulate_close());
+}
+
+#[gpui::test]
+fn scrolling_past_the_retained_checkout_page_matches_git(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    if !ops_support::isolated(Some(
+        "checkout_ui::scrolling_past_the_retained_checkout_page_matches_git",
+    )) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    let fx = checkout::Branches::new(false).unwrap();
+    // Keep both branch tips on the first page, with older, unrelated
+    // commits beyond it. Do not use hundreds of separate commit commands.
+    let mut child = Command::new(vetvi_git::git_path())
+        .current_dir(fx.repo.root())
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for i in 1..=400 {
+        writeln!(
+            input,
+            "commit refs/heads/archive\ncommitter Fixture <test@example.invalid> {} +0000\ndata 4\npast\n",
+            1_600_000_000 + i
+        )
+        .unwrap();
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    let history = fx.repo.git(&["rev-list", "--date-order", "--branches"]);
+    let expected: Vec<_> = history.lines().collect();
+    let (view, mut screen) = open(cx, &fx);
+    let (name, tip) = &fx.tips[0];
+    double_click(&mut screen, &view, name, tip, true);
+    screen.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            let t = &s.t;
+            assert!(t.more && t.stream.is_none() && t.reserve.is_none());
+            assert_eq!(t.commits.len(), s.prefs.page);
+            t.scroll_commit(t.commits.len() - 1, gpui::ScrollStrategy::Center);
+            cx.notify();
+        });
+    });
+    screen.update(|w, cx| w.render_frame(cx));
+    screen.run_until_parked();
+    screen.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(!s.t.loading && !s.t.more, "{}", s.message);
+        let actual: Vec<_> = s.t.commits.iter().map(|c| c.oid.as_str()).collect();
+        assert_eq!(actual, expected);
+        assert_inspector(&s.t, tip);
+    });
+    fx.verify(name, tip).unwrap();
+    assert!(screen.simulate_close());
+}
+
+#[gpui::test]
 #[ignore = "serial GPUI checkout benchmark with real Git"]
 fn sidebar_timings(cx: &mut TestAppContext) {
     if !ops_support::isolated(Some("checkout_ui::sidebar_timings")) {

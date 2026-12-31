@@ -202,6 +202,8 @@ cargo test --release --locked -p vetvi-app -- checkout_ui::sidebar_timings --ign
 
 The regular tests switch both ways with local edits, check that an overlapping edit leaves the branch, index and worktree intact, and double-click before the inspector finishes loading. They check the selected commit and its file list as well as the actual Git state. A branch already open in a trusted worktree should activate that worktree in the same tab group and leave both checkouts intact.
 
+The keyboard test undoes and redoes a switch, checking the staged and unstaged versions and the available recovery actions. The paging test scrolls past the first 300 commits after a switch. It compares the complete sequence against Git's date order and checks that the inspector still shows the selected commit.
+
 The opt-in benchmark runs the same five-file checkout fixture as the Git service test, first clean and then with edits. Set `VETVI_REPETITIONS` to change the number of round trips and `VETVI_CHECKOUT_SUBMODULE=1` to add a local submodule. Each `sidebar,run,case,branch,selection_ms,switch_ms` row separates the first click and commit selection from the second click, write, Undo recording, refresh and test frame. Git and file assertions run outside the samples.
 
 The GPUI test executor drains runnable tasks after each mouse event. It excludes physical click spacing, platform input dispatch and monitor presentation. Compare these samples with other runs of the same test. Use a separate desktop measurement to compare clients.
