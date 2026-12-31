@@ -321,6 +321,8 @@ pub const CATALOG: &[Command] = &[
 
     // remote
     command("remote.fetch_all", "Fetch all", REPO, "mod+shift+f"),
+    command("remote.retry_failed", "Retry failed remotes", REPO, ""),
+    command("remote.stop", "Stop transfer", REPO, ""),
     command("remote.report", "Last fetch", REPO, ""),
     command("remote.pull", "Pull", REPO, "mod+shift+d"),
     command("remote.pull_mode", "Pull mode", REPO, "alt+shift+d"),

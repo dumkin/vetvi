@@ -144,17 +144,19 @@ impl std::fmt::Debug for PushCheck {
 }
 impl PushCheck {
     pub fn verify(&self, root: &Path) -> Result<String> {
-        let git = Git::new(root)?;
+        self.verify_git(&Git::new(root)?)
+    }
+    pub(super) fn verify_git(&self, git: &Git) -> Result<String> {
         ensure!(
             git.root == self.root,
             "Open the original worktree to verify this push."
         );
         git.git_dirs()?;
         ensure!(
-            endpoint(&git, &self.remote, true)? == self.url,
+            endpoint(git, &self.remote, true)? == self.url,
             "The push URL changed. Check the original destination separately."
         );
-        let actual = remote_oid(&git, &self.url, &self.reference)?;
+        let actual = remote_oid(git, &self.url, &self.reference)?;
         let status = if actual == self.intended {
             "The destination now matches the requested change."
         } else if actual == self.before {

@@ -381,6 +381,15 @@ impl Vetvi {
                         if s.transfers.report(&s.t.path).is_some() {
                             items.push((s.binding_label("Last fetch"), Action::Run("Last fetch")));
                         }
+                        if s.retryable_fetch() {
+                            items.push((
+                                "Retry failed remotes".into(),
+                                Action::Run("Retry failed remotes"),
+                            ));
+                        }
+                        if s.current_transfer().is_some() {
+                            items.push(("Stop transfer".into(), Action::Run("Stop transfer")));
+                        }
                         s.context_menu("Fetch", items, w, cx);
                     }),
                 );
@@ -1994,7 +2003,7 @@ impl Vetvi {
                         "You may not have seen every change. Mark this file as reviewed anyway?",
                     ));
             }
-            Menu::Notice(_, content) => {
+            Menu::Notice(title, content) => {
                 accept = false;
                 box_ui = box_ui
                     .child(
@@ -2014,6 +2023,14 @@ impl Vetvi {
                                 row.child(txt("Copied").text_color(rgb(c.accent)))
                             })
                             .child(fill())
+                            .when(title == "Last fetch" && self.retryable_fetch(), |row| {
+                                row.child(btn(
+                                    "Retry failed remotes",
+                                    "Retry failed remotes",
+                                    c,
+                                    cx,
+                                ))
+                            })
                             .child(tool("copy", "Copy report", "Copy report", c, cx))
                             .child(btn("Done", "Cancel", c, cx)),
                     );
@@ -2504,7 +2521,17 @@ impl Render for Vetvi {
                 && self.t.health.issue().is_none()
                 && !self.t.history.busy()
         });
-        let status = if let Some(status) = self.writes.status() {
+        let transfer = self.current_transfer();
+        let status = if let Some(control) = &transfer {
+            let phase = control.phase();
+            if control.stopped() && !phase.starts_with("Verifying") {
+                "Stopping transfer…".into()
+            } else if phase.is_empty() {
+                "Preparing transfer…".into()
+            } else {
+                phase
+            }
+        } else if let Some(status) = self.writes.status() {
             status
         } else if self.busy {
             "Checking operation…".into()
@@ -2607,6 +2634,17 @@ impl Render for Vetvi {
                             .text_color(rgb(c.link)),
                     )
                 })
+                .when(transfer.as_ref().is_some_and(|c| !c.stopped()), |v| {
+                    v.child(btn("Stop transfer", "Stop transfer", c, cx).h(px(22.)))
+                })
+                .when(
+                    self.menu.is_none() && self.retryable_fetch() && transfer.is_none(),
+                    |v| {
+                        v.child(
+                            btn("Retry failed remotes", "Retry failed remotes", c, cx).h(px(22.)),
+                        )
+                    },
+                )
                 .when(self.t.history.busy(), |v| {
                     v.child(btn("Stop", "Stop locating", c, cx).h(px(22.)))
                 })

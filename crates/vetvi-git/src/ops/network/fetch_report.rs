@@ -87,8 +87,19 @@ pub(in crate::ops) fn run(git: &Git, commands: &[Cmd]) -> Result<String> {
     let mut summary = vec![];
     let mut changes = Changes::default();
     let mut failures = 0;
+    let mut stopped = 0;
     for (i, cmd) in commands.iter().enumerate() {
         let (name, url) = cmd.fetch_site.as_deref().context("Missing fetch target")?;
+        let site = FetchSite::new(name, url);
+        if let Some(job) = &git.control {
+            if job.stopped() {
+                job.record(site, FetchState::Stopped);
+                summary.push(format!("{name}   Stopped · Not attempted"));
+                stopped += 1;
+                continue;
+            }
+            job.progress(format!("Fetching {name} · {} of {}", i + 1, commands.len()));
+        }
         let result = (|| {
             if i > 0 {
                 // A slow first remote gives another process time to edit the
@@ -104,19 +115,37 @@ pub(in crate::ops) fn run(git: &Git, commands: &[Cmd]) -> Result<String> {
             Ok(data) => {
                 let start = changes.count;
                 changes.record(name, &data);
+                if let Some(job) = &git.control {
+                    job.record(site, FetchState::Fetched(changes.count - start));
+                }
                 summary.push(format!(
                     "{name}   Fetched · {} changed",
                     changes.count - start
                 ));
             }
+            Err(_) if git.control.as_ref().is_some_and(|c| c.stopped()) => {
+                stopped += 1;
+                summary.push(format!("{name}   Stopped · Check refreshed refs"));
+                if let Some(job) = &git.control {
+                    job.record(site, FetchState::Stopped);
+                }
+            }
             Err(e) => {
+                if let Some(job) = &git.control {
+                    job.record(site, FetchState::Failed(e.to_string()));
+                }
                 failures += 1;
                 summary.push(format!("{name}   Failed · {e:#}"));
             }
         }
     }
     let count = commands.len();
-    let headline = if failures == 0 {
+    let headline = if stopped > 0 {
+        format!(
+            "Fetched {} of {count} remotes · {failures} failed · {stopped} stopped",
+            count - failures - stopped
+        )
+    } else if failures == 0 {
         format!(
             "Fetched {count} remote{} · {}",
             if count == 1 { "" } else { "s" },
@@ -133,7 +162,7 @@ pub(in crate::ops) fn run(git: &Git, commands: &[Cmd]) -> Result<String> {
         summary.push("Some entries omitted. Check the refreshed graph.".into());
     }
     let text = format!("{headline}\n\n{}", summary.join("\n"));
-    ensure!(failures == 0, "{text}");
+    ensure!(failures == 0 && stopped == 0, "{text}");
     Ok(text)
 }
 

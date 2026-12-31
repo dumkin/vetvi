@@ -105,12 +105,20 @@ impl Cmd {
     pub fn program(&self) -> &str {
         self.args.first().and_then(|s| s.to_str()).unwrap_or("Git")
     }
+    pub fn online_url(&self) -> Option<&str> {
+        self.args
+            .windows(2)
+            .find(|v| v[0] == "--")?
+            .get(1)?
+            .to_str()
+    }
     pub fn last(&self) -> &str {
         self.args.last().and_then(|s| s.to_str()).unwrap_or("")
     }
 }
 pub(super) struct Git {
     pub root: PathBuf,
+    pub control: Option<Arc<TransferControl>>,
 }
 
 fn drain(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
@@ -126,7 +134,10 @@ impl Git {
     pub fn new(root: &Path) -> Result<Self> {
         let root = fs::canonicalize(root).context("Cannot open the chosen folder")?;
         ensure!(root.is_dir(), "Choose a folder.");
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            control: None,
+        })
     }
     pub fn destination(path: &Path) -> Result<(Self, PathBuf)> {
         let full = std::path::absolute(path)?;
@@ -238,6 +249,10 @@ impl Git {
                 .env("GIT_NO_LAZY_FETCH", "1")
                 .env("GIT_LFS_SKIP_SMUDGE", "1");
         }
+        let transfer = self.control.as_deref().filter(|_| cmd.online);
+        if let Some(job) = transfer {
+            job.prepare(self, cmd, &mut process)?;
+        }
         for (key, value) in &cmd.env {
             process.env(key, value);
         }
@@ -255,6 +270,59 @@ impl Git {
             let result = clone::transfer(process, control)?;
             trace.finish(result.status.code());
             return Ok(result);
+        }
+        if let Some(job) = transfer {
+            ensure!(
+                cmd.input.is_empty(),
+                "Only network commands accept cancellation."
+            );
+            let (mut child, group) = crate::child::start(&mut process, false)
+                .context("Could not start Git transfer.")?;
+            let stdout = child.stdout.take().context("Missing transfer output")?;
+            let stderr = child
+                .stderr
+                .take()
+                .context("Missing transfer diagnostics")?;
+            return thread::scope(|scope| -> Result<Output> {
+                let out = scope.spawn(move || drain(stdout, 8 * 1024 * 1024));
+                let err = scope.spawn(move || drain(stderr, 128 * 1024));
+                let started = std::time::Instant::now();
+                let (status, interrupted) = loop {
+                    if let Some(status) = child.try_wait()? {
+                        break (status, false);
+                    }
+                    if job.stopped() || job.expired(started) {
+                        group.stop(&mut child)?;
+                        break (child.wait()?, true);
+                    }
+                    thread::sleep(std::time::Duration::from_millis(25));
+                };
+                trace.finish(status.code());
+                let stdout = out
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Transfer output interrupted"))??;
+                let stderr = err
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Transfer diagnostics interrupted"))??;
+                if interrupted {
+                    if job.stopped() {
+                        bail!("Transfer stopped. Remote state may have changed.")
+                    }
+                    bail!("Remote did not finish within the time limit.");
+                }
+                if !status.success() {
+                    job.failure(&stderr);
+                }
+                ensure!(
+                    !reading || stdout.len() <= 8 * 1024 * 1024,
+                    "Remote metadata exceeded the safety limit."
+                );
+                Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                })
+            });
         }
         let mut child = process.spawn().context("Could not launch Git")?;
         let writer = child.stdin.take();

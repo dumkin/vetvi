@@ -272,11 +272,20 @@ impl Profile {
         let tx = self.db.unchecked_transaction()?;
         if let Some(key) = self.trusted_key(path) {
             self.clear_reports(&key)?;
+            tx.execute(
+                "DELETE FROM prefs WHERE k=? OR k GLOB ?",
+                params![format!("auto-fetch/{key}"), format!("fetch-site/{key}/*")],
+            )?;
         }
         tx.execute("DELETE FROM pins WHERE path=?", [path.to_str()])?;
         tx.execute("DELETE FROM repos WHERE path=?", [path.to_str()])?;
         tx.commit()?;
         Ok(())
+    }
+    pub fn utc_now(&self) -> Result<String> {
+        Ok(self
+            .db
+            .query_row("SELECT datetime('now')", [], |r| r.get(0))?)
     }
     pub fn history(&self, key: &str) -> Result<String> {
         let mut q=self.db.prepare("SELECT datetime(started,'localtime') || '    ' || outcome || '    ' || kind FROM events WHERE repo=? ORDER BY id DESC LIMIT 200")?;

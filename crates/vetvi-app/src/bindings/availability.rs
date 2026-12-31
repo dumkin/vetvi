@@ -33,6 +33,8 @@ impl Vetvi {
                 !self.db.temporary() && (self.draft_unavailable || self.unsaved_drafts.pending())
             }
             "Retry saving reviews" => self.t.progress.unavailable || self.unsaved_marks.pending(),
+            "Stop transfer" => self.current_transfer().is_some_and(|j| !j.stopped()),
+            "Retry failed remotes" => self.retryable_fetch(),
             "Last fetch" => self.transfers.report(&self.t.path).is_some(),
             "Discard" if self.t.reader.continuous.is_some() && self.t.focus == Focus::Diff => false,
             "Stage file"

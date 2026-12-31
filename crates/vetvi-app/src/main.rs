@@ -778,6 +778,7 @@ impl Vetvi {
             }
         })
         .detach();
+        app.watch_fetches(w, cx);
         app.watch_shortcuts(cx);
         if let Some(path) = start {
             app.open(path, w, cx);

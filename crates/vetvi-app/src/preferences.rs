@@ -233,6 +233,15 @@ impl Vetvi {
             BOOL,
             Some(p.checkout as usize),
         );
+        if !self.t.key.is_empty() && !self.t.bare() {
+            row(
+                0,
+                "Background fetch",
+                "This worktree only, while selected. Wait five minutes between checks. Pauses on lost access or repeated errors.",
+                &["Off", "Every 5 min", "Pause"],
+                Some(self.background_choice()),
+            );
+        }
         row(
             0,
             "Pull button",
@@ -418,6 +427,10 @@ impl Vetvi {
         let value = if yes { "yes" } else { "no" };
         let cmd = match title {
             "External tools" => Some(["Choose editor", "Choose terminal", "Choose diff tool"][i]),
+            "Background fetch" => {
+                self.set_background_fetch(i, w, cx);
+                None
+            }
             "Restore tabs" => {
                 self.prefs.restore = yes;
                 self.save("reopen", value);

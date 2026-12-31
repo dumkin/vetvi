@@ -177,6 +177,24 @@ Scroll to zoom at the pointer, drag to pan and double-click to switch between fi
 
 Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It aligns both images at the top left without stretching either one. Pixels outside both images are excluded. The preview supports PNG, JPEG, WebP, GIF, BMP and ICO. Each side is limited to 16 MiB. The shared canvas must fit within 12 million pixels and 8192 pixels per edge. LFS pointers stay local. Animation, metadata and higher bit depth still need separate review.
 
+## Fetch and stop transfers
+
+Right-click **Fetch all** and choose **Last fetch** to inspect each remote,
+its last successful update in UTC, and branch changes. **Retry failed
+remotes** contacts only failed destinations. A changed URL requires a new
+manual fetch. Use **Stop transfer** in the status bar to interrupt a fetch
+or push. Some references may already have changed. An interrupted push
+triggers a bounded read of the same destination, never another push.
+If that check fails, choose **Check push result** when access returns.
+
+**Background fetch** in Settings is off by default. Enable it for the
+selected trusted worktree to check its current remotes about every five
+minutes while it is selected and idle. Checks use noninteractive Git and
+SSH. A custom SSH command requires a manual check. Temporary failures
+delay the next check to 10 and then 20 minutes. Three failures, lost
+access, a changed destination, or stopping a background fetch pause it.
+Review the remotes before selecting **Every 5 min** again.
+
 ## Import and compare patches
 
 Choose **Check patch** from the Working tree header, the file menu, or

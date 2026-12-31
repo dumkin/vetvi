@@ -1018,6 +1018,7 @@ impl Vetvi {
             self.dismiss(w, cx);
         }
         let req = self.ui_seq;
+        let transfer = self.push_control(&op, cx);
         self.worker(
             w,
             cx,
@@ -1025,7 +1026,11 @@ impl Vetvi {
                 if let Some(key) = trusted {
                     profile::verified(&path, &key)?;
                 }
-                let plan = ops::plan(&path, op)?;
+                let plan = if let Some(control) = transfer {
+                    ops::plan_transfer(&path, op, control)?
+                } else {
+                    ops::plan(&path, op)?
+                };
                 if let Some((branch, tip)) = rebase_checkout {
                     plan.check_checkout(&branch, &tip)?;
                 }
@@ -1146,7 +1151,18 @@ impl Vetvi {
             self.next_status();
             self.t.pending_index = Some(pending_index::PendingIndex::restore(&op));
         }
-        if let Some(edit) = plan.ignore_edit() {
+        if let Some(control) = self.push_control(&op, cx) {
+            self.write_task(
+                op,
+                None,
+                move |_| {
+                    ops::execute_push_confirmed(plan, control)
+                        .map(|message| ops::Attempt::Applied(message, None))
+                },
+                w,
+                cx,
+            );
+        } else if let Some(edit) = plan.ignore_edit() {
             let keep = matches!(op, Op::Ignore { .. }).then(|| Box::new(edit.clone()));
             self.write_task_then(
                 op,
@@ -2391,6 +2407,8 @@ impl Vetvi {
             "Undo" => self.prepare(Op::Undo, w, cx),
             "Redo" => self.prepare(Op::Redo, w, cx),
             "Fetch all" | "Fetch" => self.prepare(Op::FetchAll, w, cx),
+            "Stop transfer" => self.stop_transfer(cx),
+            "Retry failed remotes" => self.retry_fetch(w, cx),
             "Last fetch" => {
                 if let Some(text) = self.transfers.report(&self.t.path) {
                     self.dialog(Menu::Notice("Last fetch".into(), text.to_string()), w, cx);

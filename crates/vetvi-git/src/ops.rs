@@ -16,7 +16,12 @@ mod index;
 mod init;
 pub use init::{AlreadyInitialized, initial_branch};
 mod network;
+mod transfer;
 pub use network::PushCheck;
+pub use transfer::{
+    FetchResult, FetchSite, FetchState, TransferControl, execute_fetch, execute_push_confirmed,
+    fetch_sites,
+};
 mod publish;
 mod rebase_plan;
 pub use publish::{PushTarget, ReviewedPush, push_endpoint, push_target};
@@ -669,6 +674,33 @@ pub fn plan(root: &Path, op: Operation) -> Result<Plan> {
 }
 
 fn build_plan(root: &Path, op: Operation, inspection: safety::Inspection<'_>) -> Result<Plan> {
+    build_controlled(root, op, inspection, None)
+}
+
+pub fn plan_transfer(root: &Path, op: Operation, control: Arc<TransferControl>) -> Result<Plan> {
+    ensure!(
+        matches!(
+            op,
+            Operation::Push { .. }
+                | Operation::PushWithLease { .. }
+                | Operation::Publish(_)
+                | Operation::PushTag { .. }
+                | Operation::DeleteRemoteBranch { .. }
+        ),
+        "Expected a push operation."
+    );
+    let mut plan = build_controlled(root, op, safety::Inspection::Full, Some(control))?;
+    plan.check_preview()?;
+    plan.git.control = None;
+    Ok(plan)
+}
+
+fn build_controlled(
+    root: &Path,
+    op: Operation,
+    inspection: safety::Inspection<'_>,
+    control: Option<Arc<TransferControl>>,
+) -> Result<Plan> {
     let carry = match inspection {
         safety::Inspection::Immediate { carry } => carry,
         _ => None,
@@ -679,7 +711,8 @@ fn build_plan(root: &Path, op: Operation, inspection: safety::Inspection<'_>) ->
         let p = network::create(&git, &op, &key)?;
         (git, None, p, key)
     } else {
-        let git = Git::new(root)?;
+        let mut git = Git::new(root)?;
+        git.control = control;
         let (s, _) = Snapshot::capture(&git, &op, inspection)?;
         let key = s.common.clone();
         let p = prepare(&git, &op, &s)?;

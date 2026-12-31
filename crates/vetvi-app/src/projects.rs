@@ -51,6 +51,8 @@ impl Project {
             common: self.common.clone()?,
             key: self.key.clone(),
             remote: None,
+            control: Default::default(),
+            automatic: false,
         })
     }
     pub fn age(&self) -> String {

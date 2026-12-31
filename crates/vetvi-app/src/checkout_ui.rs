@@ -16,6 +16,7 @@ mod incoming;
 pub(crate) mod ops_support;
 pub(crate) mod reader;
 mod staging;
+mod transfers;
 
 #[gpui::test]
 fn double_click_carries_local_edits_and_returns_to_main(cx: &mut TestAppContext) {

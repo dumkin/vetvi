@@ -1,5 +1,6 @@
 //! Fetches belong to a shared Git directory, not to the active tab generation.
 use super::*;
+mod sites;
 use std::collections::VecDeque;
 
 pub struct CloneJob {
@@ -115,6 +116,8 @@ pub struct Fetch {
     pub common: PathBuf,
     pub key: String,
     pub remote: Option<String>,
+    pub control: Arc<ops::TransferControl>,
+    pub automatic: bool,
 }
 impl Fetch {
     fn op(&self) -> Op {
@@ -127,12 +130,13 @@ impl Fetch {
             loc.common_dir == self.common,
             "Repository identity changed. Open the repository to verify it again."
         );
-        ops::execute(ops::plan(&self.root, self.op())?)
+        ops::execute_fetch(ops::plan(&self.root, self.op())?, self.control.clone())
     }
 }
 
 #[derive(Default)]
 pub struct Transfers {
+    ledger: sites::Ledger,
     pending: VecDeque<Fetch>,
     active: HashMap<PathBuf, Fetch>,
     pub errors: HashMap<PathBuf, String>,
@@ -156,6 +160,10 @@ impl Transfers {
             .flatten()
     }
     pub fn forget(&mut self, path: &Path) {
+        self.ledger.forget(path);
+        for j in self.active.values().filter(|j| j.root == path) {
+            j.control.cancel();
+        }
         self.errors.remove(path);
         self.reports.retain(|(p, _)| p != path);
         self.pending.retain(|pending| pending.root != path);
@@ -219,6 +227,8 @@ impl Vetvi {
             common: repo.common_dir.clone(),
             key: self.t.key.clone(),
             remote,
+            control: Default::default(),
+            automatic: false,
         };
         self.transfers.enqueue(job);
         self.start_fetches(w, cx);
@@ -232,7 +242,10 @@ impl Vetvi {
                     .insert(job.root, "Open the repository again to check trust.".into());
                 continue;
             }
-            self.transfers.errors.remove(&job.root);
+            self.watch_transfer(&job.control, cx);
+            if self.transfers.errors.remove(&job.root).as_ref() == Some(&self.message) {
+                self.message.clear();
+            }
             self.transfers.reports.retain(|(p, _)| *p != job.root);
             let op = job.op();
             let log = self.db.log_start(&job.key, op.kind());
@@ -255,14 +268,17 @@ impl Vetvi {
                     if trusted {
                         trace.complete_fetch(&job.root, &result);
                         s.db.record_diagnostic(&job.key, &trace.record);
+                        let details = s.transfers.ledger.record(&s.db, &job, result.is_ok());
                         if let Err(e) = result {
-                            let msg = format!("{} · {e:#}", name(&job.root));
+                            let msg = format!("{} · {e:#}{details}", name(&job.root));
                             s.transfers.errors.insert(job.root.clone(), msg.clone());
                             if same && s.menu.is_none() {
                                 s.message = msg;
                             }
                         } else if let Ok(report) = result {
-                            s.transfers.reports.push_front((job.root.clone(), report));
+                            s.transfers
+                                .reports
+                                .push_front((job.root.clone(), format!("{report}{details}")));
                             s.transfers.reports.truncate(48);
                             if s.t.path == job.root {
                                 s.transfers.notice = Some((
@@ -318,6 +334,8 @@ mod tests {
             root: root.into(),
             key: "test".into(),
             remote: remote.map(str::to_owned),
+            control: Default::default(),
+            automatic: false,
         }
     }
     #[test]
