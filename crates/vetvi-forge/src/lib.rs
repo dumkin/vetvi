@@ -11,6 +11,8 @@ pub use device::DeviceLogin;
 mod discussion;
 mod files;
 mod lifecycle;
+mod metadata;
+pub use metadata::{EditRights, Metadata};
 mod project;
 mod queue;
 mod review;

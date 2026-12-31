@@ -16,6 +16,8 @@ mod files;
 mod fixture;
 mod links;
 mod manage;
+mod metadata;
+pub use metadata::{MetaAction, Panel as MetaPanel};
 mod notes;
 pub use feedback::{Feedback, Paper, Target};
 pub use manage::{Confirm, Manage, Operation};
@@ -337,6 +339,7 @@ pub enum Action {
     Delivery(DeliveryAction),
     Compose(Compose),
     Manage(Manage),
+    Metadata(MetaAction),
     Open(Kind),
     Toggle(Kind),
     Select(Ticket),
@@ -428,6 +431,9 @@ impl Vetvi {
                 return true;
             }
             return false;
+        }
+        if let Some(handled) = self.metadata_key(event, w, cx) {
+            return handled;
         }
         if key == "escape"
             && let Some(panel) = self.hosted_item().and_then(|r| r.confirm.as_ref())
@@ -942,6 +948,7 @@ impl Vetvi {
             Action::Delivery(op) => self.delivery_action(op, w, cx),
             Action::Compose(op) => self.compose(op, w, cx),
             Action::Manage(op) => self.manage_item(op, w, cx),
+            Action::Metadata(op) => self.edit_metadata(op, w, cx),
             Action::Open(kind) => self.open_inbox(kind, w, cx),
             Action::Feedback(action) => self.feedback_action(action, w, cx),
             Action::Files(action) => self.review_file_action(action, w, cx),

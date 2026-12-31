@@ -76,7 +76,7 @@ impl Vetvi {
         let waiting = self.merge_in_flight();
         let Some(r) = self
             .hosted_item_mut()
-            .filter(|r| r.section == Section::Overview)
+            .filter(|r| r.section == Section::Overview && r.metadata.is_none())
         else {
             return;
         };

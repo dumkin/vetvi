@@ -228,7 +228,7 @@ impl Session {
             .context("Invalid item number.")
     }
 
-    fn current_item(&self, expected: &Detail) -> Result<Detail> {
+    pub(crate) fn current_item(&self, expected: &Detail) -> Result<Detail> {
         let wanted = &expected.summary;
         self.require_user(&wanted.ticket)?;
         let now = self.detail(&wanted.ticket)?;

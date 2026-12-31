@@ -48,6 +48,22 @@ the same project before posting. If it finds one, it keeps the local draft
 and offers to open the existing request. Keep the window open while working
 on an unsent request.
 
+## Edit an issue or request
+
+In **Overview**, **Edit details** checks the active account's permissions.
+Enter labels and usernames separated by commas. The reviewer field manages
+individuals, leaving team requests alone. Clear **Draft** to mark an open
+request ready for review. Saving can notify reviewers. Use Tab to move between
+fields and Ctrl+Enter (Command+Enter on macOS) to save. If the server changed,
+review the values shown on the card. **Keep edits over latest** brings in the
+untouched fields and keeps your edits for a separate save. Refresh after a
+revision change. Server rules and token permissions still apply.
+
+On an issue, **Create branch** proposes a name and a base commit. Switch to
+that branch or create a separate worktree. A new request from that branch
+starts with an editable reference to the issue for the same account, project,
+and repository. Existing drafts keep their text.
+
 ## Review a pull or merge request
 
 In **Pull or merge requests**, use **Up** and **Down** to pick a request. **Enter** opens its files. **F1** lists commands for the current view and **Ctrl+K** opens the command palette. Use **Cmd** for **Ctrl** on macOS. Search and text editors keep normal typing and input method controls.

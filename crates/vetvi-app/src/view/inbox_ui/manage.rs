@@ -34,6 +34,9 @@ impl Vetvi {
         let Some(edition) = self.edition() else {
             return div();
         };
+        if let Some(panel) = &r.metadata {
+            return super::metadata::editor(panel, source, c, cx);
+        }
         if self.paper().is_some_and(|p| p.pending.is_some())
             || r.incoming.is_some()
             || r.error.is_some()
@@ -189,7 +192,31 @@ impl Vetvi {
                 );
             }
         }
-        row = row.child(fill());
+        use crate::inbox::MetaAction;
+        row = row.child(fill()).child(
+            control(
+                "edit-details",
+                Do::Metadata(MetaAction::Edit(Box::new(edition.clone()))),
+                "Edit details",
+                c,
+                cx,
+            )
+            .child(icon("pencil"))
+            .child("Edit details"),
+        );
+        if ticket.kind() == Kind::Issue && self.can_branch_from(source) {
+            row = row.child(
+                control(
+                    "issue-branch",
+                    Do::Metadata(MetaAction::Branch(Box::new(edition.clone()))),
+                    "Create a local branch from this issue",
+                    c,
+                    cx,
+                )
+                .child(icon("git-branch"))
+                .child("Create branch…"),
+            );
+        }
         for (op, id) in [
             (Operation::Close, "close-item"),
             (Operation::Reopen, "reopen-item"),

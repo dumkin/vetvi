@@ -13,6 +13,7 @@ mod delivery;
 mod discussion;
 mod files;
 mod lifecycle;
+mod metadata;
 mod queue;
 mod review;
 

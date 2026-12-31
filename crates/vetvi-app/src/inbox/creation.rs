@@ -233,6 +233,9 @@ impl Vetvi {
         let local = (kind == Kind::Request)
             .then(|| self.request_local(&source, &current))
             .flatten();
+        let issue = local
+            .as_ref()
+            .and_then(|l| self.issue_for_branch(&key.0, &l.branch));
         let current = local
             .as_ref()
             .map(|l| l.destination.clone())
@@ -257,6 +260,11 @@ impl Vetvi {
             error: None,
             pending: None,
         };
+        if let Some(issue) = issue {
+            form.body.update(cx, |state, cx| {
+                state.set_value(format!("Refs {}", issue.web()), w, cx)
+            });
+        }
         self.hub.forms.insert(key.clone(), form);
         self.hub.active_form = Some(id);
         if kind == Kind::Request {

@@ -48,6 +48,9 @@ fn patches() -> Value {
 
 #[derive(Default)]
 struct Scenario {
+    read_only: bool,
+    changed_title: bool,
+    reject_edit: bool,
     limit_gitlab: bool,
     account_id: Option<u64>,
     queue_status: Option<u16>,
@@ -124,6 +127,9 @@ fn account(
             }
             item["repository_url"] = json!(format!("https://{GITHUB}/api/v3/repos/team/atlas"));
             if issues {
+                if scenario.lock().unwrap().changed_title {
+                    item["title"] = json!("Changed on the server");
+                }
                 for prop in [
                     "head",
                     "base",
@@ -167,6 +173,37 @@ fn account(
                 state.writes.push(segment.into());
             }
             let lose = state.drop_response > 0 && state.writes.len() == state.drop_response;
+            if segment == "graphql"
+                && data["query"]
+                    .as_str()
+                    .is_some_and(|q| q.contains("VetviEditRights"))
+            {
+                let edit = !state.read_only;
+                return Ok((
+                    json!({"data":{"repository":{"viewerPermission":if edit{"WRITE"}else{"READ"},"item":{"viewerCanUpdate":edit,"id":"PR-102"}},
+                    "project":{"item":{"userPermissions":{"edit":edit}}}}}),
+                    false,
+                ));
+            }
+            if segment == "graphql"
+                && data["query"]
+                    .as_str()
+                    .is_some_and(|q| q.contains("VetviDraft"))
+            {
+                let mut item = cards.iter().find(|v| v["number"] == 102).unwrap().clone();
+                item["draft"] = if provider == Provider::GitLab {
+                    data["variables"]["draft"].clone()
+                } else {
+                    json!(
+                        data["query"]
+                            .as_str()
+                            .unwrap()
+                            .contains("convertPullRequestToDraft")
+                    )
+                };
+                records.insert((false, 102), item);
+                return Ok((json!({"data":{"update":{"errors":[]}}}), false));
+            }
             if segment == "discussions" && method == "POST" {
                 let mut note = data.clone();
                 note["id"] = json!(100 + state.writes.len());
@@ -216,6 +253,23 @@ fn account(
                 };
                 let n = number.parse::<u64>()?;
                 let mut item = cards.iter().find(|c| c["number"] == n).unwrap().clone();
+                if data.get("title").is_some() || data.get("labels").is_some() {
+                    if state.reject_edit {
+                        return Err(vetvi_forge::ApiError::simulated(422, false).into());
+                    }
+                    if let Some(title) = data.get("title") {
+                        item["title"] = title.clone();
+                    }
+                    if let Some(labels) = data.get("labels") {
+                        item["labels"] = if let Some(s) = labels.as_str() {
+                            json!(s.split(',').collect::<Vec<_>>())
+                        } else {
+                            labels.clone()
+                        };
+                    }
+                    records.insert((issues, n), item.clone());
+                    return Ok((item, false));
+                }
                 item["state"] = if segment == "merge" {
                     anyhow::ensure!(data["sha"] == "a".repeat(40));
                     if state.delayed_merge {

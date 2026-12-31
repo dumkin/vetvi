@@ -10,6 +10,7 @@ mod feed;
 mod feedback;
 mod manage;
 mod markdown;
+mod metadata;
 
 fn control(
     id: impl Into<ElementId>,

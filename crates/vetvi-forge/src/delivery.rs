@@ -33,6 +33,7 @@ pub(crate) enum Step {
     Resolve(bool),
     Merge,
     RetryCi,
+    Reviewers,
     Open(bool),
 }
 
@@ -128,6 +129,7 @@ impl Delivery {
             Step::Changes => "Change request",
             Step::Merge => "Merge",
             Step::RetryCi => "CI retry",
+            Step::Reviewers => "Review requests",
             Step::Open(_) => "Status update",
         };
         if self.number == 0 {
@@ -445,6 +447,13 @@ impl Session {
             .context("Invalid delivery destination.")?;
         let api = t.api();
         match d.step {
+            Step::Reviewers => {
+                let people = crate::Metadata::from(&self.detail(&t)?).reviewers;
+                if matches(json!(people)) {
+                    ids.push(d.number)
+                }
+                return Ok(ids);
+            }
             Step::RetryCi => bail!(
                 "Check the new job or run attempt in Checks before clearing this receipt. No CI work was repeated."
             ),

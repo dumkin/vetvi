@@ -1,4 +1,5 @@
 use super::{GITHUB, GITLAB, account};
+mod metadata;
 use crate::Vetvi;
 use crate::inbox::{Action, Section};
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
@@ -50,6 +51,7 @@ fn keyboard_review_submits_once_and_announces_success_in_a_narrow_window(cx: &mu
 fn request_worktree_button_opens_the_requested_sha_and_preserves_the_commit_editor(
     cx: &mut TestAppContext,
 ) {
+    cx.background_executor.allow_parking();
     use crate::{profile, read};
     use std::{fs, process::Command};
     let dir = tempfile::tempdir().unwrap();
@@ -1789,6 +1791,7 @@ fn close_reopen_and_merge_use_one_confirmation_bound_to_the_current_revision(
 
 #[gpui::test]
 fn publish_then_create_preserves_both_steps_after_a_host_rejection(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
     use crate::{
         Op,
         checkout_ui::ops_support::{Fixture, git, isolated},
