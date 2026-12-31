@@ -87,13 +87,35 @@ fn settle(screen: &mut VisualTestContext) {
     screen.update(|w, cx| w.render_frame(cx));
 }
 
-fn staged(fx: &checkout::Branches, count: usize) {
+#[track_caller]
+fn staged(
+    screen: &mut VisualTestContext,
+    view: &Entity<Vetvi>,
+    fx: &checkout::Branches,
+    count: usize,
+) {
     assert_eq!(
         fx.repo.git(&["diff", "--cached", "--name-only"]),
         (0..count)
             .map(|n| format!("edits/file-{n:02}"))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n"),
+        "{}",
+        screen.update(|_, cx| {
+            let s = view.read(cx);
+            let log = s.db.diagnostics(&s.t.key).unwrap();
+            format!(
+                "Tree: {} · {}\n{}",
+                s.tree,
+                s.message,
+                log.iter()
+                    .take(3)
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        })
     );
 }
 
@@ -126,19 +148,44 @@ fn path_and_tree_bursts_retry_only_interrupted_targets(cx: &mut TestAppContext) 
         settle(&mut screen);
         burst(&mut screen, &view, 0, count);
         settle(&mut screen);
-        staged(&fx, count);
+        staged(&mut screen, &view, &fx, count);
+        screen.update(|_, cx| {
+            let s = view.read(cx);
+            let log = s.db.diagnostics(&s.t.key).unwrap();
+            let report = log.concat().join("\n");
+            assert!(!report.contains("edits/file-"));
+            let batch = log
+                .iter()
+                .find(|r| r.iter().any(|line| line.contains("Forwarded")))
+                .expect("first write and follow-up");
+            let targets: Vec<_> = batch
+                .iter()
+                .filter_map(|line| line.split_once("Window targets  "))
+                .flat_map(|(_, ids)| ids.split_whitespace())
+                .map(|pair| pair.split_once('@').unwrap().0)
+                .collect();
+            assert_eq!(targets.len(), count, "{report}");
+            assert_eq!(
+                targets
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                count,
+                "{report}"
+            );
+        });
         screen.simulate_keystrokes("shift-u");
         settle(&mut screen);
-        staged(&fx, 0);
+        staged(&mut screen, &view, &fx, 0);
         burst(&mut screen, &view, 0, 3);
         settle(&mut screen);
-        staged(&fx, 3);
+        staged(&mut screen, &view, &fx, 3);
         let lock = root.join(".git/index.lock");
         fs::write(&lock, "external writer").unwrap();
         burst(&mut screen, &view, 3, count);
         fs::write(root.join("edits/other.txt"), "external").unwrap();
         settle(&mut screen);
-        staged(&fx, 3);
+        staged(&mut screen, &view, &fx, 3);
         assert_eq!(fs::read(&lock).unwrap(), b"external writer");
         fs::remove_file(lock).unwrap();
         settle(&mut screen);
@@ -165,7 +212,7 @@ fn path_and_tree_bursts_retry_only_interrupted_targets(cx: &mut TestAppContext) 
             .center();
         screen.simulate_click(pos, Default::default());
         settle(&mut screen);
-        staged(&fx, count);
+        staged(&mut screen, &view, &fx, count);
         assert!(screen.update(|_, cx| view.read(cx).t.index_retry.is_none()));
         assert_eq!(fs::read(root.join("edits/other.txt")).unwrap(), b"external");
         assert!(screen.simulate_close());

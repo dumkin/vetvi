@@ -109,6 +109,7 @@ impl Watch {
 
     pub fn start(repo: &Repo) -> Result<(Self, Receiver<Changes>)> {
         let (tx, rx) = async_channel::bounded(1);
+        let queued = rx.clone();
         let (wake, signals) = mpsc::sync_channel(1);
         let pending = Arc::new(Pending::default());
         let owner = Self {
@@ -205,7 +206,7 @@ impl Watch {
                         }
                     }
                     let bits = pending.bits.swap(0, Ordering::AcqRel);
-                    if bits != 0 && !deliver(&tx, bits) {
+                    if bits != 0 && !deliver(&tx, &queued, bits) {
                         break;
                     }
                 }
@@ -229,12 +230,19 @@ impl Drop for Watch {
     }
 }
 
-fn deliver(tx: &Sender<Changes>, bits: u8) -> bool {
+fn deliver(tx: &Sender<Changes>, queued: &Receiver<Changes>, bits: u8) -> bool {
     match tx.try_send(Changes::from_bits(bits)) {
         Ok(()) => true,
-        // A slow consumer has one older batch waiting. Replacing it with a
-        // full invalidation preserves both scopes, even if a read just began.
-        Err(TrySendError::Full(_)) => tx.force_send(Changes::from_bits(ALL)).is_ok(),
+        Err(TrySendError::Full(mut next)) => {
+            // This worker is the only sender. If the UI already took the
+            // earlier batch it will process it, otherwise merge its exact
+            // scopes here. Two index renames (add and write-tree) must not
+            // invent a branch change and cancel queued file clicks.
+            if let Ok(previous) = queued.try_recv() {
+                next.merge(previous);
+            }
+            tx.try_send(next).is_ok()
+        }
         Err(TrySendError::Closed(_)) => false,
     }
 }
@@ -496,17 +504,20 @@ mod tests {
         assert_eq!(path_scope(&repo, &repo.index), INDEX);
         assert_eq!(path_scope(&repo, &repo.root.join(".git")), ALL);
         let (tx, rx) = async_channel::bounded(1);
-        assert!(deliver(&tx, REFS));
-        assert!(deliver(&tx, FILES));
-        assert_eq!(rx.len(), 1);
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            Changes {
-                refs: true,
-                index: true,
-                worktree: true
+        for first in 1..=ALL {
+            for second in 1..=ALL {
+                assert!(deliver(&tx, &rx, first));
+                assert!(deliver(&tx, &rx, second));
+                assert_eq!(rx.len(), 1);
+                assert_eq!(rx.try_recv().unwrap(), Changes::from_bits(first | second));
             }
-        );
+        }
+        for _ in 0..32 {
+            assert!(deliver(&tx, &rx, INDEX));
+        }
+        assert_eq!(rx.try_recv().unwrap(), Changes::from_bits(INDEX));
+        tx.close();
+        assert!(!deliver(&tx, &rx, INDEX));
     }
     #[test]
     fn recovery_writes_do_not_invalidate_the_graph_or_their_own_preflight() {
