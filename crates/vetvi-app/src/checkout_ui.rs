@@ -82,6 +82,56 @@ fn second_click_before_inspector_loads_shows_the_target_commit(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn occupied_branch_opens_its_worktree_in_the_same_group(cx: &mut TestAppContext) {
+    if !ops_support::isolated(Some(
+        "checkout_ui::occupied_branch_opens_its_worktree_in_the_same_group",
+    )) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    let mut fx = checkout::Branches::new(false).unwrap();
+    fx.edit().unwrap();
+    let sibling = tempfile::tempdir().unwrap();
+    let path = sibling.path().join("linked");
+    fx.repo
+        .git(&["worktree", "add", path.to_str().unwrap(), "topic"]);
+    let main = read::locate(fx.repo.root()).unwrap();
+    let linked = read::locate(&path).unwrap();
+    let (view, mut screen) = open(cx, &fx);
+    screen.update(|_, cx| {
+        view.read(cx)
+            .db
+            .remember(&linked.root, &profile::identity(&linked).unwrap())
+            .unwrap();
+    });
+    for ((name, tip), dest) in fx.tips.iter().zip([&linked, &main]) {
+        double_click(&mut screen, &view, name, tip, true);
+        flush_selection(&mut screen);
+        screen.update(|_, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.t.path, dest.root, "{}", s.message);
+            assert_eq!(s.t.display_branch(), Some(*name));
+            assert_eq!(s.t.display_head(), Some(tip.as_str()));
+            assert!(!s.writing() && s.menu.is_none() && !s.t.loading);
+            let group = s.strip.group(&dest.root).unwrap();
+            assert!(!group.separate);
+            assert_eq!(group.members, [main.root.clone(), linked.root.clone()]);
+            assert_eq!(
+                s.t.status.as_ref().unwrap().files.is_empty(),
+                dest == &linked
+            );
+            assert!(s.t.undo_status.as_ref().unwrap().undo.is_none());
+        });
+        fx.verify("main", &fx.tips[1].1).unwrap();
+        assert_eq!(
+            ops_support::git(&path, &["branch", "--show-current"]),
+            "topic"
+        );
+    }
+    assert!(screen.simulate_close());
+}
+
+#[gpui::test]
 #[ignore = "serial GPUI checkout benchmark with real Git"]
 fn sidebar_timings(cx: &mut TestAppContext) {
     if !ops_support::isolated(Some("checkout_ui::sidebar_timings")) {
@@ -134,10 +184,10 @@ fn double_click(
     tip: &str,
     wait_for_selection: bool,
 ) -> (Duration, Duration) {
-    let (before, position) = screen.update(|_, cx| {
+    let (before, root, position) = screen.update(|_, cx| {
         let s = view.read(cx);
         assert!(!s.preview && !s.t.loading && !s.writing(), "{}", s.message);
-        (s.t.branch(), branch_center(&s.t, name))
+        (s.t.branch(), s.t.path.clone(), branch_center(&s.t, name))
     });
     assert_ne!(before, name);
     let start = Instant::now();
@@ -175,7 +225,7 @@ fn double_click(
     if let Some(selected) = selected {
         screen.update(|_, cx| {
             let s = view.read(cx);
-            if s.t.display_head() == Some(tip) {
+            if s.t.path == root && s.t.display_head() == Some(tip) {
                 // A delayed progress event used to arrive after the writer
                 // was retired, clearing the inspector until the next timer.
                 assert_inspector(&s.t, tip);
