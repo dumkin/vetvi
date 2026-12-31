@@ -1,5 +1,7 @@
 //! Opt-in wall-clock measurements. Only the generated sandbox and its local
 //! bare remote are touched. No path argument, network dependency or account.
+#[path = "ops_support/checkout.rs"]
+mod checkout;
 mod ops_support;
 use anyhow::{Result, ensure};
 use ops_support::*;
@@ -55,47 +57,15 @@ fn checkout_timings() -> Result<()> {
         .unwrap_or(3);
     ensure!(count > 0);
     let nested = std::env::var_os("VETVI_CHECKOUT_SUBMODULE").is_some();
-    let fx = Fixture::new();
-    let root = fx.root();
-    let loc = read::locate(root)?;
-    if nested {
-        let child = Fixture::new();
-        child.commit("inside", "base", "Child");
-        fx.git(&["submodule", "add", child.root().to_str().unwrap(), "module"]);
-        fx.git(&["-C", "module", "switch", "--detach"]);
-    }
-    fs::create_dir(root.join("delta"))?;
-    fs::create_dir(root.join("edits"))?;
-    for n in 0..13 {
-        fs::write(root.join(format!("edits/{n}")), "base")?;
-    }
-    for branch in ["topic", "main"] {
-        for n in 0..5 {
-            fs::write(root.join(format!("delta/{n}")), branch)?;
-        }
-        fx.git(&["add", "delta", "edits"]);
-        fx.git(&["commit", "-m", branch]);
-        if branch == "topic" {
-            fx.git(&["branch", branch]);
-        }
-    }
-    let tips = ["topic", "main"].map(|name| (name, fx.git(&["rev-parse", name])));
+    let mut fx = checkout::Branches::new(nested)?;
+    let loc = read::locate(fx.repo.root())?;
     for case in ["clean", "carry"] {
         if case == "carry" {
-            for n in 0..13 {
-                fs::write(root.join(format!("edits/{n}")), "pending")?;
-            }
-            fx.git(&["add", "edits/0"]);
-            fs::write(root.join("edits/0"), "unstaged")?;
-            if nested {
-                fs::write(root.join("module/inside"), "child edit")?;
-            }
+            fx.edit()?;
         }
-        let changes = || fx.git(&["status", "--porcelain=v2", "--ignore-submodules=none", "-z"]);
-        let expected = changes();
-        let mut status = read::status(root)?;
+        let mut status = read::status(fx.repo.root())?;
         for run in 0..count {
-            for (name, tip) in &tips {
+            for (name, tip) in &fx.tips {
                 let op = Checkout {
                     name: name.to_string(),
                     tip: tip.clone(),
@@ -124,24 +94,8 @@ fn checkout_timings() -> Result<()> {
                     "timing,{run},{label}_tip,{:.2}",
                     verified.unwrap().as_secs_f64() * 1000.
                 );
-                ensure!(fx.git(&["rev-parse", "HEAD"]) == *tip);
-                ensure!(fx.git(&["branch", "--show-current"]) == *name);
-                fx.git(&["diff", "--quiet", "--cached", "HEAD", "--", "delta"]);
-                for n in 0..5 {
-                    ensure!(fs::read_to_string(root.join(format!("delta/{n}")))? == *name);
-                }
-                ensure!(changes() == expected);
-                if case == "carry" {
-                    ensure!(fx.git(&["show", ":edits/0"]) == "pending");
-                    for n in 0..13 {
-                        let text = if n == 0 { "unstaged" } else { "pending" };
-                        ensure!(fs::read_to_string(root.join(format!("edits/{n}")))? == text);
-                    }
-                    if nested {
-                        ensure!(fs::read(root.join("module/inside"))? == b"child edit");
-                    }
-                }
-                status = read::status(root)?;
+                fx.verify(name, tip)?;
+                status = read::status(fx.repo.root())?;
             }
         }
     }
