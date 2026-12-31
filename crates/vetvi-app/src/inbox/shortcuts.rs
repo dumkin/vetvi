@@ -38,7 +38,11 @@ impl Vetvi {
                 self.show_section(tabs[(current + step) % tabs.len()], w, cx);
             }
             "hosted.search" => {
-                if let Some(field) = &self.hub.search {
+                if let Some(field) = if self.hub.feed.visible {
+                    &self.hub.feed.input
+                } else {
+                    &self.hub.search
+                } {
                     field.read(cx).focus_handle(cx).focus(w, cx)
                 }
             }
@@ -63,6 +67,7 @@ impl Vetvi {
             }
             "navigation.back" => self.inbox_action(Action::Close, w, cx),
             "navigation.open" if kind == Kind::Request => self.show_section(Section::Files, w, cx),
+            _ if self.hub.feed.visible => return self.navigate_feed(id, w, cx),
             _ => {
                 let list = desk.list(kind);
                 let pos = list

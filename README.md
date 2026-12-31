@@ -54,6 +54,14 @@ Review the repository path, Git directory and shared directory before trusting a
 
 If the session expires, use **Sign in again**. For a permission error check project membership, token permissions and organization SSO. A private project can also return a not-found response. Check the selected remote and account before retrying. A rate limit may require waiting before another refresh.
 
+### Review inbox
+
+Choose **Review inbox** to combine the connected remotes of this repository. The star in a project's queue adds that project and account to your favorites across repositories in this profile. Aliases of the same project are combined within an account. Hover over a result to verify its host, project and account.
+
+**My turn** shows requested reviews. **Updated** tracks new and changed requests since the first load or your last visit in this window. Click the clock to mark a request **Waiting for author** until its next update. This is a local reminder. It sends no comment and changes no server state. Return from **Files** to keep your filter and position.
+
+Refresh checks the first pages of open and requested reviews. **Load more** continues each list with additional pages. Errors can leave older data visible. Hover over the warning to see which source failed and use **Retry** to reload just the affected projects.
+
 ### Optional browser sign-in
 
 For github.com and gitlab.com, **Sign in with browser** appears when Vetvi has a public OAuth client ID for that host. Vetvi shows a short device code, opens the provider's verification page and resumes in the same window after authorization. You can cancel and use the CLI or a token instead. Never share a device code. If access expires, reconnect the same account to keep working on your draft.

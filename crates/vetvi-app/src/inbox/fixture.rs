@@ -47,6 +47,7 @@ fn patches() -> Value {
 
 #[derive(Default)]
 struct Scenario {
+    limit_gitlab: bool,
     account_id: Option<u64>,
     queue_status: Option<u16>,
     allow_failed_ci: bool,
@@ -68,6 +69,12 @@ fn account(
         let path = url.path();
         let changed = changed.load(std::sync::atomic::Ordering::Relaxed);
         let segment = path.rsplit('/').next().unwrap();
+        if provider == Provider::GitLab
+            && segment == "merge_requests"
+            && scenario.lock().unwrap().limit_gitlab
+        {
+            return Err(vetvi_forge::ApiError::simulated(429, true).into());
+        }
         if method == "GET"
             && matches!(segment, "pulls" | "merge_requests" | "issues")
             && let Some(status) = scenario.lock().unwrap().queue_status
@@ -104,6 +111,7 @@ fn account(
         };
         for item in &mut cards {
             if changed && !issues && item["number"] == 102 {
+                item["updated_at"] = json!("2026-12-29T18:53:01Z");
                 item["head"]["sha"] = json!("d".repeat(40));
                 item["diff_refs"]["head_sha"] = json!("d".repeat(40));
             }

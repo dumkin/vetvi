@@ -6,6 +6,126 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn review_inbox_deduplicates_aliases_and_returns_to_the_filtered_queue(cx: &mut TestAppContext) {
+    use crate::inbox::Group;
+    let mut ui = Screen::new(cx, 1250.);
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.t.hosts.push(
+                Remote::parse("upstream", &format!("https://{GITHUB}/team/atlas.git")).unwrap(),
+            );
+            s.t.hosts.push(
+                Remote::parse("public", "https://github.com/example/no-account.git").unwrap(),
+            );
+            s.refresh_sources(w, cx);
+        })
+    });
+    ui.flush();
+    ui.click("all-reviews");
+    ui.read(|s| {
+        let f = &s.hub.feed;
+        assert_eq!(f.sources.len(), 2);
+        assert_eq!(f.rows.len(), 6);
+        assert_eq!(
+            f.rows
+                .iter()
+                .filter(|e| e.item.ticket.number() == 102)
+                .count(),
+            2
+        );
+        assert!(f.failures().is_empty());
+    });
+    let hit = ui.cx.debug_bounds("feed-wait-0").unwrap();
+    let row = ui.cx.debug_bounds("feed-pick-0").unwrap();
+    ui.click("feed-wait-0");
+    ui.read(|s| {
+        assert_eq!(
+            s.hub.feed.rows.iter().filter(|e| e.waiting).count(),
+            1,
+            "{hit:?}, {row:?}"
+        )
+    });
+
+    ui.click("feed-filter-3");
+    ui.read(|s| assert_eq!(s.hub.feed.listed.len(), 1));
+    ui.changed.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.click("feed-refresh");
+    ui.click("feed-filter-2");
+    ui.read(|s| assert_eq!(s.hub.feed.listed.len(), 2));
+    ui.press(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    });
+    ui.cx.simulate_input("cached");
+    ui.press("enter");
+    ui.flush();
+    ui.press("enter");
+    ui.flush();
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().section, Section::Files));
+    ui.press("escape");
+    ui.flush();
+    ui.read(|s| {
+        let f = &s.hub.feed;
+        assert_eq!(f.group, Group::Updated);
+        assert_eq!(f.query, "cached");
+        assert_eq!(f.rows.iter().filter(|r| r.unread).count(), 1);
+        assert!(f.selected.is_some());
+    });
+    assert!(ui.cx.debug_bounds("feed-filter-1").is_some());
+    ui.click("feed-project");
+    ui.click("favorite-review-source");
+    ui.read(|s| assert!(s.hub.feed.favorite(&s.active_source().unwrap().space)));
+    ui.click("back-to-repository");
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.t.hosts.clear();
+            s.refresh_sources(w, cx);
+            cx.notify();
+        })
+    });
+    ui.flush();
+    ui.click("all-reviews");
+    ui.read(|s| {
+        assert_eq!(s.hub.feed.sources.len(), 1);
+        assert_eq!(s.hub.feed.rows.len(), 3);
+    });
+}
+
+#[gpui::test]
+fn review_inbox_keeps_another_host_live_through_a_rate_limit(cx: &mut TestAppContext) {
+    let mut ui = Screen::with_scenario(
+        cx,
+        980.,
+        super::Scenario {
+            limit_gitlab: true,
+            ..Default::default()
+        },
+    );
+    ui.click("all-reviews");
+    ui.read(|s| {
+        let f = &s.hub.feed;
+        assert!(!f.loading());
+        assert_eq!(f.failures().len(), 1);
+        assert_eq!(f.rows.len(), 3);
+        assert!(
+            f.rows
+                .iter()
+                .all(|row| row.item.ticket.provider() == Provider::GitHub)
+        );
+    });
+    ui.click("feed-pick-0");
+    ui.click("review-section-1");
+    ui.click("back-to-review");
+    ui.scenario.lock().unwrap().limit_gitlab = false;
+    ui.click("retry-inbox");
+    ui.read(|s| {
+        assert_eq!(s.hub.feed.rows.len(), 6);
+        assert!(s.hub.feed.failures().is_empty());
+    });
+}
+
+#[gpui::test]
 fn cancel_browser_login_rejects_a_late_token_and_never_saves_the_display_code(
     cx: &mut TestAppContext,
 ) {

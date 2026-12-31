@@ -5,7 +5,9 @@ use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
 mod creation;
 pub use creation::{Compose, Form};
+mod feed;
 mod feedback;
+pub use feed::{Feed, FeedAction, Group};
 mod files;
 #[cfg(all(test, any(debug_assertions, windows)))]
 mod fixture;
@@ -105,6 +107,7 @@ pub struct Hub {
     link: Option<Source>,
     destination: Option<(Ticket, Section)>,
     pub sources: Vec<Source>,
+    pub feed: Feed,
     pub desks: HashMap<Space, Desk>,
     pub shown: Option<Kind>,
     pub search: Option<Entity<InputState>>,
@@ -323,6 +326,7 @@ impl Desk {
 
 #[derive(Clone)]
 pub enum Action {
+    Feed(FeedAction),
     Delivery(DeliveryAction),
     Compose(Compose),
     Manage(Manage),
@@ -429,7 +433,12 @@ impl Vetvi {
         {
             return self.review_file_key(event, w, cx);
         }
-        if let Some(input) = &self.hub.search
+        let field = if self.hub.feed.visible {
+            &self.hub.feed.input
+        } else {
+            &self.hub.search
+        };
+        if let Some(input) = field
             && input.read(cx).focus_handle(cx).is_focused(w)
         {
             if input.read(cx).is_composing() {
@@ -437,6 +446,10 @@ impl Vetvi {
             }
             match key {
                 "escape" => self.focus.focus(w, cx),
+                "enter" if !event.is_held && self.hub.feed.visible => {
+                    self.focus.focus(w, cx);
+                    self.navigate_feed("navigation.first", w, cx);
+                }
                 "enter" if !event.is_held => self.search_inbox(w, cx),
                 _ => return false,
             }
@@ -494,6 +507,7 @@ impl Vetvi {
         // Remote metadata and commit history finish in either order. A warm
         // graph does not invalidate the separately verified remote list.
         if self.t.key.is_empty() || !self.db.trusted(&self.t.path, &self.t.key) {
+            self.hub.feed = Feed::default();
             self.hub.sources.clear();
             self.hub.link = None;
             self.hub.destination = None;
@@ -502,14 +516,15 @@ impl Vetvi {
         }
         let preference = self.db.get(&format!("hosted-source/{}", self.t.key));
         let sources = sources(&self.t.hosts, &self.accounts, &preference);
+        self.hub.feed.sync(&sources, &self.accounts, &self.db);
         let same_repo = self.hub.repo == self.t.key;
         let previous = self.active_source().map(|s| s.space.clone());
-        let lost_link = self
-            .hub
-            .link
-            .as_ref()
-            .is_some_and(|s| s.space.account.is_some() && !sources.contains(s));
+        let lost_link = self.hub.link.as_ref().is_some_and(|s| {
+            s.space.account.is_some() && !sources.contains(s) && !self.hub.feed.sources.contains(s)
+        });
         if !same_repo || lost_link {
+            self.hub.feed.visible = false;
+            self.hub.feed.jobs.clear();
             if let Some(reading) = self.hosted_item_mut() {
                 reading.confirm = None;
             }
@@ -749,6 +764,9 @@ impl Vetvi {
                             return;
                         }
                         let summary = detail.summary.clone();
+                        if reload != Reload::Poll {
+                            s.hub.feed.viewed(&space, &summary);
+                        }
                         let edition = Edition {
                             ticket: summary.ticket.clone(),
                             account: space.account,
@@ -804,6 +822,8 @@ impl Vetvi {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hub.feed.visible = false;
+        self.hub.feed.jobs.clear();
         self.hub.active_form = None;
         let Some(desk) = self.desk() else {
             self.manage_integrations(w, cx);
@@ -889,6 +909,7 @@ impl Vetvi {
             self.hub.active_form = None;
         }
         match action {
+            Action::Feed(a) => self.feed_action(a, w, cx),
             Action::Connect => {
                 if let Some(source) = self.active_source() {
                     let server = source.space.project.server();
@@ -959,6 +980,8 @@ impl Vetvi {
             }
             Action::Local => self.compare_hosted_locally(w, cx),
             Action::Close => {
+                self.hub.feed.visible = false;
+                self.hub.feed.jobs.clear();
                 self.hub.poll = None;
                 self.hub.warm = None;
                 self.hub.link = None;
@@ -1078,6 +1101,12 @@ impl Vetvi {
             Action::More => {
                 if let Some(kind) = self.inbox_kind() {
                     self.request_queue(kind, true, true, w, cx);
+                }
+            }
+            Action::Refresh if self.hub.feed.visible => {
+                self.feed_action(FeedAction::Reload, w, cx);
+                if let Some(r) = self.hosted_item() {
+                    self.read_ticket(r.ticket.clone(), Reload::Refresh, w, cx);
                 }
             }
             Action::Refresh => {

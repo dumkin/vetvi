@@ -391,6 +391,9 @@ impl Vetvi {
 
     pub fn hosted_item(&self) -> Option<&Reading> {
         let kind = self.inbox_kind()?;
+        if self.hub.feed.visible && self.hub.feed.selected.is_none() {
+            return None;
+        }
         self.desk()?
             .reading
             .as_ref()

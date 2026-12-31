@@ -514,6 +514,14 @@ impl Vetvi {
             cx.notify();
             return;
         }
+        if self
+            .hub
+            .feed
+            .remove_favorites(&account.server, account.id, &self.db)
+            .is_err()
+        {
+            self.message = "Could not update favorite projects.".into();
+        }
         self.accounts.status = format!(
             "Disconnected @{} from {}.",
             account.login,

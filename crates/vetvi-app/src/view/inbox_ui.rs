@@ -5,6 +5,7 @@ use vetvi_forge::{Kind, Provider, Scope, State, Summary};
 mod activity;
 mod changes;
 mod creation;
+mod feed;
 mod feedback;
 mod manage;
 mod markdown;
@@ -141,11 +142,14 @@ fn queue_row(
 impl Vetvi {
     pub(super) fn review_sidebar(&self, c: Paint, cx: &Context<Self>) -> Div {
         let (Some(source), Some(desk)) = (self.active_source(), self.desk()) else {
-            return div()
+            return col()
                 .flex_shrink_0()
                 .border_t_1()
                 .border_color(rgb(c.edge))
                 .px_1()
+                .when(!self.hub.feed.sources.is_empty(), |v| {
+                    v.child(self.feed_button(c, cx))
+                })
                 .child(
                     control(
                         "setup-reviews",
@@ -205,6 +209,9 @@ impl Vetvi {
                     .text_color(rgb(c.link)),
                 ),
         );
+        if !self.hub.feed.sources.is_empty() {
+            section = section.child(self.feed_button(c, cx));
+        }
         for kind in [Kind::Request, Kind::Issue] {
             let queue = desk.list(kind);
             let title = provider.plural(kind);
@@ -415,11 +422,25 @@ impl Vetvi {
                 .overflow_hidden()
                 .child(if let Some(r) = files {
                     changes::tree(r, sidebar, c, cx)
+                } else if self.hub.feed.visible {
+                    self.feed_view(sidebar, c, cx)
                 } else {
                     self.queue_view(source, desk, kind, sidebar, c, cx)
                 })
                 .child(if let Some(form) = form {
                     creation::editor(source, kind, form, width - sidebar, c, cx)
+                } else if self.hub.feed.visible && self.hub.feed.selected.is_none() {
+                    col()
+                        .items_center()
+                        .justify_center()
+                        .flex_1()
+                        .gap_2()
+                        .child(icon("git-pull-request"))
+                        .child("Select a review")
+                        .child(
+                            txt("Across connected remotes and favorite projects")
+                                .text_color(rgb(c.muted)),
+                        )
                 } else {
                     col()
                         .flex_1()
@@ -479,8 +500,14 @@ impl Vetvi {
                     control("reload-inbox", Do::Refresh, "Refresh", c, cx)
                         .child(icon("refresh-cw")),
                 )
+                .when(source.login.is_some(), |v| {
+                    v.child(self.favorite_button(source, c, cx))
+                })
                 .child(tool("settings-2", "", "Integrations", c, cx)),
         );
+        if !self.hub.feed.sources.is_empty() {
+            nav = nav.child(self.feed_button(c, cx));
+        }
         let identity = source
             .login
             .as_ref()
