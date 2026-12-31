@@ -112,6 +112,7 @@ impl Vetvi {
             }
             if paper.editor.is_some() {
                 return panel.child(editor(
+                    self,
                     paper,
                     self.hosted_item().unwrap(),
                     login,
@@ -219,6 +220,7 @@ impl Vetvi {
 }
 
 fn editor(
+    app: &Vetvi,
     p: &Paper,
     reading: &Reading,
     login: &str,
@@ -232,6 +234,10 @@ fn editor(
     let Some(editor) = &p.editor else {
         return div();
     };
+    let shortcut = app
+        .shortcuts
+        .map
+        .first("Save line or submit feedback", app.hints.scope);
     let id = editor.id;
     let provider = d.summary.ticket.provider();
     let summary = editor.target == Target::Review;
@@ -483,6 +489,7 @@ fn editor(
                 .text_color(rgb(c.muted))
                 .child(name)
                 .tooltip(move |w, cx| Tooltip::new(reason).build(w, cx))
+                .a11y_disabled(true)
         };
         footer = footer.child(disabled(label));
         if inline {
@@ -499,6 +506,7 @@ fn editor(
                     c,
                     cx,
                 )
+                .when_some(shortcut, |v, key| v.aria_keyshortcuts(key))
                 .child(save),
             );
     } else {
@@ -518,6 +526,7 @@ fn editor(
         };
         footer = footer.child(
             primary("publish-feedback", Op::Post(id), submit.clone(), c, cx)
+                .when_some(shortcut, |v, key| v.aria_keyshortcuts(key))
                 .child(icon("send"))
                 .child(submit),
         );

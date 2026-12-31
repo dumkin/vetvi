@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 mod checkout;
 #[path = "../../vetvi-git/tests/ops_support/mod.rs"]
 mod ops_support;
+pub(crate) mod reader;
 mod staging;
 
 #[gpui::test]
@@ -158,9 +159,18 @@ fn keyboard_undo_and_redo_restore_the_branch_and_keep_partial_edits(cx: &mut Tes
     let mut fx = checkout::Branches::new(false).unwrap();
     fx.edit().unwrap();
     let (view, mut screen) = open(cx, &fx);
+    screen.simulate_accessibility_activation();
     let (name, tip) = &fx.tips[0];
     double_click(&mut screen, &view, name, tip, true);
     fx.verify(name, tip).unwrap();
+    let snapshot = reader::tree(&mut screen);
+    assert!(snapshot["nodes"].as_object().unwrap().values().any(|node| {
+        let a = &node["aria"];
+        a["label"] == "Undo"
+            && a["keyboard_shortcut"]
+                .as_str()
+                .is_some_and(|key| key.ends_with('Z'))
+    }));
     let keys = if cfg!(target_os = "macos") {
         ["cmd-z", "cmd-shift-z"]
     } else {

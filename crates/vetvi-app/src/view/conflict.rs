@@ -92,6 +92,23 @@ impl Vetvi {
                         Some(
                             line()
                                 .id((id, i))
+                                .when(c.reader && local, |v| {
+                                    let description = match chosen {
+                                        Some(n) => {
+                                            format!("Selected as line {} in the result", n + 1)
+                                        }
+                                        None => "Select to add this line to the result".to_owned(),
+                                    };
+                                    v.role(Role::CheckBox)
+                                        .aria_toggled(chosen.is_some().into())
+                                        .aria_label(format!(
+                                            "{title}, line {}: {}",
+                                            i + 1,
+                                            text.chars().take(240).collect::<String>()
+                                        ))
+                                        .aria_description(description)
+                                        .accessibility_id(format!("conflict.source.{side}.{i}"))
+                                })
                                 .gap_1()
                                 .h(px(23.))
                                 .min_w_full()
@@ -210,6 +227,13 @@ impl Vetvi {
                 )
                 .child(result)
         };
+        let command = |label, name| self.key_hint(btn(label, name, c, cx), label, name, cx);
+        let perform = |label, name| self.key_hint(call(label, name, c, cx), label, name, cx);
+        let accept = |title, name, summary: &'static str| {
+            command(title, name)
+                .aria_label(summary)
+                .aria_description(format!("Conflict {} of {}", editor.index + 1, editor.count))
+        };
         let mut view = col()
             .gap_2()
             .child(
@@ -221,6 +245,9 @@ impl Vetvi {
                         v.child(
                             button("previous-block", Action::MoveBlock(-1), c, cx)
                                 .aria_label("Previous conflict")
+                                .map(|v| {
+                                    self.key_hint(v, "Previous conflict", "Previous conflict", cx)
+                                })
                                 .child(icon("chevron-up")),
                         )
                         .child(
@@ -235,6 +262,7 @@ impl Vetvi {
                         .child(
                             button("next-block", Action::MoveBlock(1), c, cx)
                                 .aria_label("Next conflict")
+                                .map(|v| self.key_hint(v, "Next conflict", "Next conflict", cx))
                                 .child(icon("chevron-down")),
                         )
                     })
@@ -249,16 +277,15 @@ impl Vetvi {
                         v.child(txt(status).text_color(rgb(c.gold)))
                     })
                     .child(
-                        btn(
+                        command(
                             if editor.base {
                                 "Hide base"
                             } else {
                                 "Show base"
                             },
                             "Toggle base",
-                            c,
-                            cx,
                         )
+                        .aria_toggled(editor.base.into())
                         .when(editor.base, |v| {
                             v.bg(rgb(tint(c.panel, c.gold, 16))).text_color(rgb(c.gold))
                         }),
@@ -282,17 +309,36 @@ impl Vetvi {
                 .child(history)
                 .when(editor.count > 0, |v| {
                     v.child(txt("Accept").text_color(rgb(c.muted)))
-                        .child(btn("Ours", "Accept current", c, cx).text_color(rgb(c.link)))
-                        .child(btn("Theirs", "Accept incoming", c, cx).text_color(rgb(c.green)))
-                        .child(btn("Both", "Accept both", c, cx))
-                        .child(btn("Reverse", "Accept incoming first", c, cx))
+                        .child(
+                            accept("Ours", "Accept current", "Accept ours, the current side")
+                                .text_color(rgb(c.link)),
+                        )
+                        .child(
+                            accept(
+                                "Theirs",
+                                "Accept incoming",
+                                "Accept theirs, the incoming side",
+                            )
+                            .text_color(rgb(c.green)),
+                        )
+                        .child(accept("Both", "Accept both", "Accept both, ours first"))
+                        .child(accept(
+                            "Reverse",
+                            "Accept incoming first",
+                            "Accept both, theirs first",
+                        ))
                         .when(editor.base && editor.local(0), |v| {
-                            v.child(btn("Base", "Accept base", c, cx).text_color(rgb(c.gold)))
+                            v.child(
+                                accept("Base", "Accept base", "Accept the common ancestor")
+                                    .text_color(rgb(c.gold)),
+                            )
                         })
                         .child(fill())
                         .when(!editor.picked.is_empty(), |v| {
                             v.child(txt(editor.picked.len().to_string()).text_color(rgb(c.accent)))
-                                .child(call("Use lines", "Accept selected lines", c, cx))
+                                .child(perform("Use lines", "Accept selected lines").aria_label(
+                                    format!("Use {} selected lines in order", editor.picked.len()),
+                                ))
                         })
                         .when(editor.picked.is_empty() && wide, |v| {
                             v.child(
@@ -348,11 +394,11 @@ impl Vetvi {
                         v.child(call(label, "Use working file", c, cx))
                     })
                     .when(editor.dirty && !editor.resolved(), |v| {
-                        v.child(call("Save progress", "Save resolution", c, cx))
+                        v.child(perform("Save progress", "Save resolution"))
                     })
                     .when(editor.dirty && editor.resolved(), |v| {
-                        v.child(btn("Save progress", "Save resolution", c, cx))
-                            .child(call("Save & stage", "Save and stage", c, cx))
+                        v.child(command("Save progress", "Save resolution"))
+                            .child(perform("Save & stage", "Save and stage"))
                     }),
             )
             .when(editor.saving.is_some(), |v| {

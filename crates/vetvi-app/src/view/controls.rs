@@ -279,6 +279,10 @@ pub(super) fn button_base(
         .debug_selector(|| id.to_string())
         .id(id)
         .role(Role::Button)
+        .map(|v| match &a {
+            Action::Run(name) => v.aria_label(*name),
+            _ => v,
+        })
         .cursor_pointer()
         .rounded(px(4.))
         .gap(px(6.))

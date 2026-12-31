@@ -12,6 +12,17 @@ cargo test --workspace --locked
 
 The optional Git LFS and SSH signing cases use local file transport and a disposable key pair. With `git-lfs` and `ssh-keygen` available, run `cargo test --locked -p vetvi-git --test ops_special -- --include-ignored`. To inspect keyboard defaults or validate a custom file without opening the application, see [Keyboard shortcuts](shortcuts.md).
 
+## Keyboard and screen reader checks
+
+Run `cargo test --locked -p vetvi-app -- checkout_ui::reader checkout_ui::keyboard_undo inbox::fixture::headless::keyboard_review` to exercise real GPUI windows in memory. The tests inspect the accessibility tree sent to the adapter, including selection, shortcut labels, conflict sides and one status message per frame. They do not measure speech output.
+
+For a Windows pass, turn on Narrator and repeat at 125%, 150% and 200% in a disposable checkout. Record the Windows version, scaling, window size and the words spoken.
+
+1. Press W, Alt+3 and Page Down. Resize the window. Check that focus, the selected path and the visible range stay together. Press S, then U on the staged file. Check the section and file name. With a second writer holding the index, check that one error is announced and Details is still reachable.
+2. Switch to another local branch. Inspect the Undo button, press Ctrl+Z, check the target and confirm. Verify the original branch and edits.
+3. In a conflicted merge, open the file with R. Check the source line names and selection order, toggle the base with Alt+B and use Alt+1 to accept the current side. Read the result before pressing Ctrl+Enter.
+4. In a test project, open a review, select a changed line, write a comment and save it as a draft. Finish the review with R. Verify the submission shortcut, the disabled reason when applicable, one success announcement and focus after Escape. Use a mock service or a project where test comments are authorized.
+
 ## Disposable repositories
 
 ```sh

@@ -27,7 +27,7 @@ impl Vetvi {
         } else {
             format!("{op} in progress")
         };
-        let mut actions = line().gap_1();
+        let mut actions = line().id("operation-actions").gap_1();
         if ready && count > 0 {
             actions = actions.child(
                 btn("Resolve", "Resolve conflict", c, cx)
@@ -341,6 +341,7 @@ impl Vetvi {
             line().id(label).role(Role::Button)
         }
         .aria_label(label)
+        .when(enabled, |v| self.key_hint(v, label, label, cx))
         .when(c.reader, |v| {
             v.accessibility_id(if staged {
                 "inspector.unstage-all"
@@ -555,6 +556,9 @@ impl Vetvi {
                 bar = bar.child(
                     button(command, Action::Run(command), c, cx)
                         .aria_label(label.clone())
+                        .map(|v| {
+                            self.key_hint(v, if grouped { action } else { single }, command, cx)
+                        })
                         .aria_description(if action == "Stage" {
                             "From Unstaged to Staged"
                         } else {
@@ -567,7 +571,8 @@ impl Vetvi {
                 );
             }
             if t.item().is_some_and(|item| item.conflict) && !grouped {
-                bar = bar.child(btn("Resolve conflict", "Resolve conflict", c, cx));
+                let command = "Resolve conflict";
+                bar = bar.child(self.key_hint(btn(command, command, c, cx), command, command, cx));
             }
         }
         bar.when(!t.files.is_empty(), |v| {

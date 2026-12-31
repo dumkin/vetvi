@@ -23,6 +23,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile.workspace = true
 gpui = "=0.3.0"
+# Match GPUI's accessibility adapter for live status announcements.
+accesskit = "=0.24.1"
 gpui-kit = "=1.1.0"
 two-face = "0.5.3"
 regex = "1"

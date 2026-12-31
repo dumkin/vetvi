@@ -1,3 +1,4 @@
+mod accessibility;
 mod authors;
 mod changes;
 mod confirmation;
@@ -2134,7 +2135,7 @@ impl Render for Vetvi {
         }
         self.drain_changes(w, cx);
         self.trace_checkout_frame(cx);
-        if self.hints.shown {
+        if self.hints.shown || w.is_a11y_active() {
             self.hints.scope = self.shortcut_scope(w, cx);
             self.hints.placed.get_mut().clear();
         }
@@ -2149,6 +2150,7 @@ impl Render for Vetvi {
             .track_focus(&self.focus)
             .role(Role::Application)
             .aria_label("Vetvi")
+            .when(c.reader, |v| self.announce_result(v))
             .relative()
             .bg(rgb(c.bg))
             .text_size(px(self.font))
@@ -2556,6 +2558,8 @@ impl Render for Vetvi {
                         v.child(
                             button("undo-recent", Action::Run(action), c, cx)
                                 .aria_label(action)
+                                .aria_description(notice.label.clone())
+                                .map(|v| self.key_hint(v, action, action, cx))
                                 .when(c.reader, |v| v.accessibility_id("status.restore"))
                                 .h(px(22.))
                                 .text_color(rgb(c.accent))

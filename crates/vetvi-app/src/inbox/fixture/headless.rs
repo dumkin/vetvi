@@ -6,6 +6,47 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn keyboard_review_submits_once_and_announces_success_in_a_narrow_window(cx: &mut TestAppContext) {
+    use crate::checkout_ui::reader::tree;
+    let mut ui = Screen::new(cx, 1060.);
+    ui.cx.simulate_scale_factor_change(2.);
+    ui.click("review-open-0");
+    ui.press("home enter home down down down down r");
+    ui.cx.simulate_input("Looks good to me.");
+    let snapshot = tree(&mut ui.cx);
+    assert!(
+        snapshot["nodes"].as_object().unwrap().values().any(|node| {
+            let a = &node["aria"];
+            a["role"] == "Button"
+                && a["keyboard_shortcut"]
+                    .as_str()
+                    .is_some_and(|key| key.ends_with("Enter"))
+        }),
+        "Submit key is not exposed"
+    );
+    ui.press(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    ui.flush();
+    let success = ui.read(|s| s.paper().unwrap().success.clone().unwrap());
+    let snapshot = tree(&mut ui.cx);
+    assert_eq!(
+        snapshot["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|n| n["aria"]["role"] == "Status" && n["aria"]["label"] == success)
+            .count(),
+        1
+    );
+    assert_eq!(ui.scenario.lock().unwrap().writes.len(), 1);
+    ui.press("escape");
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().section, Section::Overview));
+}
+
+#[gpui::test]
 fn request_worktree_button_opens_the_requested_sha_and_preserves_the_commit_editor(
     cx: &mut TestAppContext,
 ) {
