@@ -934,9 +934,9 @@ fn parse_log(bytes: &[u8]) -> Result<Vec<ReflogEntry>> {
     Ok(result)
 }
 pub fn stashes(root: &Path) -> Result<Vec<Stash>> {
-    // Stash list launches a second Git process to walk this reflog. The
-    // loose ref is only a hint. Let Git read the entries and handle packed
-    // refs, other layouts and a stash cleared during the query normally.
+    // Stash list launches a second Git process to walk this reflog. Use
+    // the shared log as a hint even after pack-refs. Let Git handle other
+    // layouts and a stash cleared during the query normally.
     let format = [
         "--format=%gd%x00%H%x00%gs",
         "-z",
@@ -944,7 +944,7 @@ pub fn stashes(root: &Path) -> Result<Vec<Stash>> {
         "--no-patch",
     ];
     let list = || git(root, ["stash", "list"].into_iter().chain(format));
-    let bytes = if root.join(".git/refs/stash").is_file() {
+    let bytes = if locate(root).is_ok_and(|loc| loc.common_dir.join("logs/refs/stash").is_file()) {
         git(
             root,
             ["log", "-g"]

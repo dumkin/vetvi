@@ -777,6 +777,12 @@ fn linked_worktree_detached_head_stash_and_reflog() {
     assert!(repo.head.is_some() && repo.branch.is_none());
     assert_eq!(repo.common_dir, discover(root).unwrap().common_dir);
     assert_ne!(repo.git_dir, repo.common_dir);
+    run(root, &["pack-refs", "--all", "--prune"]);
+    let linked = stashes(&tree).unwrap();
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].oid, st[0].oid);
+    assert_eq!(linked[0].name, st[0].name);
+    assert_eq!(linked[0].subject, st[0].subject);
 }
 
 #[test]
