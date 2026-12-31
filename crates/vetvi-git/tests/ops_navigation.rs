@@ -4,6 +4,66 @@ use ops_support::*;
 use vetvi_git::ops::{Operation::*, *};
 
 #[test]
+fn request_checkout_is_bound_to_the_remote_revision_and_preserves_dirty_trees() -> Result<()> {
+    if !isolated(Some(
+        "request_checkout_is_bound_to_the_remote_revision_and_preserves_dirty_trees",
+    )) {
+        return Ok(());
+    }
+    for head in [RequestHead::Pull(7), RequestHead::Merge(8)] {
+        let origin = Fixture::new();
+        origin.commit("code", "review", "from a fork");
+        let oid = origin.git(&["rev-parse", "HEAD"]);
+        origin.git(&["update-ref", &head.reference(), &oid]);
+        let repo = Fixture::new();
+        repo.commit("main", "base", "initial");
+        repo.git(&[
+            "remote",
+            "add",
+            "origin",
+            &origin.root().to_str().unwrap().replace('\\', "/"),
+        ]);
+        std::fs::write(repo.root().join("main"), "staged")?;
+        repo.git(&["add", "main"]);
+        std::fs::write(repo.root().join("main"), "unstaged")?;
+        let index = repo.root().join(".git/index");
+        let snapshot = std::fs::read(&index)?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("checkout");
+        let open = |id: &str, approved: bool| {
+            request_worktree(repo.root(), "origin", |_| approved, head, id, &path)
+        };
+        assert!(open(&oid, false).is_err());
+        let err = open(&"1".repeat(40), true).err().unwrap().to_string();
+        assert!(err.contains("request head changed"), "{err}");
+        assert!(!path.exists());
+        let result = open(&oid, true)?;
+        assert!(result.created);
+        assert_eq!(result.location.root, path.canonicalize()?);
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), oid);
+        assert_eq!(git(&path, &["branch", "--show-current"]), "");
+        assert!(!repo.root().join(".git/FETCH_HEAD").exists());
+        assert!(repo.git(&["branch", "-r"]).is_empty());
+        git(&path, &["switch", "-c", "occupied"]);
+        std::fs::write(path.join("code"), "keep this work")?;
+        let again = open(&oid, true)?;
+        assert!(!again.created);
+        assert_eq!(again.location.root, result.location.root);
+        assert_eq!(
+            std::fs::read_to_string(path.join("code"))?,
+            "keep this work"
+        );
+        assert!(plan(repo.root(), RemoveWorktree(path)).is_err());
+        assert_eq!(std::fs::read(index)?, snapshot);
+        assert_eq!(
+            std::fs::read_to_string(repo.root().join("main"))?,
+            "unstaged"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn detached_worktree_needs_a_reachable_tip_for_removal() -> Result<()> {
     if !isolated(Some("detached_worktree_needs_a_reachable_tip_for_removal")) {
         return Ok(());

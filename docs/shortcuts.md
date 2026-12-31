@@ -51,6 +51,8 @@ In a line editor **Ctrl+Enter** adds the comment to this review locally. Only **
 
 Use **Settings → Keyboard** or the `hosted` group in `keymap.json` to change review commands. File navigation and clipboard shortcuts share the `diff` group with local review.
 
+Choose **Open in worktree** on a request to reuse its exact commit or create a detached sibling working copy. Check the remote, source project, and full commit ID on the card. If the commit is missing, this button fetches the [GitHub pull request ref](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/checking-out-pull-requests-locally) or [GitLab merge request ref](https://docs.gitlab.com/user/project/merge_requests/merge_request_troubleshooting/) from the target project. A later push leaves the previous copy intact. After a merge, **Review cleanup** offers removal only after checking ownership, local changes, and commit reachability.
+
 ## Browse and review
 
 - **Ctrl+P** groups recent worktrees by their open repository tab. Search by folder, full path or a known branch name. Hover over a short path to see the full path.

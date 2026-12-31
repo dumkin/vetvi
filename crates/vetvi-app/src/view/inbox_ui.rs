@@ -4,6 +4,7 @@ use crate::inbox::{AccessIssue, Action as Do, Desk, Queue, Reading, Source};
 use vetvi_forge::{Kind, Provider, Scope, State, Summary};
 mod activity;
 mod changes;
+mod checkout;
 mod creation;
 mod feed;
 mod feedback;
@@ -856,6 +857,9 @@ impl Vetvi {
             }
             overview = overview
                 .child(facts)
+                .when(detail.revision.is_some(), |v| {
+                    v.child(self.request_copy_panel(reading, detail, c, cx))
+                })
                 .when(source.login.is_some() && item.state != State::Merged, |v| {
                     v.child(self.item_controls(reading, detail, source, c, cx))
                 });

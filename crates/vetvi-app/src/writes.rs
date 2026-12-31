@@ -169,6 +169,28 @@ impl Vetvi {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.write_task_then(
+            operation,
+            checkout,
+            move |loc| run(loc).map(|a| (a, ())),
+            |_, _, _, _, _| {},
+            w,
+            cx,
+        );
+    }
+
+    /// Return typed follow-up data without putting a path or other private
+    /// application state into the activity message. Changing tabs must never
+    /// let a late result steal focus.
+    pub fn write_task_then<T: Send + 'static>(
+        &mut self,
+        operation: Op,
+        checkout: Option<async_channel::Receiver<String>>,
+        run: impl FnOnce(Option<read::Location>) -> Result<(ops::Attempt, T)> + Send + 'static,
+        after: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let generation = self.seq;
         let ui = self.ui_seq;
         if operation.index_only() {
@@ -258,7 +280,10 @@ impl Vetvi {
                     s.checkout_progress(generation, branch, tip.clone(), cx);
                 });
             }
-            let result = work.await;
+            let (result, follow_up) = match work.await {
+                Ok((result, data)) => (Ok(result), Some(data)),
+                Err(e) => (Err(e), None),
+            };
             if operation.index_only() {
                 if let Ok(ops::Attempt::Applied(_, Some(update))) = &result {
                     trace_load_time("index_written", Some(update.written_at));
@@ -328,6 +353,7 @@ impl Vetvi {
                     Err(e) => (Err(e), None),
                 };
                 let logged = log.is_some_and(|id| s.db.log_end(id, result.is_ok()).is_ok());
+                let here = active && ui == s.ui_seq;
                 if active {
                     s.finish_write(operation, result, update, &mut job.trace, w, cx);
                     s.db.record_diagnostic(&job.key, &job.trace.record);
@@ -341,6 +367,9 @@ impl Vetvi {
                 } else {
                     s.db.record_diagnostic(&job.key, &job.trace.record);
                     s.detached_result(job, result, logged, w, cx);
+                }
+                if let Some(data) = follow_up {
+                    after(s, data, here, w, cx);
                 }
                 s.start_fetches(w, cx);
                 cx.notify();

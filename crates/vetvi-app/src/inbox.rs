@@ -3,6 +3,7 @@
 use super::*;
 use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
+mod checkout;
 mod creation;
 pub use creation::{Compose, Form};
 mod feed;
@@ -350,6 +351,9 @@ pub enum Action {
     Browser(Ticket),
     BrowserFiles(Ticket),
     Local,
+    CopyHead(String),
+    Worktree(Box<Edition>),
+    CleanWorktree(Box<Edition>, PathBuf, String),
     Show(Section),
     NextSectionPage,
     ToggleSystem,
@@ -984,6 +988,11 @@ impl Vetvi {
                 }
             }
             Action::Local => self.compare_hosted_locally(w, cx),
+            Action::CopyHead(oid) => self.action(crate::Action::Copy(oid), w, cx),
+            Action::Worktree(key) => self.open_request_tree(*key, w, cx),
+            Action::CleanWorktree(key, path, oid) => {
+                self.clean_request_tree(*key, path, oid, w, cx)
+            }
             Action::Close => {
                 self.hub.feed.visible = false;
                 self.hub.feed.jobs.clear();

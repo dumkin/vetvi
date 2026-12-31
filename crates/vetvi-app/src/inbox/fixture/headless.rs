@@ -6,6 +6,91 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn request_worktree_button_opens_the_requested_sha_and_preserves_the_commit_editor(
+    cx: &mut TestAppContext,
+) {
+    use crate::{profile, read};
+    use std::{fs, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("primary");
+    fs::create_dir(&root).unwrap();
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new(vetvi_git::git_path());
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                cmd.env_remove(key);
+            }
+        }
+        let out = cmd
+            .current_dir(&root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", dir.path().join("unused"))
+            .args([
+                "-c",
+                "user.name=Review",
+                "-c",
+                "user.email=review@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "fixture {}", args[0]);
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-qm", "initial"]);
+    let oid = read::resolve(&root, "HEAD").unwrap();
+    git(&["commit", "--allow-empty", "-qm", "second"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@hub.example.test:team/atlas.git",
+    ]);
+    fs::write(root.join("draft.txt"), "staged").unwrap();
+    git(&["add", "draft.txt"]);
+    fs::write(root.join("draft.txt"), "working").unwrap();
+    let loc = read::locate(&root).unwrap();
+    let index = fs::read(loc.git_dir.join("index")).unwrap();
+    let mut ui = Screen::new(cx, 1200.);
+    ui.click("review-open-0");
+    let draft = ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.t.path = loc.root.clone();
+            s.t.key = profile::identity(&loc).unwrap();
+            s.hub.repo = s.t.key.clone();
+            s.db.remember(&s.t.path, &s.t.key).unwrap();
+            s.t.repo = Some(read::discover(&root).unwrap());
+            s.bind_draft(w, cx);
+            s.draft
+                .update(cx, |v, cx| v.set_value("Do not lose my message", w, cx));
+            let d = s.hosted_item_mut().unwrap().detail.as_mut().unwrap();
+            d.revision.as_mut().unwrap().head = oid.clone();
+            d.source_project = "fork/atlas".into();
+            d.summary.source = "feature/review".into();
+            cx.notify();
+            s.draft_key.clone().unwrap()
+        })
+    });
+    ui.flush();
+    ui.click("request-worktree");
+    ui.read(|s| {
+        assert_ne!(s.t.path, loc.root, "{}", s.message);
+        assert_eq!(read::resolve(&s.t.path, "HEAD").unwrap(), oid);
+        assert_eq!(
+            s.unsaved_drafts.read(&s.db, &draft).unwrap(),
+            "Do not lose my message"
+        );
+        assert!(s.inbox_kind().is_none());
+    });
+    assert_eq!(fs::read(loc.git_dir.join("index")).unwrap(), index);
+    assert_eq!(fs::read(root.join("draft.txt")).unwrap(), b"working");
+}
+
+#[gpui::test]
 fn local_note_requires_a_destination_and_keeps_the_original_after_revision_changes(
     cx: &mut TestAppContext,
 ) {
