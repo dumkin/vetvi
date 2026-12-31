@@ -31,7 +31,7 @@ pub struct Inline {
 }
 
 impl Inline {
-    fn github(&self) -> Value {
+    pub(crate) fn github(&self) -> Value {
         let a = &self.anchor;
         let mut note = json!({
             "path": a.new_path, "body": self.body, "line": a.new.or(a.old),
@@ -44,7 +44,7 @@ impl Inline {
         note
     }
 
-    fn gitlab(&self, revision: &Revision) -> Value {
+    pub(crate) fn gitlab(&self, revision: &Revision) -> Value {
         let a = &self.anchor;
         let mut position = json!({
             "position_type": "text", "base_sha": revision.base,
@@ -95,7 +95,7 @@ pub struct Receipt {
     pub error: Option<String>,
 }
 
-fn message(body: &str) -> Result<()> {
+pub(crate) fn message(body: &str) -> Result<()> {
     ensure!(!body.trim().is_empty(), "Write a comment first.");
     ensure!(
         !body.contains('\0') && body.len() <= 65_536,

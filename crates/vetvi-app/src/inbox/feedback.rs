@@ -58,6 +58,7 @@ pub struct Paper {
     pub(super) contexts: HashMap<Anchor, vetvi_forge::NoteContext>,
     pub review: Draft,
     pub editor: Option<Editor>,
+    pub server: Option<CloudPanel>,
     pub scratch: HashMap<Target, String>,
     pub pending: Option<u64>,
     pub error: Option<String>,
@@ -348,12 +349,9 @@ impl Vetvi {
             return;
         }
         let stale = self.hosted_item().is_some_and(Reading::changed_revision);
-        if self
-            .hub
-            .papers
-            .get(&key)
-            .is_some_and(|p| p.pending.is_some())
-        {
+        if self.hub.papers.get(&key).is_some_and(|p| {
+            p.pending.is_some() || p.server.is_some() && !matches!(action, Feedback::Dismiss)
+        }) {
             return;
         }
         if let Feedback::Begin(Target::Inline(anchor)) = &action {

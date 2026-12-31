@@ -1,4 +1,5 @@
 use super::*;
+mod cloud;
 use crate::inbox::{Feedback as Op, Paper, Target};
 use vetvi_forge::{Detail, Verdict};
 
@@ -110,6 +111,9 @@ impl Vetvi {
                         ),
                 );
             }
+            if let Some(view) = &paper.server {
+                return panel.child(cloud::server(self, view, paper, login, c, cx));
+            }
             if paper.editor.is_some() {
                 return panel.child(editor(
                     self,
@@ -197,6 +201,21 @@ impl Vetvi {
             .child("Comment"),
         );
         if d.revision.is_some() && d.summary.state.open() {
+            let drafts = control(
+                "host-drafts",
+                Do::Cloud(crate::inbox::Cloud::Open),
+                "Read private drafts on the host",
+                c,
+                cx,
+            )
+            .child(icon("cloud"))
+            .child("Server drafts")
+            .text_color(rgb(c.link));
+            if width < 670. || paper.is_some_and(|p| !p.scratch.is_empty()) {
+                panel = panel.child(line().child(drafts))
+            } else {
+                actions = actions.child(drafts)
+            }
             let count = paper.map_or(0, |p| p.review.comments.len());
             let title = if count > 0 {
                 format!("Finish review · {count}")

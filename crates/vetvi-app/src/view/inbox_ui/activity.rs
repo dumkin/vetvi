@@ -467,6 +467,26 @@ pub(super) fn thread_card(
             .h(px(39.))
             .border_t_1()
             .border_color(rgb(c.edge));
+        if thread.notes.iter().any(|n| n.has_suggestions) {
+            let gh = address.ticket().provider() == vetvi_forge::Provider::GitHub;
+            let title = if gh {
+                "View on GitHub"
+            } else {
+                "Review suggestion"
+            };
+            footer = footer.child(
+                control(
+                    ("review-suggestion", i),
+                    Do::Cloud(crate::inbox::Cloud::Suggestions(address.clone())),
+                    title,
+                    c,
+                    cx,
+                )
+                .text_color(rgb(c.link))
+                .child(icon("code"))
+                .child(title),
+            );
+        }
         if thread.can_reply {
             footer = footer.child(
                 control(

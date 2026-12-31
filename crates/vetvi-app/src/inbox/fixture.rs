@@ -62,6 +62,8 @@ struct Scenario {
     drop_response: usize,
     writes: Vec<String>,
     discussions: Vec<Value>,
+    server_notes: Vec<Value>,
+    suggestion: bool,
 }
 
 fn account(
@@ -162,6 +164,15 @@ fn account(
                 cards.insert(0, item.clone());
             }
         }
+        if matches!(segment, "events" | "publish" | "apply") && method != "GET" {
+            let mut scenario = scenario.lock().unwrap();
+            scenario.writes.push(segment.into());
+            if segment == "apply" {
+                return Ok((json!({"id":42,"applied":true}), false));
+            }
+            scenario.server_notes.clear();
+            return Ok((json!({"id":72,"state":"COMMENTED"}), false));
+        }
         if let Some(data) = &payload {
             let mut state = scenario.lock().unwrap();
             if method != "GET"
@@ -203,6 +214,24 @@ fn account(
                 };
                 records.insert((false, 102), item);
                 return Ok((json!({"data":{"update":{"errors":[]}}}), false));
+            }
+            if method == "POST"
+                && (segment == "draft_notes" || segment == "reviews" && data.get("event").is_none())
+            {
+                let mut note = data.clone();
+                note["id"] = json!(72);
+                note["user"] = json!({"id":51,"login":"casey"});
+                note["author_id"] = json!(51);
+                note["state"] = json!("PENDING");
+                if let Some(comments) = note["comments"].as_array_mut() {
+                    for c in comments {
+                        c["user"] = json!({"id":51});
+                        c["pull_request_review_id"] = json!(72);
+                    }
+                }
+                state.server_notes.push(note.clone());
+                anyhow::ensure!(!lose, "Lost acknowledgment.");
+                return Ok((note, false));
             }
             if segment == "discussions" && method == "POST" {
                 let mut note = data.clone();
@@ -292,11 +321,23 @@ fn account(
                 false,
             ));
         }
-        let note = json!({"id":17,"node_id":"N1","body":"Could we also cover a failed refresh?",
+        let mut note = json!({"id":17,"node_id":"N1","body":"Could we also cover a failed refresh?",
            "user":{"login":"river"},"author":{"username":"river"},"path":"src/cache.rs","side":"RIGHT","line":19,
            "created_at":"2026-12-28T10:17:30Z","resolvable":true,"resolved":false,
            "position":{"new_path":"src/cache.rs","new_line":19}});
+        if scenario.lock().unwrap().suggestion {
+            note["position"]["head_sha"] = json!("a".repeat(40));
+            note["suggestions"] = json!([{"id":42,"appliable":true,"applied":false,"from_line":19,"to_line":19,"from_content":"self.entries.get(id)","to_content":"self.lookup(id)"}]);
+        }
         let data = match segment {
+            "thread" => json!({"id":"thread","notes":[note]}),
+            "comments" if path.contains("/reviews/72/") => {
+                scenario.lock().unwrap().server_notes[0]["comments"].clone()
+            }
+            "draft_notes" | "reviews" if method == "GET" => {
+                json!(scenario.lock().unwrap().server_notes)
+            }
+
             "user" => {
                 if let Some(id) = scenario.lock().unwrap().account_id {
                     json!({"login":"other","id":id})

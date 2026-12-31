@@ -34,6 +34,9 @@ pub(crate) enum Step {
     Merge,
     RetryCi,
     Reviewers,
+    PrivateDraft,
+    PublishDraft,
+    ApplySuggestion,
     Open(bool),
 }
 
@@ -130,6 +133,9 @@ impl Delivery {
             Step::Merge => "Merge",
             Step::RetryCi => "CI retry",
             Step::Reviewers => "Review requests",
+            Step::PrivateDraft => "Private server draft",
+            Step::PublishDraft => "Publish draft",
+            Step::ApplySuggestion => "Apply suggestion",
             Step::Open(_) => "Status update",
         };
         if self.number == 0 {
@@ -361,7 +367,7 @@ impl Session {
         }
         result
     }
-    fn delivery_page(&self, endpoint: &str) -> Result<Vec<Value>> {
+    pub(crate) fn delivery_page(&self, endpoint: &str) -> Result<Vec<Value>> {
         let mut all = Vec::new();
         for page in 1..=5 {
             let sep = if endpoint.contains('?') { '&' } else { '?' };
@@ -447,6 +453,20 @@ impl Session {
             .context("Invalid delivery destination.")?;
         let api = t.api();
         match d.step {
+            Step::ApplySuggestion => bail!(
+                "Check the discussion and latest commit on GitLab before clearing this receipt."
+            ),
+            Step::PrivateDraft => {
+                return Ok(self
+                    .server_drafts(&t)?
+                    .into_iter()
+                    .filter(|draft| matches(draft.signature()))
+                    .map(|draft| draft.id)
+                    .collect());
+            }
+            Step::PublishDraft => bail!(
+                "Check the published comments and remaining drafts on the host. Nothing was resent."
+            ),
             Step::Reviewers => {
                 let people = crate::Metadata::from(&self.detail(&t)?).reviewers;
                 if matches(json!(people)) {

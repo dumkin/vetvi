@@ -16,6 +16,7 @@ pub struct Note {
     pub body: String,
     pub event: &'static str,
     pub system: bool,
+    pub has_suggestions: bool,
 }
 
 impl Note {
@@ -32,6 +33,12 @@ impl Note {
             body: display(&value["body"], 32768),
             event,
             system: value["system"] == true,
+            has_suggestions: value["suggestions"]
+                .as_array()
+                .is_some_and(|s| !s.is_empty())
+                || value["body"]
+                    .as_str()
+                    .is_some_and(|b| b.contains("```suggestion")),
         }
     }
 }

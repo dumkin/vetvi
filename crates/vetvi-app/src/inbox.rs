@@ -4,6 +4,8 @@ use super::*;
 use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
 mod checkout;
+mod collaboration;
+pub use collaboration::{Cloud, CloudPanel, CloudView};
 mod jobs;
 pub use jobs::{CiAction, JobPanel};
 mod creation;
@@ -370,6 +372,7 @@ pub enum Action {
     CommitPage(usize),
     Files(FileAction),
     Feedback(Feedback),
+    Cloud(Cloud),
 }
 
 impl Vetvi {
@@ -440,6 +443,13 @@ impl Vetvi {
         {
             self.manage_item(Manage::Cancel(panel.id), w, cx);
             return true;
+        }
+        if self.paper().is_some_and(|p| p.server.is_some()) {
+            if key == "escape" {
+                self.cloud_action(Cloud::Close, w, cx);
+                return true;
+            }
+            return false;
         }
         if let Some(consumed) = self.feedback_key(event, w, cx) {
             return consumed;
@@ -914,6 +924,7 @@ impl Vetvi {
                 | Action::Select(_)
                 | Action::Scope(_)
                 | Action::Feedback(_)
+                | Action::Cloud(_)
                 | Action::Compose(_)
         ) && let Some(r) = self.hosted_item_mut()
         {
@@ -950,6 +961,7 @@ impl Vetvi {
             Action::Manage(op) => self.manage_item(op, w, cx),
             Action::Metadata(op) => self.edit_metadata(op, w, cx),
             Action::Open(kind) => self.open_inbox(kind, w, cx),
+            Action::Cloud(action) => self.cloud_action(action, w, cx),
             Action::Feedback(action) => self.feedback_action(action, w, cx),
             Action::Files(action) => self.review_file_action(action, w, cx),
             Action::Show(tab) => self.show_section(tab, w, cx),

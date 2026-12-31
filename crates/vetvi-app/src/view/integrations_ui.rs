@@ -293,7 +293,7 @@ impl Vetvi {
                                     .text_color(rgb(c.muted))
                                     .cursor_pointer()
                                     .child(if removing {
-                                        "Delete drafts and disconnect"
+                                        "Delete local drafts and disconnect"
                                     } else {
                                         "Disconnect"
                                     })
@@ -307,7 +307,7 @@ impl Vetvi {
                 if removing {
                     let n = self.hub.account_drafts(&a.server, a.id, cx);
                     card=card.child(col().gap_1()
-                        .child(div().text_color(rgb(c.gold)).child(format!("Disconnecting @{} on {} removes saved drafts, viewed files and open drafts ({n}) from Vetvi. Posted comments stay on the host.",a.login,a.server.host())))
+                        .child(div().text_color(rgb(c.gold)).child(format!("Disconnecting @{} on {} removes saved drafts, viewed files and open drafts ({n}) from Vetvi. Private server drafts and posted comments stay on the host.",a.login,a.server.host())))
                         .child(line().id(("keep-account",index)).debug_selector(move||format!("keep-account-{index}")).cursor_pointer().role(Role::Button)
                             .child("Keep account").text_color(rgb(c.link)).on_click(cx.listener(|s,_,_,cx|{s.accounts.removing=None;cx.notify();}))));
                 }

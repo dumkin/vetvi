@@ -9,6 +9,7 @@ use std::{
 };
 
 mod checks;
+mod collaboration;
 mod delivery;
 mod discussion;
 mod files;

@@ -89,6 +89,14 @@ Choose **Open in worktree** on a request to reuse its exact commit or create a d
 
 Open **Checks → Inspect** on a failed or canceled job to see the revision, time, failed step or stage, and a short diagnostic excerpt. The viewer retains only diagnostic words and codes from a bounded sample. Open the host for the full log. Vetvi does not save raw logs. Each retry button starts the work indicated by its label and can consume CI minutes. GitHub can rerun a [job with its dependents](https://docs.github.com/en/rest/actions/workflow-jobs), [failed jobs or an entire workflow](https://docs.github.com/en/rest/actions/workflow-runs). GitLab supports a [single job](https://docs.gitlab.com/api/jobs/) or [failed and canceled pipeline jobs](https://docs.gitlab.com/api/pipelines/). The host enforces final access. Check the new attempt after submission, especially if a response was lost.
 
+### Private server drafts and suggestions
+
+**Server drafts** reads the signed-in user's pending review or draft notes. Use **Save privately** to transfer the queued lines and the unsent review summary to [GitHub](https://docs.github.com/en/rest/pulls/reviews) or [GitLab](https://docs.gitlab.com/api/draft_notes/). Vetvi removes the transferred text from the local queue only after comparing the saved copy. A verdict, an unfinished edit, and a standalone reply are never included. Open the same request on another device and select **Server drafts** to check the text and revision. General GitLab notes have no line or commit binding.
+
+**Post as comment** publishes the displayed pending review on GitHub or one selected draft on GitLab. It does not approve the request. If a draft changed, refresh the preview. Manage existing or outdated drafts on the host. Disconnecting the account removes local data and leaves the host's drafts intact.
+
+On a GitLab discussion, **Review suggestion** shows the original and replacement code. **Apply on GitLab** creates a commit on the request's source branch. Vetvi rechecks the revision, permissions and [suggestion](https://docs.gitlab.com/api/suggestions/) before committing. GitLab makes the final access decision. For a GitHub suggestion, **View on GitHub** opens the original discussion.
+
 ## Browse and review
 
 - **Ctrl+P** groups recent worktrees by their open repository tab. Search by folder, full path or a known branch name. Hover over a short path to see the full path.

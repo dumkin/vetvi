@@ -9,6 +9,8 @@ mod device;
 pub use delivery::{Delivery, DeliveryStore};
 pub use device::DeviceLogin;
 mod discussion;
+mod drafts;
+pub use drafts::{DraftLine, ServerDraft};
 mod files;
 mod lifecycle;
 mod metadata;
@@ -16,6 +18,8 @@ pub use metadata::{EditRights, Metadata};
 mod project;
 mod queue;
 mod review;
+mod suggestions;
+pub use suggestions::Suggestion;
 #[cfg(test)]
 mod tests;
 pub use queue::{Detail, Page, Query, Revision, Scope, State, Summary};

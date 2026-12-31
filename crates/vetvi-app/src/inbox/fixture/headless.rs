@@ -1,4 +1,5 @@
 use super::{GITHUB, GITLAB, account};
+mod collaboration;
 mod metadata;
 use crate::Vetvi;
 use crate::inbox::{Action, Section};
