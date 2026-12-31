@@ -14,6 +14,16 @@ pub struct Diff {
     pub pairs: Vec<(Option<usize>, Option<usize>)>,
     pub hunks: Vec<usize>,
     pub split_hunks: Vec<usize>,
+    replacements: Vec<Replacement>,
+}
+
+/// Unified line indices. Insertions, deletions and one-line replacements
+/// already have constant-time controls and need no extra storage.
+#[derive(Clone, Debug)]
+struct Replacement {
+    start: usize,
+    middle: usize,
+    end: usize,
 }
 /// First old and new line numbers of a unified hunk, including zero starts
 /// for an empty side. Combined merge hunks have a different header.
@@ -25,6 +35,14 @@ pub fn hunk_start(line: &str) -> Option<(usize, usize)> {
 }
 /// Align adjacent deletion and addition runs without re-parsing or renumbering a patch.
 pub fn align<T>(lines: &[T], kind: impl Fn(&T) -> char) -> Vec<(Option<usize>, Option<usize>)> {
+    align_with(lines, kind, |_| {})
+}
+
+fn align_with<T>(
+    lines: &[T],
+    kind: impl Fn(&T) -> char,
+    mut replacement: impl FnMut(Replacement),
+) -> Vec<(Option<usize>, Option<usize>)> {
     let mut pairs = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
@@ -37,6 +55,13 @@ pub fn align<T>(lines: &[T], kind: impl Fn(&T) -> char) -> Vec<(Option<usize>, O
                 let mid = i;
                 while i < lines.len() && kind(&lines[i]) == '+' {
                     i += 1
+                }
+                if mid > begin && i > mid && i - begin > 2 {
+                    replacement(Replacement {
+                        start: begin,
+                        middle: mid,
+                        end: i,
+                    });
                 }
                 for off in 0..(mid - begin).max(i - mid) {
                     pairs.push((
@@ -93,7 +118,11 @@ impl Diff {
             }
             d.lines.push(row);
         }
-        d.pairs = align(&d.lines, |line| line.kind);
+        d.pairs = align_with(
+            &d.lines,
+            |line| line.kind,
+            |block| d.replacements.push(block),
+        );
         d.split_hunks = d
             .pairs
             .iter()
@@ -102,6 +131,23 @@ impl Diff {
             .collect();
         d
     }
+    /// Resolve either side of a replacement to the same original hunk
+    /// offsets without walking the whole block for each visible gutter.
+    pub fn replacement_block(&self, line: usize) -> Option<(usize, std::ops::Range<usize>, usize)> {
+        let pos = self.replacements.partition_point(|b| b.end <= line);
+        let block = self.replacements.get(pos)?;
+        if line < block.start {
+            return None;
+        }
+        let first = self.lines.get(block.start)?;
+        let last = self.lines.get(block.end - 1)?;
+        Some((
+            first.hunk,
+            first.offset..last.offset + 1,
+            block.middle - block.start,
+        ))
+    }
+
     pub fn row(&self, split: bool, i: usize, right: bool) -> Option<&Line> {
         let index = if split {
             let (a, b) = *self.pairs.get(i)?;
@@ -129,6 +175,42 @@ impl Diff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacement_index_matches_whole_edits_on_either_side_of_context_and_hunks() {
+        for old in 0..=5 {
+            for new in 0..=5 {
+                let patch = format!(
+                    "@@ -1,2 +1 @@\n-x\n-y\n+z\n@@ -6,{} +5,{} @@\n same\n{}{} tail\n-a\n+b\n+c\n",
+                    old + 3,
+                    new + 4,
+                    "-old\n".repeat(old),
+                    "+new\n".repeat(new)
+                );
+                let d = Diff::parse(&patch);
+                assert_eq!(d.pairs, align(&d.lines, |l| l.kind));
+                assert_eq!(d.replacement_block(0), None);
+                for i in 1..4 {
+                    assert_eq!(d.replacement_block(i), Some((0, 1..4, 2)));
+                }
+                let end = 6 + old + new;
+                for i in [4, 5, end, d.lines.len(), usize::MAX] {
+                    assert_eq!(d.replacement_block(i), None);
+                }
+                for i in 6..end {
+                    let expected =
+                        (old > 0 && new > 0 && old + new > 2).then_some((1, 2..old + new + 2, old));
+                    assert_eq!(d.replacement_block(i), expected);
+                }
+                for i in end + 1..end + 4 {
+                    assert_eq!(
+                        d.replacement_block(i),
+                        Some((1, old + new + 3..old + new + 6, 1))
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn unified_coordinates_work_without_a_file_header() {
         assert_eq!(hunk_start("@@ -0,0 +1,42 @@"), Some((0, 1)));

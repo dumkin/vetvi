@@ -23,34 +23,7 @@ pub(crate) fn block(
     row: usize,
     right: bool,
 ) -> Option<(usize, Range<usize>, usize)> {
-    let i = index(diff, split, row, right)?;
-    let lines = &diff.lines;
-    let hunk = lines.get(i)?.hunk;
-    let edit = |line: &Line| line.hunk == hunk && matches!(line.kind, '-' | '+');
-    if !edit(&lines[i]) {
-        return None;
-    }
-    let mut start = i;
-    let mut end = i + 1;
-    while start > 0 && edit(&lines[start - 1]) {
-        start -= 1;
-    }
-    while end < lines.len() && edit(&lines[end]) {
-        end += 1;
-    }
-    let deleted = lines[start..end]
-        .iter()
-        .take_while(|line| line.kind == '-')
-        .count();
-    let count = end - start;
-    if deleted == 0 || deleted == count || count == 2 {
-        return None;
-    }
-    Some((
-        hunk,
-        lines[start].offset..lines[end - 1].offset + 1,
-        deleted,
-    ))
+    diff.replacement_block(index(diff, split, row, right)?)
 }
 
 pub(crate) fn replacement(
@@ -621,6 +594,22 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn asymmetric_replacements_have_no_controls_in_split_padding() {
+        let d = Diff::parse("@@ -1,4 +1,4 @@\n-a\n-b\n+c\n same\n-d\n+e\n+f\n");
+        for i in 1..=3 {
+            assert_eq!(block(&d, false, i, false), Some((0, 1..4, 2)));
+        }
+        assert_eq!(block(&d, true, 2, false), Some((0, 1..4, 2)));
+        assert_eq!(block(&d, true, 2, true), None);
+        assert_eq!(block(&d, true, 3, true), None);
+        assert_eq!(block(&d, true, 5, true), Some((0, 5..8, 1)));
+        assert_eq!(block(&d, true, 5, false), None);
+        let single = Diff::parse("@@ -1 +1 @@\n-a\n+b\n");
+        assert_eq!(replacement(&single, true, 1, true), Some((0, [1, 2])));
+        assert_eq!(block(&single, true, 1, true), None);
+    }
+
     #[test]
     fn partial_selection_matches_copy_not_the_opposite_column_or_entire_hunk() {
         let d = Diff::parse(
