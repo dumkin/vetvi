@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn relocation_requires_one_exact_original_context_even_for_a_rename() -> Result<()> {
+    let (script, session, project) = Script::session(Provider::GitHub);
+    let ticket = project.ticket(Kind::Request, 17).unwrap();
+    let patch = "@@ -1,2 +1,3 @@\n before\n+check();\n after";
+    let shifted = patch.replace("-1,2 +1,3", "-7,2 +8,3");
+    script.reply(json!([
+        {"filename":"old","patch":patch},
+        {"filename":"renamed","previous_filename":"old","status":"renamed","patch":shifted},
+        {"filename":"old","patch":patch.replace("before","different")},
+        {"filename":"old","patch":patch.replace("check","test")},
+        {"filename":"old","patch":format!("{patch}\n{shifted}")},
+        {"filename":"other","patch":patch},
+        {"filename":"old","status":"removed","patch":patch},
+        {"filename":"old","patch":patch.replace(" after"," after\n+truncated")}
+    ]));
+    script.reply(detail(Provider::GitHub));
+    let files: Vec<_> = session
+        .files(&ticket, &revision(Provider::GitHub), 1)?
+        .items
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+    let note = files[0].note_context(&files[0].anchor(2).unwrap()).unwrap();
+    assert_eq!(note.resolve(&files[1..2]).unwrap().label(), "renamed:9");
+    assert_eq!(files[1].renamed_from(), Some(files[0].path_id()));
+    let range = files[0]
+        .note_context(&files[0].range_anchor(1..3).unwrap())
+        .unwrap();
+    assert_eq!(range.resolve(&files[1..2]).unwrap().line_count(), 2);
+    for i in 2..files.len() {
+        assert!(note.resolve(&files[i..=i]).is_none(), "case {i}");
+    }
+    assert!(note.resolve(&[]).is_none());
+    assert!(note.resolve(&files[0..2]).is_none());
+    assert!(NoteContext::capture("old", 0, 1, |_| Some(('+', "check();", false))).is_none());
+    Ok(())
+}
+
 const DIFF: &str = "@@ -5,2 +5,3 @@ foo\n context\n-old\n+new\n+more\n\\ No newline at end of file\n@@ -10 +11 @@\n-a\n+b";
 
 #[test]

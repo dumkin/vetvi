@@ -21,6 +21,6 @@ pub use review::{Inline, Receipt, Review, Verdict};
 pub use checks::{Check, Checks, Commit, Pipeline};
 pub use client::{ApiError, Session, Token, User};
 pub use discussion::{Conversation, Location, Note, Thread, ThreadRef};
-pub use files::{Anchor, Change, File, Line};
+pub use files::{Anchor, Change, File, Line, NoteContext};
 pub use lifecycle::{Creation, MergeMethod, MergeResult, ProjectInfo};
 pub use project::{Kind, Project, Provider, Remote, Server, Ticket};

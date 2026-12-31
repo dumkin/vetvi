@@ -88,6 +88,10 @@ Use **Settings → Keyboard** or the `hosted` group in `keymap.json` to change r
 
 ### Read multiple files without leaving the diff
 
+Use **Add local note** (**Alt+N**) on a code line in a single or continuous diff, even before there is a pull or merge request. **Review notes** (**Alt+Shift+N**) lists notes for this working copy. They live only in the current window. Copy or delete them before closing.
+
+In the hosted **Files** view, **Since last review** filters changed and unavailable patches. **Review notes** also lists earlier line drafts on this request for the active account. After loading all pages, choose a note and its proposed destination to open a draft. Vetvi requires one exact match, including neighboring lines and the original path or an explicit rename. The original stays available if the line moved, disappeared, or has multiple matches. Posting is a separate action.
+
 Click **Review all** above the files, choose **Continuous review** from a file's context menu, or press **Alt+A**. When the inspector is hidden, the button appears in the diff header. The list follows the active review filter and keeps staged and unstaged changes separate. Each heading shows the path and available line counts. Collapse a file with its chevron. Binary files and large patches have a short preview.
 
 - Scroll or use the arrow keys to read across file boundaries. Select a file in the inspector to jump directly to it. **N** and **P** step to the next and previous file from either the inspector or the diff.

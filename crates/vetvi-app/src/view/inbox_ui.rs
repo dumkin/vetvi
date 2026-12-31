@@ -22,6 +22,7 @@ fn control(
     let owner = cx.weak_entity();
     let key = match &action {
         Do::Refresh => Some("Refresh"),
+        Do::Note(crate::inbox::NoteOp::List) => Some("Review notes"),
         Do::Show(Section::Overview) => Some("Review overview"),
         Do::Show(Section::Files) => Some("Review changed files"),
         Do::Show(Section::Commits) => Some("Review commits"),

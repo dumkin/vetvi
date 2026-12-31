@@ -74,6 +74,22 @@ impl Vetvi {
                     );
                 }
             }
+            if width > 480. {
+                head = head.child(tool(
+                    "message-square",
+                    if width > 850. { "Note" } else { "" },
+                    "Add local note",
+                    c,
+                    cx,
+                ));
+                if self.local_note_count() > 0 {
+                    head = head.child(
+                        tool("list", "", "Review notes", c, cx)
+                            .child(self.local_note_count().to_string())
+                            .text_color(rgb(c.link)),
+                    );
+                }
+            }
             head = head.child(
                 tool("search", "", "Find in patch", c, cx).when(t.reader.find.is_some(), |v| {
                     v.bg(rgb(c.select)).text_color(rgb(c.link))

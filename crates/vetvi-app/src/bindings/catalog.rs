@@ -520,6 +520,8 @@ pub const CATALOG: &[Command] = &[
     command("diff.language", "Syntax highlighting", PATCH, "alt+l"),
     command("diff.wrap", "Word wrap", PATCH, "alt+z"),
     command("diff.file", "File view", PATCH, "f"),
+    command("diff.note", "Add local note", PATCH, "alt+n"),
+    command("diff.notes", "Review notes", REPO | HOSTED_FILES, "alt+shift+n"),
     command("diff.more", "Expand context", PATCH, "alt+c"),
     command("diff.less", "Collapse context", PATCH, "alt+shift+c"),
     command("diff.spaces", "Toggle whitespace", PATCH, "i"),

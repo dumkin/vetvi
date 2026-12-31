@@ -17,6 +17,7 @@ impl Vetvi {
         };
         let section = self.hosted_item().map(|r| r.section).unwrap_or_default();
         match id {
+            "diff.notes" => self.note_action(NoteOp::List, w, cx),
             "workspace.refresh" => self.inbox_action(Action::Refresh, w, cx),
             "hosted.overview" => self.show_section(Section::Overview, w, cx),
             "hosted.files" => self.show_section(Section::Files, w, cx),

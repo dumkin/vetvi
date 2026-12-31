@@ -467,6 +467,7 @@ impl Vetvi {
         }
         if text || review.is_some_and(|list| list.can_select() && !t.stale) {
             commands.extend(["Copy selected text", "Select all code", "Copy patch lines"]);
+            commands.extend(["Add local note", "Review notes"]);
         }
         if folder.is_none() && !multiple {
             commands.extend([

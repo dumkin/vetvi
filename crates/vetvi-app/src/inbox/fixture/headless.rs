@@ -6,6 +6,124 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn local_note_requires_a_destination_and_keeps_the_original_after_revision_changes(
+    cx: &mut TestAppContext,
+) {
+    use crate::inbox::Target;
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut ui = Screen::new(cx, 1440.);
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            let text = super::patches()[0]["patch"].as_str().unwrap().to_owned();
+            let path = "src/cache.rs";
+            s.t.files.push(crate::FileItem {
+                path: path.into(),
+                status: 'M',
+                mode: None,
+                index: 0,
+                conflict: false,
+                collision: false,
+            });
+            s.t.patch_file = Some(crate::read::Change {
+                path: path.into(),
+                raw_path: path.as_bytes().into(),
+                original_path: None,
+                raw_original_path: None,
+                status: 'M',
+                old_mode: "100644".into(),
+                new_mode: "100644".into(),
+                old_oid: "1".repeat(40),
+                new_oid: "2".repeat(40),
+            });
+            s.t.diff = std::sync::Arc::new(crate::Diff::parse(&text));
+            s.t.patch = Some(crate::read::Patch {
+                bytes: text.as_bytes().into(),
+                text,
+                binary: false,
+                truncated: false,
+                additions: 2,
+                deletions: 1,
+                invalid_utf8: false,
+                filters_disabled: false,
+            });
+            s.t.viewing = true;
+            s.t.focus = crate::Focus::Diff;
+            s.t.cursor = 4;
+            s.split = false;
+            s.ignore = false;
+            s.run("Add local note", w, cx);
+        })
+    });
+    ui.flush();
+    ui.cx.simulate_input("Handle expired entries.");
+    // simulate_input emits key downs only. Release the letter before
+    // using it in a later shortcut.
+    ui.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("n").unwrap(),
+    });
+    ui.press("enter");
+    ui.flush();
+    assert_eq!(ui.read(|s| s.local_note_count()), 1);
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.t.viewing = false;
+            cx.notify();
+        })
+    });
+    ui.flush();
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.click("review-notes");
+    ui.press("enter");
+    ui.flush();
+    ui.read(|s| assert!(s.options[0].0.starts_with("Draft on"), "{}", s.options[0].0));
+    ui.press("enter");
+    ui.flush();
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert!(matches!(
+            p.editor.as_ref().unwrap().target,
+            Target::Inline(_)
+        ));
+        assert!(p.review.comments.is_empty());
+    });
+    ui.click("save-line");
+    ui.changed.store(true, Relaxed);
+    ui.click("reread-review");
+    ui.click("load-latest");
+    ui.cx.update(|w, cx| {
+        let s = ui.app.read(cx);
+        assert!(
+            s.hosted_item().is_some_and(|r| r.section == Section::Files),
+            "not files"
+        );
+        let scope = s.shortcut_scope(w, cx);
+        assert!(
+            s.shortcuts.map.first("Review notes", scope).is_some(),
+            "scope={scope}"
+        );
+        assert!(s.focus.is_focused(w), "Missing focus after refresh");
+    });
+    ui.press("alt-shift-n");
+    ui.flush();
+    ui.read(|s| assert_eq!(s.options.len(), 2));
+    ui.press("enter enter");
+    ui.flush();
+    ui.click("save-line");
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert_eq!(p.review.comments.len(), 1);
+        assert_eq!(p.review.comments[0].body, "Handle expired entries.");
+        assert_eq!(s.local_note_count(), 1);
+    });
+    ui.click("review-notes");
+    ui.press("enter");
+    ui.flush();
+    ui.read(|s| assert!(s.options[0].0.starts_with("No unique")));
+    assert!(ui.scenario.lock().unwrap().writes.is_empty());
+}
+
+#[gpui::test]
 fn review_inbox_deduplicates_aliases_and_returns_to_the_filtered_queue(cx: &mut TestAppContext) {
     use crate::inbox::Group;
     let mut ui = Screen::new(cx, 1250.);

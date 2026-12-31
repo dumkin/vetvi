@@ -123,6 +123,26 @@ impl Vetvi {
         }
         if let Some(key) = self.edition() {
             let n = self.earlier_notes(&key, cx);
+            if self
+                .hosted_item()
+                .is_some_and(|r| r.section == Section::Files)
+                && (n > 0 || self.local_note_count() > 0)
+            {
+                panel = panel.child(
+                    line().child(
+                        control(
+                            "review-notes",
+                            Do::Note(crate::inbox::NoteOp::List),
+                            "Read local notes or draft on an exact match",
+                            c,
+                            cx,
+                        )
+                        .child(icon("message-square"))
+                        .child("Review notes")
+                        .text_color(rgb(c.link)),
+                    ),
+                );
+            }
             if n > 0 {
                 panel = panel.child(
                     line()

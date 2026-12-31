@@ -343,6 +343,7 @@ impl Vetvi {
         }
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.stop_note_edit();
         if matches!(self.menu, Some(Menu::Trust(..))) {
             trace_load("trust_closed");
         }
@@ -540,6 +541,10 @@ impl Vetvi {
         }
     }
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.menu, Some(Menu::Form("Local note", _))) {
+            self.save_local_note(w, cx);
+            return;
+        }
         if let Some(Menu::Form(title, _)) = &self.menu
             && integrations::form(title).is_some()
         {
@@ -2414,6 +2419,8 @@ impl Vetvi {
             "Copy patch lines" => self.copy_diff(true, w, cx),
             "Select all code" => self.select_code(),
             "File view" => self.toggle_file_view(w, cx),
+            "Add local note" => self.add_local_note(w, cx),
+            "Review notes" => self.inbox_action(inbox::Action::Note(inbox::NoteOp::List), w, cx),
             "File authors" => self.toggle_authors(w, cx),
             "Expand context" | "Collapse context" => {
                 self.context_lines(k == "Expand context", w, cx)

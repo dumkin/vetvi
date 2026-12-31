@@ -55,6 +55,7 @@ pub struct Editor {
 
 #[derive(Default)]
 pub struct Paper {
+    pub(super) contexts: HashMap<Anchor, vetvi_forge::NoteContext>,
     pub review: Draft,
     pub editor: Option<Editor>,
     pub scratch: HashMap<Target, String>,
@@ -367,6 +368,15 @@ impl Vetvi {
         {
             r.files.draft_target = None;
         }
+        let context = match &action {
+            Feedback::Begin(Target::Inline(anchor)) => self.hosted_item().and_then(|r| {
+                r.files
+                    .items
+                    .iter()
+                    .find_map(|file| file.note_context(anchor))
+            }),
+            _ => None,
+        };
         let suggestion = match &action {
             Feedback::Begin(Target::Inline(anchor)) => self.hosted_item().and_then(|r| {
                 r.files
@@ -388,6 +398,9 @@ impl Vetvi {
             .then(|| self.hosted_item().map(Reading::gaps))
             .flatten();
         let paper = self.hub.papers.entry(key.clone()).or_default();
+        if let (Feedback::Begin(Target::Inline(anchor)), Some(context)) = (&action, context) {
+            paper.contexts.insert(anchor.clone(), context);
+        }
         if let Feedback::Post(id) | Feedback::Keep(id) = action {
             let Some(editor) = paper.editor.as_ref().filter(|v| v.id == id) else {
                 return;

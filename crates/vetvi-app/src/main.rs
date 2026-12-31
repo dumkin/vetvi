@@ -811,6 +811,9 @@ impl Vetvi {
             return false;
         }
         let mut at_risk = Vec::new();
+        if self.has_window_notes() {
+            at_risk.push("local notes");
+        }
         if self.unsaved_feedback(cx) {
             at_risk.push("review drafts");
         }

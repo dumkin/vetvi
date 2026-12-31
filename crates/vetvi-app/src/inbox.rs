@@ -13,8 +13,10 @@ mod files;
 mod fixture;
 mod links;
 mod manage;
+mod notes;
 pub use feedback::{Feedback, Paper, Target};
 pub use manage::{Confirm, Manage, Operation};
+pub use notes::NoteOp;
 mod delivery;
 mod reader;
 mod shortcuts;
@@ -103,6 +105,7 @@ fn sources(remotes: &[Remote], accounts: &integrations::Accounts, preference: &s
 
 #[derive(Default)]
 pub struct Hub {
+    notes: notes::Notes,
     repo: String,
     link: Option<Source>,
     destination: Option<(Ticket, Section)>,
@@ -326,6 +329,7 @@ impl Desk {
 
 #[derive(Clone)]
 pub enum Action {
+    Note(NoteOp),
     Feed(FeedAction),
     Delivery(DeliveryAction),
     Compose(Compose),
@@ -910,6 +914,7 @@ impl Vetvi {
         }
         match action {
             Action::Feed(a) => self.feed_action(a, w, cx),
+            Action::Note(a) => self.note_action(a, w, cx),
             Action::Connect => {
                 if let Some(source) = self.active_source() {
                     let server = source.space.project.server();

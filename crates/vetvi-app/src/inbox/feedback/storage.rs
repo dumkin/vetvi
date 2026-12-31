@@ -36,6 +36,8 @@ impl Address {
 
 #[derive(Serialize, Deserialize)]
 struct Backup {
+    #[serde(default)]
+    contexts: Vec<(Anchor, vetvi_forge::NoteContext)>,
     revision: Option<Revision>,
     viewed: HashSet<[u8; 32]>,
     lines: Vec<Inline>,
@@ -48,6 +50,11 @@ impl Backup {
         let mut paper = Paper::default();
         anyhow::ensure!(self.lines.len() <= 100 && self.lines.iter().all(|v| v.anchor.valid()));
         paper.review.comments = self.lines;
+        paper.contexts = self
+            .contexts
+            .into_iter()
+            .filter(|(a, _)| a.valid())
+            .collect();
         for (address, body) in self.text {
             let dest = address.target(ticket).context("Invalid saved review")?;
             paper.scratch.insert(dest, body);
@@ -88,7 +95,7 @@ impl Edition {
             .then_some(id)
     }
 
-    fn earlier_than(&self, current: &Edition) -> bool {
+    pub(in crate::inbox) fn earlier_than(&self, current: &Edition) -> bool {
         self.account == current.account
             && self.ticket == current.ticket
             && self.revision != current.revision
@@ -96,7 +103,7 @@ impl Edition {
 }
 
 impl Paper {
-    fn snapshot(&self, cx: &App) -> HashMap<Target, String> {
+    pub(in crate::inbox) fn snapshot(&self, cx: &App) -> HashMap<Target, String> {
         let mut scratch = self.scratch.clone();
         if let Some(e) = &self.editor {
             let body = e.field.read(cx).value().to_string();
@@ -122,12 +129,21 @@ impl Paper {
         cx: &App,
     ) -> Result<()> {
         let slot = key.slot(id)?;
+        let scratch = self.snapshot(cx);
         let backup = Backup {
+            contexts: self
+                .contexts
+                .iter()
+                .filter(|(a, _)| {
+                    let t = Target::Inline((*a).clone());
+                    self.queued(&t).is_some() || scratch.contains_key(&t)
+                })
+                .map(|(a, v)| (a.clone(), v.clone()))
+                .collect(),
             revision: key.revision.clone(),
             viewed: marks.cloned().unwrap_or_default(),
             lines: self.review.comments.clone(),
-            text: self
-                .snapshot(cx)
+            text: scratch
                 .into_iter()
                 .map(|(t, v)| (Address::from_target(&t), v))
                 .collect(),

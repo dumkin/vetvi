@@ -4,6 +4,8 @@ use crate::{Detail, Kind, Page, Provider, Revision, Session, Ticket};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+mod context;
+pub use context::NoteContext;
 
 const FILES: usize = 40;
 const LINES_PER_PAGE: usize = 48_000;
@@ -142,6 +144,10 @@ impl File {
     /// shortened, so they are never safe keys for comparing two file lists.
     pub fn path_id(&self) -> [u8; 32] {
         Sha256::digest(self.new_path.as_bytes()).into()
+    }
+
+    pub fn renamed_from(&self) -> Option<[u8; 32]> {
+        (self.change == Change::Renamed).then(|| Sha256::digest(self.old_path.as_bytes()).into())
     }
 
     pub fn anchor(&self, index: usize) -> Option<Anchor> {

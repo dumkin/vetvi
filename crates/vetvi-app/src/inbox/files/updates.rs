@@ -10,6 +10,7 @@ pub struct Updates {
     pub only: bool,
     pub count: usize,
     pub kept: usize,
+    pub renamed: usize,
     pub same_base: bool,
     pub partial: bool,
     exact: HashMap<Id, bool>,
@@ -33,6 +34,7 @@ impl Updates {
             only: false,
             count: 0,
             kept: 0,
+            renamed: 0,
             same_base,
             partial: old.load.more || old.message.is_some(),
             exact,
@@ -52,6 +54,11 @@ impl Updates {
 
     pub(super) fn observe(&mut self, file: &File, viewed: &mut HashSet<Id>) {
         self.missing.remove(&file.path_id());
+        if let Some(id) = file.renamed_from()
+            && self.missing.remove(&id).is_some()
+        {
+            self.renamed += 1;
+        }
         if self.needs_review(file) {
             self.count += 1;
         } else if self.carry && self.exact[&file.id] && viewed.insert(file.id) {

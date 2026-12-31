@@ -1451,6 +1451,16 @@ impl Vetvi {
             }
             controls = controls
                 .child(modes)
+                .when(!full && width > 495., |v| {
+                    v.child(tool("message-square", "", "Add local note", c, cx))
+                })
+                .when(width > 545. && self.local_note_count() > 0, |v| {
+                    v.child(
+                        tool("list", "", "Review notes", c, cx)
+                            .child(self.local_note_count().to_string())
+                            .text_color(rgb(c.link)),
+                    )
+                })
                 .when(width > 540., |v| {
                     v.child(
                         tool("search", "", "Find in patch", c, cx)

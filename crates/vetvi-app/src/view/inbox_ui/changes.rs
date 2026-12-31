@@ -218,7 +218,7 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                 command("review-updates", F::Updates, label, c, cx)
                     .flex_1()
                     .child(icon("git-compare"))
-                    .child(txt(format!("Since {}", u.from)))
+                    .child(txt("Since last review").flex_1().min_w_0())
                     .child(fill())
                     .child(
                         txt(format!(
@@ -239,6 +239,14 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                 txt("Base changed · recheck all files")
                     .px_3()
                     .pb_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted)),
+            );
+        }
+        if u.renamed > 0 {
+            panel = panel.child(
+                txt(format!("{} renamed · review again", u.renamed))
+                    .px_3()
                     .text_size(px(12.))
                     .text_color(rgb(c.muted)),
             );
