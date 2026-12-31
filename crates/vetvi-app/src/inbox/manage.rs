@@ -80,6 +80,8 @@ impl Vetvi {
         else {
             return;
         };
+        let waiting = waiting || r.schedule.blocks_merge();
+        r.schedule.confirm = false;
         let blocked =
             r.incoming.is_some() || r.pending.is_some() && !r.probing || r.error.is_some();
         let Some(detail) = r.detail.as_ref() else {

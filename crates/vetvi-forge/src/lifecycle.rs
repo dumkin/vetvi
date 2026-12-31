@@ -142,6 +142,9 @@ impl Detail {
         if self.revision.is_none() || item.source.is_empty() || item.target.is_empty() {
             return Some("Source or target missing. Refresh the request.");
         }
+        if self.auto_merge {
+            return Some("Auto-merge is enabled.");
+        }
         Some(match self.merge_status.as_str() {
             "clean" | "mergeable" | "can_be_merged" | "unstable" | "has_hooks" => return None,
             "ci_must_pass" => "Required CI must pass.",

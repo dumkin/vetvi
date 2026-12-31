@@ -44,6 +44,66 @@ impl Vetvi {
         {
             return div();
         }
+        use crate::inbox::QueueAction;
+        let queue = &r.schedule;
+        if queue.confirm
+            && let Some(action) = queue.current.as_ref().and_then(|s| s.action)
+        {
+            let head = detail
+                .revision
+                .as_ref()
+                .map(|rev| rev.head.chars().take(10).collect::<String>())
+                .unwrap_or_default();
+            let label = action.label();
+            let note = if action.enable() {
+                "The host can merge immediately or after checks pass. Project settings apply."
+            } else {
+                "Stop waiting to merge. A commit that has already merged cannot be undone here."
+            };
+            return col()
+                .gap_1()
+                .bg(rgb(c.bg))
+                .p_2()
+                .rounded(px(6.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{label} for {} · @{login}?", ticket.label())),
+                )
+                .child(mono(format!(
+                    "{} · {head} → {}",
+                    detail.summary.source, detail.summary.target
+                )))
+                .child(div().text_color(rgb(c.gold)).child(note))
+                .child(
+                    line()
+                        .gap_2()
+                        .child(fill())
+                        .child(
+                            control(
+                                "schedule-back",
+                                Do::Schedule(QueueAction::Back),
+                                "Go back",
+                                c,
+                                cx,
+                            )
+                            .child("Back"),
+                        )
+                        .child(
+                            control(
+                                "schedule-send",
+                                Do::Schedule(QueueAction::Send(queue.stamp)),
+                                label,
+                                c,
+                                cx,
+                            )
+                            .px_3()
+                            .bg(rgb(c.accent))
+                            .text_color(rgb(c.bg))
+                            .child(label),
+                        ),
+                );
+        }
         if let Some(panel) = &r.confirm {
             let op = panel.operation;
             let id = panel.id;
@@ -166,15 +226,67 @@ impl Vetvi {
             return box_.child(actions);
         }
         let mut row = line().gap_1().flex_wrap();
-        let waiting = self.merge_in_flight();
+        let waiting = self.merge_in_flight() || queue.pending.is_some();
+        let block_merge = waiting || queue.blocks_merge();
         if ticket.kind() == Kind::Request {
-            let (hint, tone) = if waiting {
+            let (hint, tone) = if let Some(pending) = queue.pending {
+                (
+                    if pending {
+                        "Scheduling submitted · Awaiting host"
+                    } else {
+                        "Cancellation sent · Awaiting host"
+                    },
+                    c.link,
+                )
+            } else if waiting {
                 ("Merge submitted · Check status", c.link)
+            } else if queue.removed {
+                ("No longer scheduled", c.gold)
+            } else if let Some(info) = &queue.current
+                && !info.status.is_empty()
+            {
+                (info.status.as_str(), c.link)
             } else {
                 status(detail, c)
             };
-            row = row.child(div().text_size(px(12.)).text_color(rgb(tone)).child(hint));
-            if detail.summary.state == State::Open && (waiting || detail.merge_block().is_some()) {
+            row = row.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(tone))
+                    .child(hint.to_owned()),
+            );
+            if queue.error.is_some() {
+                row = row.child(
+                    control(
+                        "schedule-failed",
+                        Do::Refresh,
+                        queue.error.clone().unwrap_or_default(),
+                        c,
+                        cx,
+                    )
+                    .child("Recheck queue")
+                    .text_color(rgb(c.gold)),
+                );
+            } else if !waiting
+                && !queue.loading
+                && let Some(action) = queue.current.as_ref().and_then(|s| s.action)
+            {
+                let label = format!("{}…", action.label());
+                row = row.child(
+                    control(
+                        "schedule-preview",
+                        Do::Schedule(QueueAction::Preview(queue.stamp)),
+                        label.clone(),
+                        c,
+                        cx,
+                    )
+                    .text_color(rgb(c.link))
+                    .child(label),
+                );
+            }
+            if detail.summary.state == State::Open
+                && (waiting || !queue.active() && detail.merge_block().is_some())
+            {
                 let (label, action) = match detail.merge_status.as_str() {
                     "ci_must_pass" | "ci_still_running" if !waiting => {
                         ("View checks", Do::Show(Section::Checks))
@@ -222,7 +334,7 @@ impl Vetvi {
             (Operation::Reopen, "reopen-item"),
             (Operation::Merge, "merge-item"),
         ] {
-            if !op.allowed(detail) || waiting && op == Operation::Merge {
+            if !op.allowed(detail) || block_merge && op == Operation::Merge {
                 continue;
             }
             let label = if op == Operation::Merge {

@@ -32,6 +32,7 @@ pub(crate) enum Step {
     Changes,
     Resolve(bool),
     Merge,
+    Schedule(bool),
     RetryCi,
     Reviewers,
     PrivateDraft,
@@ -86,7 +87,7 @@ fn position(v: &Value) -> Value {
 
 impl Delivery {
     pub fn waiting_for_merge(&self, detail: &crate::Detail) -> bool {
-        self.step == Step::Merge
+        matches!(self.step, Step::Merge | Step::Schedule(_))
             && self.kind == Kind::Request
             && detail.summary.ticket.kind() == Kind::Request
             && self.number == detail.summary.ticket.number()
@@ -94,6 +95,15 @@ impl Delivery {
                 .revision
                 .as_ref()
                 .is_some_and(|r| self.signature == digest(json!(r.head)))
+    }
+    pub fn scheduling(&self, detail: &crate::Detail) -> Option<bool> {
+        if let Step::Schedule(want) = self.step
+            && self.waiting_for_merge(detail)
+        {
+            Some(want)
+        } else {
+            None
+        }
     }
     fn prefix(session: &Session, project: &Project) -> Result<String> {
         session.check(project)?;
@@ -131,6 +141,8 @@ impl Delivery {
             Step::Approve => "Approval",
             Step::Changes => "Change request",
             Step::Merge => "Merge",
+            Step::Schedule(true) => "Schedule merge",
+            Step::Schedule(false) => "Cancel scheduled merge",
             Step::RetryCi => "CI retry",
             Step::Reviewers => "Review requests",
             Step::PrivateDraft => "Private server draft",
@@ -352,7 +364,7 @@ impl Session {
         {
             bail!("Delivery unconfirmed. Check the result before sending again. {e}")
         }
-        if step == Step::Merge && matches!(result, Ok(0)) {
+        if matches!(step, Step::Merge | Step::Schedule(_)) && matches!(result, Ok(0)) {
             // An accepted background merge is still in progress. Until a
             // read confirms it, even a second client may only read status.
             return result;
@@ -493,6 +505,16 @@ impl Session {
                     ids.push(d.number)
                 }
                 return Ok(ids);
+            }
+            Step::Schedule(want) => {
+                let item = self.detail(&t)?;
+                if d.waiting_for_merge(&item)
+                    && (item.summary.state == crate::State::Merged && want
+                        || item.summary.state == crate::State::Open
+                            && self.schedule_status(&item)?.active() == want)
+                {
+                    ids.push(d.number)
+                }
             }
             Step::Approve | Step::Changes | Step::Merge => {
                 let detail = self.detail(&t)?;

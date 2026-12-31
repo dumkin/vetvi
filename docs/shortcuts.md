@@ -89,6 +89,12 @@ Choose **Open in worktree** on a request to reuse its exact commit or create a d
 
 Open **Checks → Inspect** on a failed or canceled job to see the revision, time, failed step or stage, and a short diagnostic excerpt. The viewer retains only diagnostic words and codes from a bounded sample. Open the host for the full log. Vetvi does not save raw logs. Each retry button starts the work indicated by its label and can consume CI minutes. GitHub can rerun a [job with its dependents](https://docs.github.com/en/rest/actions/workflow-jobs), [failed jobs or an entire workflow](https://docs.github.com/en/rest/actions/workflow-runs). GitLab supports a [single job](https://docs.gitlab.com/api/jobs/) or [failed and canceled pipeline jobs](https://docs.gitlab.com/api/pipelines/). The host enforces final access. Check the new attempt after submission, especially if a response was lost.
 
+### Merge queue and auto-merge
+
+Open **Overview** for an authenticated request. When the [GitHub queue](https://docs.github.com/en/graphql/reference/pulls) is required, use **Join merge queue**. The card shows the position and current checks. **Leave merge queue** removes the current entry. When supported, **Enable auto-merge** lets the host merge under its project rules. This can happen immediately. Vetvi uses the reviewed head for scheduling and checks the live request again before canceling. Self-managed [GitLab auto-merge](https://docs.gitlab.com/api/merge_requests/) requires an identifiable server version (17.11 or newer) and permission to merge.
+
+A submitted command can still be waiting for confirmation. **Refresh status** only reads the host. An active review also checks in the background. If the request leaves the queue, inspect its current checks and permissions before scheduling again. Only **Merged** permits worktree cleanup.
+
 ### Private server drafts and suggestions
 
 **Server drafts** reads the signed-in user's pending review or draft notes. Use **Save privately** to transfer the queued lines and the unsent review summary to [GitHub](https://docs.github.com/en/rest/pulls/reviews) or [GitLab](https://docs.gitlab.com/api/draft_notes/). Vetvi removes the transferred text from the local queue only after comparing the saved copy. A verdict, an unfinished edit, and a standalone reply are never included. Open the same request on another device and select **Server drafts** to check the text and revision. General GitLab notes have no line or commit binding.

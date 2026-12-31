@@ -64,6 +64,10 @@ struct Scenario {
     discussions: Vec<Value>,
     server_notes: Vec<Value>,
     suggestion: bool,
+    enable_schedule: bool,
+    scheduled: bool,
+    older_server: bool,
+    merged: bool,
 }
 
 fn account(
@@ -146,6 +150,19 @@ fn account(
             } else {
                 item["pull_request"] = json!({});
                 item["mergeable_state"] = json!("clean");
+                {
+                    let state = scenario.lock().unwrap();
+                    if state.enable_schedule {
+                        item["user"]["can_merge"] = json!(true);
+                        if provider == Provider::GitLab {
+                            item["merge_when_pipeline_succeeds"] = json!(state.scheduled)
+                        }
+                        if state.merged {
+                            item["merged"] = json!(true);
+                            item["state"] = json!("merged");
+                        }
+                    }
+                }
                 item["detailed_merge_status"] = if scenario.lock().unwrap().allow_failed_ci {
                     json!("mergeable")
                 } else {
@@ -184,6 +201,34 @@ fn account(
                 state.writes.push(segment.into());
             }
             let lose = state.drop_response > 0 && state.writes.len() == state.drop_response;
+            if segment == "graphql"
+                && let Some(q) = data["query"].as_str()
+            {
+                if q.contains("VetviSchedule") {
+                    let req = cards
+                        .iter()
+                        .find(|item| item["number"] == data["variables"]["number"])
+                        .unwrap();
+                    let entry = state
+                        .scheduled
+                        .then(|| json!({"id":"entry","position":2,"state":"AWAITING_CHECKS"}));
+                    let queue = state.enable_schedule.then(|| json!({"id":"q"}));
+                    return Ok((
+                        json!({"data":{"repository":{"viewerPermission":"WRITE","pullRequest":{"id":"PR","isDraft":req["draft"],"state":"OPEN","headRefOid":req["head"]["sha"],"baseRefName":"main","mergeQueueEntry":entry,"mergeQueue":queue,"autoMergeRequest":null}}}}),
+                        false,
+                    ));
+                }
+                if q.contains("VetviJoin") || q.contains("VetviLeave") {
+                    anyhow::ensure!(!lose, "Lost acknowledgment.");
+                    return Ok((
+                        json!({"data":{"result":{"mergeQueueEntry":{"id":"entry"}}}}),
+                        false,
+                    ));
+                }
+            }
+            if segment == "merge" && data["auto_merge"] == true || segment == "cancel_auto_merge" {
+                return Ok((json!({"iid":102,"state":"opened"}), false));
+            }
             if segment == "graphql"
                 && data["query"]
                     .as_str()
@@ -330,6 +375,9 @@ fn account(
             note["suggestions"] = json!([{"id":42,"appliable":true,"applied":false,"from_line":19,"to_line":19,"from_content":"self.entries.get(id)","to_content":"self.lookup(id)"}]);
         }
         let data = match segment {
+            "version" => {
+                json!({"version":if scenario.lock().unwrap().older_server{"16.2.1"}else{"19.5.1-ee"}})
+            }
             "thread" => json!({"id":"thread","notes":[note]}),
             "comments" if path.contains("/reviews/72/") => {
                 scenario.lock().unwrap().server_notes[0]["comments"].clone()

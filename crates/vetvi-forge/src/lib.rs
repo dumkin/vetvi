@@ -18,6 +18,8 @@ pub use metadata::{EditRights, Metadata};
 mod project;
 mod queue;
 mod review;
+mod schedule;
+pub use schedule::{Schedule, ScheduleOp};
 mod suggestions;
 pub use suggestions::Suggestion;
 #[cfg(test)]

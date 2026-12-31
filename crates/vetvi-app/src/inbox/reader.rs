@@ -103,6 +103,7 @@ pub struct Reading {
     pub incoming: Option<Detail>,
     pub detail: Option<Detail>,
     pub confirm: Option<Confirm>,
+    pub schedule: QueueState,
     pub metadata: Option<MetaPanel>,
     pub error: Option<String>,
     pub section: Section,
@@ -220,6 +221,7 @@ impl Reading {
             incoming: None,
             detail: None,
             confirm: None,
+            schedule: Default::default(),
             metadata: None,
             error: None,
             section: Section::Overview,
@@ -255,6 +257,22 @@ impl Reading {
             // conversation. Do not require a review reload just to see CI.
             current.pipeline.clone_from(&next.pipeline);
             current.merge_status.clone_from(&next.merge_status);
+            current.auto_merge = next.auto_merge;
+            if current.summary.state != next.summary.state
+                && next.summary.state == vetvi_forge::State::Merged
+            {
+                current.summary.state = next.summary.state;
+                self.schedule = Default::default();
+                self.confirm = None;
+            }
+            let mut only_time = next.clone();
+            only_time
+                .summary
+                .updated
+                .clone_from(&current.summary.updated);
+            if *current == only_time {
+                current.summary.updated.clone_from(&next.summary.updated)
+            }
         }
         if reload == Reload::Poll
             || reload == Reload::Refresh
@@ -271,6 +289,10 @@ impl Reading {
         self.incoming = None;
         self.confirm = None;
         let previous = self.detail.as_ref().and_then(|d| d.revision.as_ref());
+        if previous != detail.revision.as_ref() || detail.summary.state != vetvi_forge::State::Open
+        {
+            self.schedule = Default::default();
+        }
         if previous != detail.revision.as_ref() {
             self.job = None;
             self.checks = Default::default();
@@ -364,8 +386,16 @@ impl Vetvi {
         }
         self.hub.poll = Some(cx.spawn_in(w, async move |this, cx| {
             loop {
+                let pending = this
+                    .update(cx, |s, _| {
+                        s.merge_in_flight()
+                            || s.hosted_item().is_some_and(|r| {
+                                r.schedule.active() || r.schedule.pending.is_some()
+                            })
+                    })
+                    .unwrap_or(false);
                 cx.background_executor()
-                    .timer(Duration::from_secs(75))
+                    .timer(Duration::from_secs(if pending { 12 } else { 75 }))
                     .await;
                 let active = this.update_in(cx, |s, w, cx| {
                     if s.inbox_kind().is_none()
@@ -380,6 +410,9 @@ impl Vetvi {
                         && r.detail.is_some()
                         && r.incoming.is_none()
                         && r.pending.is_none()
+                        && !r.schedule.confirm
+                        && !r.schedule.loading
+                        && r.confirm.is_none()
                         && r.error.is_none()
                         && !s.hub.pending_send()
                     {

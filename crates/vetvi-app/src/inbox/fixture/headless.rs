@@ -1,6 +1,7 @@
 use super::{GITHUB, GITLAB, account};
 mod collaboration;
 mod metadata;
+mod schedule;
 use crate::Vetvi;
 use crate::inbox::{Action, Section};
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};

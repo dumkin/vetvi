@@ -26,6 +26,8 @@ pub use manage::{Confirm, Manage, Operation};
 pub use notes::NoteOp;
 mod delivery;
 mod reader;
+mod schedule;
+pub use schedule::{QueueAction, QueueState};
 mod shortcuts;
 pub use delivery::{DeliveryAction, DeliveryPanel};
 pub use files::{FileAction, FileRow, Files, Piece};
@@ -373,6 +375,7 @@ pub enum Action {
     Files(FileAction),
     Feedback(Feedback),
     Cloud(Cloud),
+    Schedule(QueueAction),
 }
 
 impl Vetvi {
@@ -437,6 +440,10 @@ impl Vetvi {
         }
         if let Some(handled) = self.metadata_key(event, w, cx) {
             return handled;
+        }
+        if key == "escape" && self.hosted_item().is_some_and(|r| r.schedule.confirm) {
+            self.queue_action(QueueAction::Back, w, cx);
+            return true;
         }
         if key == "escape"
             && let Some(panel) = self.hosted_item().and_then(|r| r.confirm.as_ref())
@@ -739,6 +746,7 @@ impl Vetvi {
             self.warm_review(w, cx);
             return;
         }
+        reading.schedule.confirm = false;
         reading.pending = Some(nonce);
         reading.probing = reload == Reload::Poll;
         if !reading.probing {
@@ -788,6 +796,9 @@ impl Vetvi {
                             {
                                 s.reload_checks(w, cx);
                             }
+                            if !s.hosted_item().is_some_and(|r| r.incoming.is_some()) {
+                                s.check_schedule(&space, nonce, w, cx);
+                            }
                             return;
                         }
                         let summary = detail.summary.clone();
@@ -814,6 +825,7 @@ impl Vetvi {
                             *row = summary;
                         }
                         s.restore_hosted_review(&edition);
+                        s.check_schedule(&space, nonce, w, cx);
                         if s.active_source()
                             .is_some_and(|source| source.space == space)
                             && s.inbox_kind().is_some()
@@ -925,6 +937,7 @@ impl Vetvi {
                 | Action::Scope(_)
                 | Action::Feedback(_)
                 | Action::Cloud(_)
+                | Action::Schedule(_)
                 | Action::Compose(_)
         ) && let Some(r) = self.hosted_item_mut()
         {
@@ -961,6 +974,7 @@ impl Vetvi {
             Action::Manage(op) => self.manage_item(op, w, cx),
             Action::Metadata(op) => self.edit_metadata(op, w, cx),
             Action::Open(kind) => self.open_inbox(kind, w, cx),
+            Action::Schedule(op) => self.queue_action(op, w, cx),
             Action::Cloud(action) => self.cloud_action(action, w, cx),
             Action::Feedback(action) => self.feedback_action(action, w, cx),
             Action::Files(action) => self.review_file_action(action, w, cx),

@@ -17,6 +17,7 @@ mod lifecycle;
 mod metadata;
 mod queue;
 mod review;
+mod schedule;
 
 #[derive(Debug)]
 struct Call {

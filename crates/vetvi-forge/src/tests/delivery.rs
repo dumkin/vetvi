@@ -3,7 +3,7 @@ use crate::delivery::DeliveryStore;
 use anyhow::bail;
 
 #[derive(Default)]
-struct Store(Mutex<HashMap<String, String>>);
+pub(super) struct Store(Mutex<HashMap<String, String>>);
 impl DeliveryStore for Store {
     fn claim(&self, key: &str, entry: &str) -> Result<Option<String>> {
         let mut map = self.0.lock().unwrap();

@@ -345,6 +345,8 @@ pub struct Detail {
     pub deletions: Option<u64>,
     pub commits: Option<u64>,
     pub merge_status: String,
+    pub auto_merge: bool,
+    pub(crate) viewer_can_merge: Option<bool>,
     pub pipeline: Option<crate::Pipeline>,
     pub source_project: String,
 }
@@ -433,6 +435,8 @@ impl Session {
             additions: v["additions"].as_u64(),
             deletions: v["deletions"].as_u64(),
             commits: v["commits"].as_u64(),
+            auto_merge: v["auto_merge"].is_object() || v["merge_when_pipeline_succeeds"] == true,
+            viewer_can_merge: v["user"]["can_merge"].as_bool(),
             merge_status: if v["user"]["can_merge"] == false
                 || v["base"]["repo"]["permissions"]["push"] == false
             {
