@@ -49,23 +49,20 @@ impl Cmd {
         }
     }
     pub fn arg(mut self, value: impl AsRef<OsStr>) -> Self {
-        // Rust canonicalizes to the extended Win32 namespace. Git for Windows
-        // treats the prefix as part of a repository name passed on argv.
-        #[cfg(windows)]
-        if let Some(path) = value
-            .as_ref()
-            .to_str()
-            .and_then(|p| p.strip_prefix(r"\\?\"))
-        {
-            if let Some(unc) = path.strip_prefix(r"UNC\") {
-                self.args.push(format!(r"\\{unc}").into());
-            } else {
-                self.args.push(path.into());
-            }
-            return self;
-        }
-        self.args.push(value.as_ref().to_owned());
+        self.args.push(Self::git_value(value.as_ref()));
         self
+    }
+    pub(super) fn git_value(value: &OsStr) -> OsString {
+        // Git for Windows treats the extended Win32 namespace prefix
+        // literally in both arguments and GIT_DIR/GIT_WORK_TREE.
+        #[cfg(windows)]
+        if let Some(path) = value.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+            if let Some(unc) = path.strip_prefix(r"UNC\") {
+                return format!(r"\\{unc}").into();
+            }
+            return path.into();
+        }
+        value.to_owned()
     }
     pub fn input(mut self, bytes: &[u8]) -> Self {
         self.input = bytes.into();

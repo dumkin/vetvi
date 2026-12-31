@@ -561,6 +561,51 @@ impl Vetvi {
                 Action::Run("Continuous review"),
             ));
         }
+        if t.working
+            && !blocked
+            && t.linked.is_none()
+            && !multiple
+            && folder.is_none()
+            && !patch
+            && let Some(file) = t.files.get(index)
+        {
+            let path = PathBuf::from(&file.path);
+            if file.mode == Some(Mode::Untracked)
+                && !path
+                    .file_name()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(".gitignore"))
+            {
+                use ops::IgnoreChoice;
+                let item = |choice| {
+                    Action::Plan(Op::Ignore {
+                        path: path.clone(),
+                        choice,
+                    })
+                };
+                let mut choices = vec![("Only this file…".into(), item(IgnoreChoice::File))];
+                if let Some(ext) = path.extension().filter(|v| !v.is_empty()) {
+                    choices.push((
+                        format!("All *.{} files…", ext.to_string_lossy()),
+                        item(IgnoreChoice::Extension),
+                    ));
+                }
+                if let Some(folder) = path.parent().and_then(|p| p.file_name()) {
+                    choices.push((
+                        format!("Folder {}/…", folder.to_string_lossy()),
+                        item(IgnoreChoice::Folder),
+                    ));
+                }
+                entries.push(("Ignore in .gitignore".into(), Action::Submenu(choices)));
+            }
+            if let Some(edit) = &t.ignore_edit
+                && edit.destination() == path
+            {
+                entries.push((
+                    "Undo ignore rule…".into(),
+                    Action::Plan(Op::UndoIgnore(edit.clone())),
+                ));
+            }
+        }
         if let Some(key) = folder {
             entries.push(("Toggle folder".to_owned(), Action::Folder(key.clone())));
         }

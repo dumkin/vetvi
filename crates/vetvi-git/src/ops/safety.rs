@@ -195,6 +195,8 @@ pub(super) fn paths(op: &Operation) -> Vec<&Path> {
         Stage(v) | Unstage(v) | Discard(v) | StashSelected { paths: v, .. } => {
             v.iter().map(PathBuf::as_path).collect()
         }
+        Ignore { path, .. } => vec![path],
+        UndoIgnore(edit) => vec![edit.destination()],
         RestoreStashed { file, .. } => vec![&file.path],
         Resolve { path, .. } | SaveConflict { path, .. } | UpdateSubmodule(path) => vec![path],
         Partial { chunk, .. } => vec![&chunk.path],
@@ -230,6 +232,8 @@ impl Snapshot {
                 | RestoreStashed { .. }
                 | Stash { .. }
                 | StashSelected { .. }
+                | Ignore { .. }
+                | UndoIgnore(_)
                 | ApplyStash { .. }
                 | CreateBranch { switch: true, .. }
                 | Switch(_)

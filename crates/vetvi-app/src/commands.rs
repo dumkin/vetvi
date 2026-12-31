@@ -1145,13 +1145,29 @@ impl Vetvi {
             self.next_status();
             self.t.pending_index = Some(pending_index::PendingIndex::restore(&op));
         }
-        self.write_task(
-            op,
-            None,
-            move |_| run(plan).map(|message| ops::Attempt::Applied(message, None)),
-            w,
-            cx,
-        );
+        if let Some(edit) = plan.ignore_edit() {
+            let keep = matches!(op, Op::Ignore { .. }).then(|| Box::new(edit.clone()));
+            self.write_task_then(
+                op,
+                None,
+                move |_| run(plan).map(|m| (ops::Attempt::Applied(m, None), keep)),
+                |s, keep, here, _, _| {
+                    if here {
+                        s.t.ignore_edit = keep
+                    }
+                },
+                w,
+                cx,
+            );
+        } else {
+            self.write_task(
+                op,
+                None,
+                move |_| run(plan).map(|message| ops::Attempt::Applied(message, None)),
+                w,
+                cx,
+            );
+        }
         if let Some(trace) = self.writes.trace_mut(self.seq) {
             trace.origin(diagnostics::Origin::Reviewed);
         }

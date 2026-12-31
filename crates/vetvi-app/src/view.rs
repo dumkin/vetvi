@@ -1755,6 +1755,12 @@ impl Vetvi {
             Menu::Trust(..) => "Trust this repository?",
             Menu::Rebase => "Interactive rebase",
             Menu::RebaseMessage(k) => k,
+            Menu::Confirm { .. } if matches!(self.pending, Some(Op::Ignore { .. })) => {
+                "Preview ignore rule"
+            }
+            Menu::Confirm { .. } if matches!(self.pending, Some(Op::UndoIgnore(_))) => {
+                "Undo ignore rule?"
+            }
             Menu::Confirm { .. } => "Review operation",
             Menu::FetchGroup(_) => "Fetch repository group?",
             Menu::Conflict => "Resolve conflict",
@@ -2012,28 +2018,66 @@ impl Vetvi {
             Menu::Confirm { .. } => {
                 ok = "Confirm";
                 if let Some(p) = &self.plan {
-                    box_ui = box_ui
-                        .child(
-                            txt(display_path(
-                                if matches!(self.pending, Some(Op::Init { .. } | Op::Clone { .. }))
-                                {
-                                    &self.destination
-                                } else {
-                                    &self.t.path
-                                },
-                            ))
-                            .text_color(rgb(c.muted)),
-                        )
-                        .child(
-                            div()
-                                .id("plan")
-                                .p_3()
-                                .max_h(px(height - 310.))
-                                .overflow_y_scroll()
-                                .track_scroll(&self.dialog_scroll)
-                                .bg(rgb(c.bg))
-                                .child(p.summary.clone()),
+                    if let Some(edit) = p.ignore_edit() {
+                        let undo = matches!(self.pending, Some(Op::UndoIgnore(_)));
+                        ok = if undo { "Undo rule" } else { "Add rule" };
+                        let tone = if undo { c.red } else { c.green };
+                        box_ui = box_ui.child(
+                            col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_color(rgb(c.muted))
+                                        .child(edit.destination().display().to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .p_2()
+                                        .rounded(px(4.))
+                                        .bg(rgb(tint(c.bg, tone, 9)))
+                                        .text_color(rgb(tone))
+                                        .child(mono(format!(
+                                            "{} {}",
+                                            if undo { "−" } else { "+" },
+                                            edit.rule()
+                                        ))),
+                                )
+                                .child(
+                                    div()
+                                        .id("ignore-matches")
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.dialog_scroll)
+                                        .max_h(px((height - 328.).max(84.)))
+                                        .p_2()
+                                        .child(p.summary.clone()),
+                                ),
                         );
+                    } else {
+                        box_ui = box_ui
+                            .child(
+                                txt(display_path(
+                                    if matches!(
+                                        self.pending,
+                                        Some(Op::Init { .. } | Op::Clone { .. })
+                                    ) {
+                                        &self.destination
+                                    } else {
+                                        &self.t.path
+                                    },
+                                ))
+                                .text_color(rgb(c.muted)),
+                            )
+                            .child(
+                                div()
+                                    .id("plan")
+                                    .p_3()
+                                    .max_h(px(height - 310.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.dialog_scroll)
+                                    .bg(rgb(c.bg))
+                                    .child(p.summary.clone()),
+                            );
+                    }
                 }
             }
             Menu::DiscardResolution => {

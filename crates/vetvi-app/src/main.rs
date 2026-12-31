@@ -99,6 +99,7 @@ struct Tab {
     last_query: String,
     nav: navigation::Nav,
     undo_status: Option<ops::UndoStatus>,
+    ignore_edit: Option<Box<ops::IgnoreEdit>>,
     selection: Option<usize>,
     path: PathBuf,
     key: String,

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 #[path = "../../vetvi-git/tests/ops_support/checkout.rs"]
 mod checkout;
 mod history;
+mod ignore;
 #[path = "../../vetvi-git/tests/ops_support/mod.rs"]
 pub(crate) mod ops_support;
 pub(crate) mod reader;

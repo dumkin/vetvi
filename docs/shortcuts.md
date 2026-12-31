@@ -179,6 +179,13 @@ Vetvi compares the first decoded frame in 8-bit RGBA, including transparency. It
 
 ## Make changes
 
+For an untracked file, open **Ignore in .gitignore** and pick the file, its
+extension, or its containing folder. The preview shows the destination rule,
+the paths Git would hide, and matching tracked files that stay tracked. A
+folder rule lives outside that folder. Nothing is staged. To undo the last
+edit in this tab, right-click the changed .gitignore and choose **Undo ignore
+rule**. If the file has since changed, review it manually.
+
 1. Press **W** for working changes. Click a file to preview it. Focus stays in the list, so **Shift+Down** extends the selection, **S** stages and **U** unstages. Double-click a file, press **Enter** or click the text to focus the patch. In a modified text patch, **S** and **U** act on selected changed lines or the current hunk. These actions update the index directly. Check the selection and destination first.
    **Pending** counts the files still awaiting an index write. If a batch stops, **Retry** acts only on the remaining paths after a fresh status check. Hover to see the paths. Stage uses their current working copies. Inspect external edits first. Conflicts, replaced groups, and ambiguous moves require manual review. If another program holds the index lock, wait for it to finish.
 2. **X** or **Shift+X** acts on the entire open file. **Alt+H** or **Alt+U** acts on its hunk. Partial actions require a complete patch with whitespace visible. **Shift+S** and **Shift+U** act on all files. Use **Ctrl+Z** to review a supported undo and **Ctrl+Shift+Z** to review a redo.

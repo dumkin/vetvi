@@ -31,7 +31,9 @@ pub(crate) fn worktree_file(root: &Path, relative: &Path) -> Result<std::fs::Fil
     safety::validate_path(root, relative)?;
     safety::regular_file(&root.join(relative))
 }
+mod ignore;
 mod undo;
+pub use ignore::{IgnoreChoice, IgnoreEdit};
 
 use anyhow::{Context, Result, bail, ensure};
 use command::{Cmd, Git};
@@ -138,6 +140,11 @@ pub enum Operation {
         untracked: bool,
         keep_index: bool,
     },
+    Ignore {
+        path: PathBuf,
+        choice: IgnoreChoice,
+    },
+    UndoIgnore(Box<IgnoreEdit>),
     StashSelected {
         message: String,
         paths: Vec<PathBuf>,
@@ -303,6 +310,8 @@ impl Operation {
             SetWorktreeLock { locked: true, .. } => "Lock worktree",
             SetWorktreeLock { .. } => "Unlock worktree",
             Stash { .. } => "Stash changes",
+            Ignore { .. } => "Add ignore rule",
+            UndoIgnore(_) => "Undo ignore rule",
             StashSelected { .. } => "Stash selected files",
             RestoreStashed { .. } => "Restore file from stash",
             ApplyStash { pop: true, .. } => "Pop stash",
@@ -380,6 +389,9 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn ignore_edit(&self) -> Option<&IgnoreEdit> {
+        self.prepared.ignore.as_deref()
+    }
     /// Check before presenting a preview and again before executing it.
     /// The locked direct paths have their own last-moment checks.
     fn check_preview(&self) -> Result<()> {
@@ -527,6 +539,7 @@ pub(super) struct Prepared {
     confirmation: Option<Confirmation>,
     index_recovery: Option<IndexRecovery>,
     commands: Vec<Cmd>,
+    ignore: Option<Box<IgnoreEdit>>,
     push_check: Option<Box<PushCheck>>,
     stash: Option<(usize, String)>,
     init: Option<Box<init::Target>>,
@@ -534,11 +547,17 @@ pub(super) struct Prepared {
 
 impl Prepared {
     fn new(desc: impl Into<String>, command: Cmd) -> Self {
+        let mut prepared = Self::local(desc);
+        prepared.commands.push(command);
+        prepared
+    }
+    fn local(desc: impl Into<String>) -> Self {
         Self {
             description: desc.into(),
             confirmation: None,
             index_recovery: None,
-            commands: vec![command],
+            commands: vec![],
+            ignore: None,
             push_check: None,
             stash: None,
             init: None,
@@ -587,6 +606,8 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
     }
     match op {
         Undo | Redo => undo::preview(git, op, s),
+        Ignore { path, choice } => ignore::prepare(git, s, path, *choice),
+        UndoIgnore(edit) => ignore::undo(git, edit),
         StashSelected { message, paths } => stash::selected(message, paths, s),
         RestoreStashed { index, oid, file } => stash::restore(git, s, *index, oid, file),
         Init { .. } | Clone { .. } => bail!("Not a repository operation"),
@@ -697,6 +718,8 @@ fn build_plan(root: &Path, op: Operation, inspection: safety::Inspection<'_>) ->
         });
     let summary = if matches!(op, Operation::Fetch(_) | Operation::FetchAll) {
         format!("{}\n{}", prepared.description, git.root.display())
+    } else if prepared.ignore.is_some() {
+        prepared.description.clone()
     } else if let Some(s) = &before {
         format!(
             "{}\n{}\n{}  {}{}",
@@ -964,6 +987,9 @@ fn apply_checked(
 }
 
 fn run_steps(plan: &Plan) -> Result<String> {
+    if let Some(edit) = &plan.prepared.ignore {
+        return ignore::apply(&plan.git, edit, matches!(plan.op, Operation::UndoIgnore(_)));
+    }
     let git = &plan.git;
     let mut notes = Vec::new();
     for (i, cmd) in plan.prepared.commands.iter().enumerate() {

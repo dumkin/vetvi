@@ -97,6 +97,7 @@ pub(super) fn prepare(
         commands,
         confirmation: None,
         index_recovery: None,
+        ignore: None,
         push_check: None,
         stash: None,
         init: None,
