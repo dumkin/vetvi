@@ -145,10 +145,13 @@ impl Vetvi {
             }
         }
         let mut actions = line().gap_2().child(
-            txt(format!("@{login}"))
-                .flex_1()
-                .text_color(rgb(c.muted))
-                .text_size(px(12.)),
+            txt(format!(
+                "@{login} · {}",
+                d.summary.ticket.project().server().host()
+            ))
+            .flex_1()
+            .text_color(rgb(c.muted))
+            .text_size(px(12.)),
         );
         if let Some(paper) = paper
             && !paper.scratch.is_empty()

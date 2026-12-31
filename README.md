@@ -54,6 +54,14 @@ Review the repository path, Git directory and shared directory before trusting a
 
 If the session expires, use **Sign in again**. For a permission error check project membership, token permissions and organization SSO. A private project can also return a not-found response. Check the selected remote and account before retrying. A rate limit may require waiting before another refresh.
 
+### Optional browser sign-in
+
+For github.com and gitlab.com, **Sign in with browser** appears when Vetvi has a public OAuth client ID for that host. Vetvi shows a short device code, opens the provider's verification page and resumes in the same window after authorization. You can cancel and use the CLI or a token instead. Never share a device code. If access expires, reconnect the same account to keep working on your draft.
+
+Maintainers can set `VETVI_GITHUB_CLIENT_ID` or `VETVI_GITLAB_CLIENT_ID` at build time or when launching the app. Use an application you registered with the provider and enable the [GitHub device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow) or the [GitLab device grant](https://docs.gitlab.com/api/oauth2/#device-authorization-grant-flow). The app requests `repo` on GitHub or `api` on GitLab. Only the public ID belongs here. Keep client secrets out of both variables. Enterprise and self-managed servers use the CLI or a personal token.
+
+Review drafts are scoped to the host, project, account and revision. By default they live in this window. **Keep review drafts and viewed files on this device** saves plain text in the profile. Turning it off clears saved copies and keeps open drafts in memory. Disconnecting removes the account's drafts from Vetvi. Existing comments on the host are unaffected.
+
 ## Review a public pull or merge request
 
 In a local clone, choose **Compare → GitHub pull request or GitLab merge request**. Paste a public request link from github.com or gitlab.com and select **Load preview**. This sends the project path and request number to the host's public API without an account or access token. Vetvi does not send local repository data or follow redirects.

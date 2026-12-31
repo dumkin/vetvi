@@ -47,6 +47,7 @@ fn patches() -> Value {
 
 #[derive(Default)]
 struct Scenario {
+    account_id: Option<u64>,
     queue_status: Option<u16>,
     allow_failed_ci: bool,
     delayed_merge: bool,
@@ -228,7 +229,13 @@ fn account(
            "created_at":"2026-12-28T10:17:30Z","resolvable":true,"resolved":false,
            "position":{"new_path":"src/cache.rs","new_line":19}});
         let data = match segment {
-            "user" => json!({"login":"casey","id":51}),
+            "user" => {
+                if let Some(id) = scenario.lock().unwrap().account_id {
+                    json!({"login":"other","id":id})
+                } else {
+                    json!({"login":"casey","id":51})
+                }
+            }
             "graphql"
                 if payload.as_ref().is_some_and(|v| {
                     v["query"].as_str().unwrap_or("").contains("reviewThreads")

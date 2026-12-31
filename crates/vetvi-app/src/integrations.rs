@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use vetvi_forge::{Provider, Server, Session, Token};
 
 pub const TOKEN: &str = "Personal access token";
+mod device;
+pub use device::{Pending, registration};
 const SAVED: &str = "integrations/accounts/v1";
 const GH: &str = "Connect to GitHub";
 const GL: &str = "Connect to GitLab";
@@ -73,6 +75,8 @@ pub struct Accounts {
     pub items: Vec<Account>,
     pub status: String,
     pub busy: bool,
+    pub device: Option<Pending>,
+    pub removing: Option<(Server, u64)>,
     sequence: u64,
 }
 
@@ -231,7 +235,7 @@ impl Vetvi {
     }
 
     pub fn submit_account(&mut self, title: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.accounts.busy {
+        if self.accounts.busy || self.accounts.device.is_some() {
             return;
         }
         let server = self.form_server(title, cx);
@@ -253,7 +257,7 @@ impl Vetvi {
     }
 
     pub fn connect_cli(&mut self, title: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.accounts.busy {
+        if self.accounts.busy || self.accounts.device.is_some() {
             return;
         }
         match self.form_server(title, cx) {
@@ -485,6 +489,16 @@ impl Vetvi {
         if self.accounts.busy || index >= self.accounts.items.len() {
             return;
         }
+        let current = &self.accounts.items[index];
+        let key = (current.server.clone(), current.id);
+        if (current.local_drafts || self.hub.account_drafts(&current.server, current.id, cx) > 0)
+            && self.accounts.removing.as_ref() != Some(&key)
+        {
+            self.accounts.removing = Some(key);
+            cx.notify();
+            return;
+        }
+        self.accounts.removing = None;
         let account = self.accounts.items.remove(index);
         if self.hub.sending(&account.server, account.id) {
             self.accounts.items.insert(index, account);

@@ -164,21 +164,23 @@ struct Http {
     auth: Option<header::HeaderValue>,
 }
 
+pub(crate) fn https_client() -> Result<Client> {
+    Client::builder()
+        .user_agent(concat!("Vetvi/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(22))
+        .pool_idle_timeout(Duration::from_secs(60))
+        .build()
+        .ok()
+        .context("Could not start the HTTPS client.")
+}
 impl Http {
     fn new(token: Option<&Token>) -> Result<Self> {
-        let client = Client::builder()
-            .user_agent(concat!("Vetvi/", env!("CARGO_PKG_VERSION")))
-            .https_only(true)
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(22))
-            .pool_idle_timeout(Duration::from_secs(60))
-            .build()
-            .ok()
-            .context("Could not start the HTTPS client.")?;
         Ok(Self {
-            client,
+            client: https_client()?,
             auth: token.map(Token::bearer).transpose()?,
         })
     }

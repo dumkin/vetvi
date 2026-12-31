@@ -346,6 +346,7 @@ impl Vetvi {
         if matches!(self.menu, Some(Menu::Trust(..))) {
             trace_load("trust_closed");
         }
+        self.accounts.device = None;
         self.ui_seq += 1;
         self.context = None;
         self.parent_menu = None;
@@ -365,6 +366,7 @@ impl Vetvi {
         if self.menu.is_none() && self.draft.read(cx).focus_handle(cx).is_focused(w) {
             self.menu_focus = Some(self.draft.read(cx).focus_handle(cx));
         }
+        self.accounts.device = None;
         self.ui_seq += 1;
         self.pull_picker = None;
         self.edit_branch = None;

@@ -1808,7 +1808,9 @@ impl Vetvi {
                     "Create tag" => "Create tag",
                     _ => ok,
                 };
-                for (hint, f) in hints.iter().zip(&self.fields) {
+                let pending =
+                    self.accounts.device.is_some() && integrations::form(command).is_some();
+                for (hint, f) in hints.iter().zip(&self.fields).filter(|_| !pending) {
                     box_ui = box_ui.child(
                         col()
                             .gap_1()
@@ -1821,6 +1823,7 @@ impl Vetvi {
                     box_ui = box_ui.child(request::form(self, c, cx));
                 } else if let Some((provider, _)) = integrations::form(command) {
                     ok = "Connect";
+                    accept = !pending;
                     box_ui = box_ui.child(self.token_help(command, provider, c, cx));
                 }
             }

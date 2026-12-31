@@ -6,6 +6,107 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn cancel_browser_login_rejects_a_late_token_and_never_saves_the_display_code(
+    cx: &mut TestAppContext,
+) {
+    use crate::integrations::Pending;
+    let mut ui = Screen::new(cx, 1060.);
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.account_form(Provider::GitHub, None, w, cx);
+            s.accounts.device = Some(Pending {
+                id: 17,
+                code: Some("EXAM-PLE1".into()),
+                provider: Provider::GitHub,
+            });
+            cx.notify();
+        })
+    });
+    ui.flush();
+    ui.click("cancel-device");
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.finish_device_login(
+                17,
+                Ok(vetvi_forge::Token::new(b"synthetic-token".to_vec()).unwrap()),
+                w,
+                cx,
+            );
+            assert!(!s.accounts.busy && s.accounts.device.is_none());
+            assert!(!s.accounts.status.contains("EXAM-PLE1"));
+            assert!(s.db.get("integrations/accounts/v1").is_empty());
+        })
+    });
+    ui.press("escape");
+    ui.read(|s| assert_eq!(s.accounts.items.len(), 2));
+}
+
+#[gpui::test]
+fn drafts_are_isolated_across_identities_and_survive_cancel_and_unauthorized(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Screen::new(cx, 1370.);
+    let scenario = std::sync::Arc::new(std::sync::Mutex::new(super::Scenario {
+        account_id: Some(64),
+        ..Default::default()
+    }));
+    let session = account(Provider::GitHub, GITHUB, ui.changed.clone(), scenario).unwrap();
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.accounts.attach_fixture(session);
+            s.refresh_sources(w, cx);
+        })
+    });
+    ui.flush();
+    ui.click("review-open-0");
+    ui.click("review-section-1");
+    ui.click("line-note-4");
+    ui.cx.simulate_input("A private draft");
+    ui.press("ctrl-enter");
+    ui.flush();
+    ui.press("escape");
+    let original = ui.read(|s| s.active_source().unwrap().clone());
+    let sources = ui.read(|s| s.hub.sources.clone());
+    assert_eq!(sources.len(), 3);
+    for other in sources.into_iter().filter(|s| s != &original) {
+        ui.action(Action::Source(other));
+        ui.flush();
+        ui.read(|s| {
+            assert!(s.edition().is_some());
+            assert!(s.paper().is_none_or(|p| p.review.comments.is_empty()));
+        });
+    }
+    ui.action(Action::Source(original.clone()));
+    ui.scenario.lock().unwrap().queue_status = Some(401);
+    ui.action(Action::Refresh);
+    ui.flush();
+    ui.read(|s| {
+        assert_eq!(
+            s.paper().unwrap().review.comments[0].body,
+            "A private draft"
+        )
+    });
+    ui.cx.update(|w, cx| {
+        ui.app.update(cx, |s, cx| {
+            let i = s
+                .accounts
+                .items
+                .iter()
+                .position(|a| {
+                    &a.server == original.space.project.server()
+                        && Some(a.id) == original.space.account
+                })
+                .unwrap();
+            s.disconnect_account(i, w, cx);
+            assert!(s.accounts.removing.is_some());
+            assert_eq!(s.accounts.items.len(), 3);
+            s.accounts.removing = None;
+        })
+    });
+    assert!(ui.scenario.lock().unwrap().writes.is_empty());
+}
+
+#[gpui::test]
 fn setup_distinguishes_no_remote_expiry_permissions_and_an_empty_queue(cx: &mut TestAppContext) {
     use crate::inbox::AccessIssue;
     let mut ui = Screen::with_scenario(

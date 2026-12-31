@@ -180,6 +180,7 @@ impl Vetvi {
         cx.notify()
     }
     pub fn preference_page(&mut self, section: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.accounts.removing = None;
         if section == INTEGRATIONS {
             self.unlock_accounts(None, w, cx);
         }

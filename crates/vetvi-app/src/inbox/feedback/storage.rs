@@ -142,6 +142,22 @@ impl Paper {
 }
 
 impl Hub {
+    pub fn account_drafts(&self, server: &Server, id: u64, cx: &App) -> usize {
+        self.papers
+            .iter()
+            .filter(|(k, p)| k.belongs_to(server, id) && p.has_drafts(cx))
+            .count()
+            + self
+                .forms
+                .iter()
+                .filter(|((space, _), form)| {
+                    space.project.server() == server
+                        && space.account == Some(id)
+                        && form.has_text(cx)
+                })
+                .count()
+    }
+
     pub fn sending(&self, server: &Server, id: u64) -> bool {
         if self.forms.iter().any(|((space, _), form)| {
             space.project.server() == server && space.account == Some(id) && form.pending.is_some()

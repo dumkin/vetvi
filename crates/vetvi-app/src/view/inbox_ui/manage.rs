@@ -44,7 +44,12 @@ impl Vetvi {
         if let Some(panel) = &r.confirm {
             let op = panel.operation;
             let id = panel.id;
-            let title = format!("{} {} as @{login}?", op.verb(), ticket.label());
+            let title = format!(
+                "{} {} as @{login} on {}?",
+                op.verb(),
+                ticket.label(),
+                ticket.project().server().host()
+            );
             let target = if let (Some(rev), Operation::Merge) = (&detail.revision, op) {
                 format!(
                     "{}  ·  {} ({}) → {}",

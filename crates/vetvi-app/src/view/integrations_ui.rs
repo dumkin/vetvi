@@ -23,6 +23,33 @@ impl Vetvi {
         c: Paint,
         cx: &Context<Self>,
     ) -> Div {
+        if let Some(login) = &self.accounts.device {
+            let site = login.provider.domain();
+            let mut body = col()
+                .gap_2()
+                .child(txt(format!("Sign in on {site}")).font_weight(FontWeight::SEMIBOLD));
+            if let Some(code) = &login.code {
+                body=body.child(div().child("Enter this code only on the page Vetvi opened. Return here after authorizing the app."))
+                    .child(mono(code.clone()).text_size(px(22.)).text_color(rgb(c.link))).child(txt("Waiting for authorization…"));
+            } else {
+                body = body.child(txt("Requesting a code…"))
+            }
+            return body.child(
+                line()
+                    .id("cancel-device")
+                    .debug_selector(|| "cancel-device".into())
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .text_color(rgb(c.link))
+                    .child("Use CLI or token instead")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.accounts.device = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        let browser = integrations::form(title) == Some((provider, false))
+            && integrations::registration(provider).is_some();
         let details = match provider {
             Provider::GitHub => {
                 "Select the repositories to review. Give Pull requests and Issues read and write access, and Contents read access. Merging also requires Contents write access."
@@ -33,6 +60,13 @@ impl Vetvi {
         };
         col()
             .gap_2()
+            .when(browser,|v|v.child(line().id("use-browser").debug_selector(||"use-browser".into()).role(Role::Button)
+                .aria_label("Sign in with browser").cursor_pointer().gap_2().px_3().py_2().rounded(px(6.))
+                .bg(rgb(tint(c.panel,c.link,12))).text_color(rgb(c.link)).hover(move|v|v.bg(rgb(c.select)))
+                .child(icon("external-link")).child("Sign in with browser")
+                .on_click(cx.listener(move|s,_,w,cx|s.start_device_login(title,w,cx))))
+                .child(div().text_color(rgb(c.muted)).child(if provider==Provider::GitHub{"Requests the repo scope for private projects. Use a fine-grained token to limit access."}else{"Requests the api scope. Use a read_api token for read-only access."})))
+            .when(!browser,|v|v.child(div().text_color(rgb(c.muted)).child("Browser sign-in is not configured for this host. Use a signed-in CLI or paste a token.")))
             .child(
                 line().id("use-cli").debug_selector(||"use-cli".into()).role(Role::Button)
                     .aria_label(format!("Use signed-in {} account",provider.cli()))
@@ -204,6 +238,11 @@ impl Vetvi {
                 } else {
                     ("Connecting…", c.muted)
                 };
+                let removing = self
+                    .accounts
+                    .removing
+                    .as_ref()
+                    .is_some_and(|(server, id)| server == &a.server && *id == a.id);
                 let host = (!a.server.is_cloud()).then(|| a.server.host().to_owned());
                 card = card.child(
                     line()
@@ -248,11 +287,16 @@ impl Vetvi {
                             .child(
                                 line()
                                     .id(("account-remove", index))
+                                    .debug_selector(move || format!("account-remove-{index}"))
                                     .role(Role::Button)
                                     .px_1()
                                     .text_color(rgb(c.muted))
                                     .cursor_pointer()
-                                    .child("Disconnect")
+                                    .child(if removing {
+                                        "Delete drafts and disconnect"
+                                    } else {
+                                        "Disconnect"
+                                    })
                                     .hover(move |v| v.text_color(rgb(c.red)))
                                     .on_click(cx.listener(move |s, _, w, cx| {
                                         s.disconnect_account(index, w, cx)
@@ -260,6 +304,13 @@ impl Vetvi {
                             )
                         }),
                 );
+                if removing {
+                    let n = self.hub.account_drafts(&a.server, a.id, cx);
+                    card=card.child(col().gap_1()
+                        .child(div().text_color(rgb(c.gold)).child(format!("Disconnecting @{} on {} removes saved drafts, viewed files and open drafts ({n}) from Vetvi. Posted comments stay on the host.",a.login,a.server.host())))
+                        .child(line().id(("keep-account",index)).debug_selector(move||format!("keep-account-{index}")).cursor_pointer().role(Role::Button)
+                            .child("Keep account").text_color(rgb(c.link)).on_click(cx.listener(|s,_,_,cx|{s.accounts.removing=None;cx.notify();}))));
+                }
                 if let Some(error) = &a.failure {
                     card = card.child(div().text_color(rgb(c.gold)).child(error.clone()));
                 }
@@ -283,6 +334,7 @@ impl Vetvi {
                                 "square"
                             }))
                             .child("Keep review drafts and viewed files on this device")
+                            .tooltip(|w,cx|Tooltip::new("Turning this off deletes all saved drafts and viewed files for this account. Open drafts stay in memory.").build(w,cx))
                             .on_click(
                                 cx.listener(move |s, _, _, cx| s.toggle_review_storage(index, cx)),
                             ),
