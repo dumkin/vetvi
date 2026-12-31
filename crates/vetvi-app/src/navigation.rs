@@ -587,7 +587,7 @@ impl Tab {
             return self
                 .status
                 .as_ref()
-                .map(summary)
+                .map(|s| change_label(&s.summary()))
                 .unwrap_or_else(|| "Current".into());
         }
         self.nav
@@ -623,12 +623,11 @@ impl Tab {
 pub(crate) fn conflict_count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "conflict" } else { "conflicts" })
 }
-pub(crate) fn summary(status: &read::Status) -> String {
-    let conflicts = status.files.iter().filter(|f| f.conflict).count();
-    if conflicts > 0 {
-        conflict_count(conflicts)
-    } else if !status.files.is_empty() {
-        format!("{} changed", status.changed_paths().count())
+pub(crate) fn change_label(status: &read::StatusSummary) -> String {
+    if status.conflicts > 0 {
+        conflict_count(status.conflicts)
+    } else if status.edits > 0 {
+        format!("{} changed", status.edits)
     } else if status.filters_disabled {
         "Filters off".into()
     } else {
@@ -995,7 +994,7 @@ impl Vetvi {
                                     wip::Work::new(&path, &root, &key, &status),
                                 );
                                 s.projects.update(&root, &status);
-                                summary(&status)
+                                change_label(&status.summary())
                             }
                             other => {
                                 s.t.work.remove(&path);

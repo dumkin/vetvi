@@ -786,6 +786,40 @@ fn linked_worktree_detached_head_stash_and_reflog() {
 }
 
 #[test]
+fn nested_summary_matches_status_for_recreated_paths_and_conflicts() {
+    let dir = repo();
+    let root = dir.path();
+    save(root, "a", "initial\n");
+    save(root, "a", "ours\n");
+    let ours = run(root, &["rev-parse", "HEAD"]);
+    run(root, &["switch", "--detach", "HEAD~1"]);
+    save(root, "a", "theirs\n");
+
+    let location = locate(root).unwrap();
+    let check = |edits, conflicts| {
+        let index = run(root, &["ls-files", "--stage"]);
+        let badge = submodule_summary(&location).unwrap();
+        assert_eq!(badge, status(root).unwrap().summary());
+        assert_eq!(
+            badge.head.as_deref(),
+            Some(run(root, &["rev-parse", "HEAD"]).as_str())
+        );
+        assert_eq!((badge.edits, badge.conflicts), (edits, conflicts));
+        assert_eq!(run(root, &["ls-files", "--stage"]), index);
+    };
+    check(0, 0);
+    run(root, &["rm", "--cached", "a"]);
+    check(1, 0);
+    run(root, &["add", "a"]);
+    run(root, &["read-tree", "-i", "-m", "HEAD~1", "HEAD", &ours]);
+    check(1, 1);
+
+    let mut changed = location;
+    changed.common_dir = root.to_owned();
+    assert!(submodule_summary(&changed).is_err());
+}
+
+#[test]
 fn no_automatic_external_filter_or_diff() {
     let dir = repo();
     let root = dir.path();
@@ -805,6 +839,9 @@ fn no_automatic_external_filter_or_diff() {
     }
     fs::write(root.join("a"), "longer\n").unwrap();
     assert!(status(root).unwrap().filters_disabled);
+    let badge = submodule_summary(&locate(root).unwrap()).unwrap();
+    assert!(badge.filters_disabled);
+    assert_eq!(badge, status(root).unwrap().summary());
     let work = wip(root, WorktreeMode::Unstaged);
     assert!(first_patch(root, &work).text.contains("+longer"));
     assert!(!root.join("hook-ran").exists());

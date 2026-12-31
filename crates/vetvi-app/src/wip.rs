@@ -374,7 +374,10 @@ mod tests {
         assert_eq!(Tab::working_files(&status).len(), 7);
         assert_eq!(work.count, 5);
         assert!(work.caption().ends_with("1 conflict"));
-        assert_eq!(crate::navigation::summary(&status), "1 conflict");
+        assert_eq!(
+            crate::navigation::change_label(&status.summary()),
+            "1 conflict"
+        );
         assert_eq!(
             work.changes.groups().collect::<Vec<_>>(),
             [
@@ -408,7 +411,10 @@ mod tests {
         let work = Work::new(root, root, "id", &status);
         assert_eq!(work.count, 3);
         assert_eq!(crate::projects::Summary::from(&status).dirty, 3);
-        assert_eq!(crate::navigation::summary(&status), "3 changed");
+        assert_eq!(
+            crate::navigation::change_label(&status.summary()),
+            "3 changed"
+        );
         let mut t = Tab {
             files: Tab::working_files(&status),
             linked: Some(super::Preview { work, status }),

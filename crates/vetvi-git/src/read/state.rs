@@ -535,7 +535,26 @@ impl CommitAuthor {
     }
 }
 
+/// Display-only information for a nested worktree. This deliberately
+/// carries no index, collision report, or proof that could authorize a write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusSummary {
+    pub head: Option<String>,
+    pub edits: usize,
+    pub conflicts: usize,
+    pub filters_disabled: bool,
+}
+
 impl Status {
+    pub fn summary(&self) -> StatusSummary {
+        StatusSummary {
+            head: self.head.clone(),
+            edits: self.changed_paths().count(),
+            conflicts: self.files.iter().filter(|f| f.conflict).count(),
+            filters_disabled: self.filters_disabled,
+        }
+    }
+
     /// Count each destination once in a summary, but keep the original
     /// entries for file actions. A staged deletion followed by recreating
     /// the path produces both a D record and an untracked record. The
@@ -865,12 +884,29 @@ pub(crate) fn status_from_config(root: &Path, config: &[u8]) -> Result<Status> {
     read_status(super::process::from_config(root, config)?)
 }
 
-fn read_status((mut cmd, filters_disabled): (std::process::Command, bool)) -> Result<Status> {
+/// A submodule badge needs the current HEAD and changed paths, not the
+/// upstream walk or the full index used for collision checks in an open tab.
+/// Validate the child separately and still disable every external filter.
+pub fn submodule_summary(location: &Location) -> Result<StatusSummary> {
+    ensure!(!location.bare, "Expected a submodule worktree");
+    discover_trusted(location)?;
+    let command = super::process::worktree_command(&location.root)?;
+    Ok(scan_status(command, "--no-ahead-behind")?.summary())
+}
+
+fn read_status(command: (std::process::Command, bool)) -> Result<Status> {
+    scan_status(command, "--ahead-behind")
+}
+
+fn scan_status(
+    (mut cmd, filters_disabled): (std::process::Command, bool),
+    counts: &str,
+) -> Result<Status> {
     let data = checked(cmd.args([
         "status",
         "--porcelain=v2",
         "--branch",
-        "--ahead-behind",
+        counts,
         "--renames",
         "-z",
         "--untracked-files=all",

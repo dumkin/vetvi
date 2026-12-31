@@ -31,13 +31,13 @@ impl Module {
         }
     }
 
-    fn record(&mut self, status: &read::Status) {
+    fn record(&mut self, status: &read::StatusSummary) {
         let moved = status.head.as_ref() != Some(&self.link.oid);
         self.head = status.head.clone();
         self.state = State::Checked {
             moved,
-            edits: status.changed_paths().count(),
-            summary: navigation::summary(status),
+            edits: status.edits,
+            summary: navigation::change_label(status),
         };
     }
 
@@ -190,8 +190,7 @@ impl Module {
         }
         *budget -= 1;
         let verified = profile::verified(&root, key)?;
-        read::discover_trusted(&verified)?;
-        self.record(&read::status(&root)?);
+        self.record(&read::submodule_summary(&verified)?);
         Ok(())
     }
 }
@@ -232,14 +231,14 @@ mod tests {
         let mut module = sample();
         let mut status = read::Status::default();
         status.head = Some(module.link.oid.clone());
-        module.record(&status);
+        module.record(&status.summary());
         assert_eq!(module.badge(false), "Clean");
         status.filters_disabled = true;
-        module.record(&status);
+        module.record(&status.summary());
         assert_eq!(module.badge(false), "Filters off");
         assert!(!module.changed());
         status.head = Some("b".repeat(40));
-        module.record(&status);
+        module.record(&status.summary());
         assert_eq!(module.badge(false), "Commit changed");
         assert!(module.changed());
         assert!(!module.has_edits());
@@ -254,7 +253,7 @@ mod tests {
             worktree: 'M',
             conflict: false,
         });
-        module.record(&status);
+        module.record(&status.summary());
         assert!(!module.can_update());
         assert_eq!(module.badge(false), "Commit + 1 changed");
         assert!(module.has_edits());
