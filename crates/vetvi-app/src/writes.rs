@@ -256,6 +256,31 @@ impl Vetvi {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.write_task_outcome(
+            operation,
+            checkout,
+            run,
+            move |s, data, here, w, cx| {
+                if let Some(data) = data {
+                    after(s, data, here, w, cx);
+                }
+            },
+            w,
+            cx,
+        );
+    }
+
+    /// A flow with a pending editor needs to unlock it even on verification
+    /// or write failure. Only a successful write supplies follow-up data.
+    pub fn write_task_outcome<T: Send + 'static>(
+        &mut self,
+        operation: Op,
+        checkout: Option<async_channel::Receiver<(String, std::time::Instant)>>,
+        run: impl FnOnce(Option<read::Location>) -> Result<(ops::Attempt, T)> + Send + 'static,
+        after: impl FnOnce(&mut Self, Option<T>, bool, &mut Window, &mut Context<Self>) + 'static,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.checkout_frame = None;
         let generation = self.seq;
         let ui = self.ui_seq;
@@ -414,6 +439,7 @@ impl Vetvi {
                                 s.message = "Review canceled. No changes made.".into();
                             }
                         }
+                        after(s, None, false, w, cx);
                         s.start_fetches(w, cx);
                         cx.notify();
                         return;
@@ -451,9 +477,7 @@ impl Vetvi {
                     s.db.record_diagnostic(&job.key, &job.trace.record);
                     s.detached_result(job, result, logged, w, cx);
                 }
-                if let Some(data) = follow_up {
-                    after(s, data, here, w, cx);
-                }
+                after(s, follow_up, here, w, cx);
                 s.start_fetches(w, cx);
                 cx.notify();
             });

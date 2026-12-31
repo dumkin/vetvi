@@ -65,11 +65,7 @@ pub(super) fn editor(
             ),
     );
     if f.pending.is_some() {
-        return pane.child(
-            txt(format!("Creating {item}…"))
-                .text_color(rgb(c.muted))
-                .p_4(),
-        );
+        return pane.child(txt(f.progress).text_color(rgb(c.muted)).p_4());
     }
     let mut form = col()
         .flex_shrink_0()
@@ -97,6 +93,64 @@ pub(super) fn editor(
                         ),
                 ),
         );
+    if let Some(offer) = &f.offer {
+        let p = &offer.review;
+        return pane.child(
+            col()
+                .id("request-push-review")
+                .flex_1()
+                .overflow_y_scroll()
+                .items_center()
+                .child(
+                    form.child(txt("Push and create").font_weight(FontWeight::SEMIBOLD))
+                        .child(div().child(format!(
+                            "{} at {} → {}",
+                            p.source_branch,
+                            p.source,
+                            p.target.name()
+                        )))
+                        .child(div().text_color(rgb(c.muted)).child(p.url.clone()))
+                        .child(div().child(format!(
+                            "{} → {} · {}",
+                            p.target.branch,
+                            offer.base,
+                            f.title.read(cx).value()
+                        )))
+                        .child(div().text_color(rgb(c.muted)).child(if f.draft {
+                            "Creates a draft. Uncommitted changes stay here."
+                        } else {
+                            "Opens a request for review. Uncommitted changes stay here."
+                        }))
+                        .child(
+                            line()
+                                .gap_2()
+                                .child(
+                                    control(
+                                        "request-back",
+                                        Do::Compose(Op::Back(id)),
+                                        "Back to draft",
+                                        c,
+                                        cx,
+                                    )
+                                    .child("Back"),
+                                )
+                                .child(
+                                    control(
+                                        "push-create",
+                                        Do::Compose(Op::Push(id)),
+                                        format!("Push {} and create the request", p.target.name()),
+                                        c,
+                                        cx,
+                                    )
+                                    .bg(rgb(c.accent))
+                                    .text_color(rgb(c.bg))
+                                    .child(icon("arrow-up"))
+                                    .child("Push and create"),
+                                ),
+                        ),
+                ),
+        );
+    }
     if kind == Kind::Request {
         form = form
             .child(
@@ -116,8 +170,70 @@ pub(super) fn editor(
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(c.muted))
-                    .child("Use published branches. Local changes stay on this device."),
+                    .child(format!(
+                        "{} · Create uses published branches only.",
+                        source.remote
+                    )),
             );
+        if let Some(message) = &f.published {
+            form = form.child(div().text_color(rgb(c.accent)).child(message.clone()));
+        } else if let Some(local) = &f.local {
+            if local.remote == source.remote {
+                form = form.child(
+                    line()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(txt(format!("Local · {}", local.branch))),
+                        )
+                        .child(
+                            control(
+                                "review-push",
+                                Do::Compose(Op::ReviewPush(id)),
+                                "Review the exact push URL and source commit",
+                                c,
+                                cx,
+                            )
+                            .text_color(rgb(c.link))
+                            .child(icon("arrow-up"))
+                            .child("Review push…"),
+                        ),
+                );
+            } else {
+                form = form.child(div().text_color(rgb(c.gold)).child(format!(
+                    "The local branch tracks {}. Create cross-project requests on the host.",
+                    local.remote
+                )));
+            }
+        }
+        form = form.child(
+            line()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    control(
+                        "request-template",
+                        Do::Compose(Op::Template(id)),
+                        "Append a Markdown template from the fetched target",
+                        c,
+                        cx,
+                    )
+                    .child("Add template…"),
+                )
+                .child(
+                    control(
+                        "request-host",
+                        Do::Compose(Op::Host(id)),
+                        "Create a request from a fork in your browser",
+                        c,
+                        cx,
+                    )
+                    .child(icon("external-link"))
+                    .child("From a fork"),
+                ),
+        );
     }
     form = form.child(Input::new(&f.title)).child(
         line()
@@ -154,6 +270,21 @@ pub(super) fn editor(
     }
     if let Some(e) = &f.error {
         form = form.child(div().text_color(rgb(c.gold)).child(e.clone()));
+    }
+    if let Some(ticket) = &f.existing {
+        form = form.child(
+            line().child(
+                control(
+                    "existing-request",
+                    Do::Browser(ticket.clone()),
+                    "View the existing request on the host",
+                    c,
+                    cx,
+                )
+                .child(icon("external-link"))
+                .child(format!("Open {}", ticket.label())),
+            ),
+        );
     }
     let submit = if width < 435. {
         "Create".to_owned()

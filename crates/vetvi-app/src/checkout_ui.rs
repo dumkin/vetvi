@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 mod checkout;
 mod history;
 #[path = "../../vetvi-git/tests/ops_support/mod.rs"]
-mod ops_support;
+pub(crate) mod ops_support;
 pub(crate) mod reader;
 mod staging;
 

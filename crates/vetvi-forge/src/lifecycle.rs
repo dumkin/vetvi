@@ -6,6 +6,8 @@ use anyhow::{Context, Result, ensure};
 use reqwest::Method;
 use serde_json::{Value, json};
 
+mod creation;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Creation {
     Issue,

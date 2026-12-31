@@ -1,5 +1,50 @@
 use super::*;
 
+#[test]
+fn check_published_branches_across_pages_without_matching_a_fork() {
+    for host in [Provider::GitHub, Provider::GitLab] {
+        let (script, session, project) = Script::session(host);
+        let item = Creation::Request {
+            source: "fix/review".into(),
+            target: "main".into(),
+            draft: true,
+        };
+        let mut row = detail(host);
+        let mut fork = row.clone();
+        if host == Provider::GitHub {
+            fork["head"]["repo"] = json!({"full_name":"fork/widget"});
+            row["head"]["repo"] = json!({"full_name":"TEAM/Widget"});
+        } else {
+            fork["source_project_id"] = json!(42);
+            fork["target_project_id"] = json!(43);
+            row["source_project_id"] = json!(43);
+            row["target_project_id"] = json!(43);
+        }
+        script.replies.lock().unwrap().push_back(Ok(Reply {
+            json: json!([fork]),
+            next: true,
+        }));
+        script.reply(json!([row]));
+        assert_eq!(
+            session.open_request(&project, &item).unwrap(),
+            project.ticket(Kind::Request, 17)
+        );
+        let calls = script.take();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|c| c.method == Method::GET));
+        assert_eq!(calls[1].param("page"), "2");
+        if host == Provider::GitHub {
+            assert_eq!(calls[0].param("head"), "team:fix/review");
+            assert_eq!(calls[0].param("base"), "main");
+        } else {
+            assert_eq!(calls[0].param("source_branch"), "fix/review");
+            assert_eq!(calls[0].param("target_branch"), "main");
+        }
+        script.reply(json!([detail(host)]));
+        assert!(session.open_request(&project, &item).is_err());
+    }
+}
+
 fn issue(provider: Provider) -> Value {
     let mut raw = detail(provider);
     for key in [

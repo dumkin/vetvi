@@ -30,6 +30,24 @@ Drafts belong to their own worktree, branch and operation. Vetvi keeps a failed 
 
 On the repositories screen, type **/** to search. **P** pins the recent repository. **Ctrl+G** chooses a group. **Alt+F** fetches one repository and **Ctrl+Shift+F** opens group fetch. In a repository, **Ctrl+Shift+F** fetches its remotes directly. Use **Last fetch** in the palette for the result.
 
+## Create a pull or merge request
+
+Open **New** in the repository's request list or start from a local branch.
+Check the selected server, project, account, and branch names. **Create** uses
+published branches. For a local branch, **Review push** checks the destination
+and shows the exact commit before **Push and create**. Only a new branch or a
+fast-forward update is allowed. **From a fork** opens the host's creation page.
+
+**Add template** appends a Markdown template from the last fetched target
+branch. Fetch first if it is out of date. See the [GitHub template locations](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository)
+and [GitLab description templates](https://docs.gitlab.com/user/project/description_templates/).
+
+If publication succeeds and creation fails, keep the form and use **Create**
+to continue. Vetvi checks for an open request between the same branches of
+the same project before posting. If it finds one, it keeps the local draft
+and offers to open the existing request. Keep the window open while working
+on an unsent request.
+
 ## Review a pull or merge request
 
 In **Pull or merge requests**, use **Up** and **Down** to pick a request. **Enter** opens its files. **F1** lists commands for the current view and **Ctrl+K** opens the command palette. Use **Cmd** for **Ctrl** on macOS. Search and text editors keep normal typing and input method controls.

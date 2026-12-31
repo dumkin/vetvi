@@ -2,6 +2,8 @@
 //! Leaving the queue hides drafts. Only the visible Create button can post.
 use super::*;
 use vetvi_forge::Creation;
+mod publish;
+use publish::{Local, Offer};
 
 #[derive(Clone)]
 pub enum Compose {
@@ -9,6 +11,12 @@ pub enum Compose {
     FromBranch(Source, String),
     PickBranch(u64, bool),
     Branch(u64, bool, String),
+    ReviewPush(u64),
+    Push(u64),
+    Back(u64),
+    Template(u64),
+    Insert(u64, String, String),
+    Host(u64),
     Draft(u64),
     Preview(u64),
     Create(u64),
@@ -24,11 +32,26 @@ pub struct Form {
     pub target: Entity<InputState>,
     pub draft: bool,
     pub preview: bool,
+    pub local: Option<Local>,
+    pub offer: Option<Offer>,
+    pub published: Option<String>,
+    pub existing: Option<Ticket>,
+    pub progress: &'static str,
     pub error: Option<String>,
     pub pending: Option<u64>,
 }
 
 impl Form {
+    fn item(&self, kind: Kind, cx: &App) -> Creation {
+        match kind {
+            Kind::Request => Creation::Request {
+                source: self.source.read(cx).value().trim().into(),
+                target: self.target.read(cx).value().trim().into(),
+                draft: self.draft,
+            },
+            Kind::Issue => Creation::Issue,
+        }
+    }
     pub(super) fn inputs(&self) -> impl Iterator<Item = &Entity<InputState>> {
         [&self.title, &self.source, &self.target].into_iter()
     }
@@ -59,7 +82,13 @@ impl Vetvi {
                 self.ensure_desk(&source.space);
                 return self.new_ticket(Kind::Request, Some(branch.clone()), w, cx);
             }
-            Compose::Draft(id)
+            Compose::ReviewPush(id)
+            | Compose::Push(id)
+            | Compose::Back(id)
+            | Compose::Template(id)
+            | Compose::Insert(id, ..)
+            | Compose::Host(id)
+            | Compose::Draft(id)
             | Compose::Preview(id)
             | Compose::PickBranch(id, _)
             | Compose::Branch(id, _, _)
@@ -78,6 +107,30 @@ impl Vetvi {
         }
         match op {
             Compose::New(_) | Compose::FromBranch(..) => unreachable!(),
+            Compose::Host(_) => cx.open_url(&key.0.project.new_request_link()),
+            Compose::ReviewPush(_) => self.prepare_publication(key, source, w, cx),
+            Compose::Back(_) => form.offer = None,
+            Compose::Push(_) => self.publish_and_create(key, source, w, cx),
+            Compose::Template(_) => self.request_templates(key, source, w, cx),
+            Compose::Insert(_, base, text) => {
+                if form.target.read(cx).value().trim() != base || form.body.read(cx).is_composing()
+                {
+                    form.error = Some("Target or input changed. Choose a template again.".into());
+                    return;
+                }
+                let previous = form.body.read(cx).value();
+                let next = if previous.is_empty() {
+                    text
+                } else {
+                    format!("{previous}\n\n{text}")
+                };
+                form.preview = false;
+                form.body.update(cx, |state, cx| {
+                    state.set_value(next, w, cx);
+                    state.focus(w, cx);
+                });
+                form.error = None;
+            }
             Compose::PickBranch(_, head) => {
                 let mut options = Vec::new();
                 for r in &self.t.refs {
@@ -159,7 +212,7 @@ impl Vetvi {
         if self.inbox_kind() != Some(kind) || branch.is_some() {
             self.present_inbox(kind, None, w, cx);
         }
-        let key = (source.space, kind);
+        let key = (source.space.clone(), kind);
         if let Some(form) = self.hub.forms.get_mut(&key) {
             if let Some(branch) = branch
                 && form.source.read(cx).value().as_str() != branch
@@ -177,6 +230,13 @@ impl Vetvi {
         let current = branch
             .or_else(|| self.t.branch_name().map(str::to_owned))
             .unwrap_or_default();
+        let local = (kind == Kind::Request)
+            .then(|| self.request_local(&source, &current))
+            .flatten();
+        let current = local
+            .as_ref()
+            .map(|l| l.destination.clone())
+            .unwrap_or(current);
         let title = field("Title", String::new(), w, cx);
         title.read(cx).focus_handle(cx).focus(w, cx);
         let form = Form {
@@ -189,6 +249,11 @@ impl Vetvi {
             target: field("Target branch", String::new(), w, cx),
             draft: false,
             preview: false,
+            local,
+            offer: None,
+            published: None,
+            existing: None,
+            progress: "",
             error: None,
             pending: None,
         };
@@ -230,13 +295,12 @@ impl Vetvi {
         if form.pending.is_some() {
             return;
         }
-        let item = match key.1 {
-            Kind::Request => Creation::Request {
-                source: form.source.read(cx).value().trim().into(),
-                target: form.target.read(cx).value().trim().into(),
-                draft: form.draft,
-            },
-            Kind::Issue => Creation::Issue,
+        let item = form.item(key.1, cx);
+        form.existing = None;
+        form.progress = if key.1 == Kind::Request {
+            "Checking open requests…"
+        } else {
+            "Creating issue…"
         };
         let title = form.title.read(cx).value().to_string();
         let body = form.body.read(cx).value().to_string();
@@ -247,7 +311,15 @@ impl Vetvi {
         self.host_worker(
             w,
             cx,
-            move || client.create(&project, &item, &title, &body),
+            move || {
+                item.validate(project.provider(), &title, &body)?;
+                if let Some(existing) = client.open_request(&project, &item)? {
+                    return Ok((existing, true));
+                }
+                client
+                    .create(&project, &item, &title, &body)
+                    .map(|t| (t, false))
+            },
             move |s, result, w, cx| {
                 s.load_deliveries(w, cx);
                 let Some(form) = s
@@ -261,7 +333,14 @@ impl Vetvi {
                 form.pending = None;
                 match result {
                     Err(e) => form.error = Some(e.to_string()),
-                    Ok(ticket) => {
+                    Ok((ticket, true)) => {
+                        form.error = Some(format!(
+                            "{} is already open for these branches. Your draft is still here.",
+                            ticket.label()
+                        ));
+                        form.existing = Some(ticket);
+                    }
+                    Ok((ticket, false)) => {
                         let visible = s.hub.active_form == Some(form.id)
                             && s.inbox_kind() == Some(key.1)
                             && s.active_source()

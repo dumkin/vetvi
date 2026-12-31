@@ -17,7 +17,8 @@ fn card(number: u64, title: &str, author: &str) -> Value {
         "requested_reviewers":[{"login":"casey"}],"reviewers":[{"username":"casey"}],
         "state":"open","comments":2,"user_notes_count":2,"changed_files":3,"draft":number==93,
         "updated_at":"2026-12-28T09:21:01Z","additions":5,"deletions":1,"commits":1,
-        "head":{"ref":"feature/refresh","sha":"a".repeat(40)},"base":{"ref":"main","sha":"b".repeat(40)},
+        "source_project_id":11,"target_project_id":11,
+        "head":{"repo":{"full_name":"team/atlas"},"ref":"feature/refresh","sha":"a".repeat(40)},"base":{"ref":"main","sha":"b".repeat(40)},
         "diff_refs":{"base_sha":"c".repeat(40),"start_sha":"b".repeat(40),"head_sha":"a".repeat(40)},
         "source_branch":"feature/refresh","target_branch":"main"
     })
@@ -54,6 +55,7 @@ struct Scenario {
     ci_jobs: bool,
     delayed_merge: bool,
     partial: bool,
+    reject_create: bool,
     drop_response: usize,
     writes: Vec<String>,
     discussions: Vec<Value>,
@@ -175,6 +177,9 @@ fn account(
                 anyhow::ensure!(!lose, "Lost acknowledgment.");
             }
             if method == "POST" && matches!(segment, "pulls" | "merge_requests" | "issues") {
+                if state.reject_create {
+                    return Err(vetvi_forge::ApiError::simulated(422, false).into());
+                }
                 let n = 200 + records.len() as u64;
                 let mut item = cards[0].clone();
                 item["number"] = json!(n);

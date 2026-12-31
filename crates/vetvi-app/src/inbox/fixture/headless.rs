@@ -1788,6 +1788,182 @@ fn close_reopen_and_merge_use_one_confirmation_bound_to_the_current_revision(
 }
 
 #[gpui::test]
+fn publish_then_create_preserves_both_steps_after_a_host_rejection(cx: &mut TestAppContext) {
+    use crate::{
+        Op,
+        checkout_ui::ops_support::{Fixture, git, isolated},
+        inbox::Compose,
+        ops, profile, read,
+    };
+    use std::fs;
+    if !isolated(Some(
+        "inbox::fixture::headless::publish_then_create_preserves_both_steps_after_a_host_rejection",
+    )) {
+        return;
+    }
+    let remote = tempfile::tempdir().unwrap();
+    git(remote.path(), &["init", "--bare"]);
+    let root = Fixture::new();
+    let url = remote.path().to_str().unwrap();
+    fs::create_dir_all(root.root().join(".github")).unwrap();
+    let template = ".github/PULL_REQUEST_TEMPLATE.md";
+    root.commit(template, "## Test plan", "base");
+    root.git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@hub.example.test:team/atlas.git",
+    ]);
+    root.git(&["remote", "set-url", "--push", "origin", url]);
+    root.git(&["push", "origin", "main:main", "main:published/topic"]);
+    root.git(&["switch", "-c", "local", "--track", "origin/published/topic"]);
+    let old = root.git(&["rev-parse", "HEAD"]);
+    root.commit("file.txt", "text", "topic");
+    let tip = root.git(&["rev-parse", "HEAD"]);
+    fs::write(root.root().join(template), "Never use the working file").unwrap();
+    let loc = read::locate(root.root()).unwrap();
+    let mut ui = Screen::new(cx, 1280.);
+    let source = ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, _| {
+            s.t.path = loc.root.clone();
+            s.t.key = profile::identity(&loc).unwrap();
+            s.hub.repo = s.t.key.clone();
+            s.db.remember(&s.t.path, &s.t.key).unwrap();
+            s.t.repo = Some(read::discover(&loc.root).unwrap());
+            s.t.refs = read::refs(&loc.root).unwrap();
+            s.t.remotes = vec!["origin".into()];
+            s.hub.sources[0].clone()
+        })
+    });
+    ui.action(Action::Compose(Compose::FromBranch(source, "local".into())));
+    ui.cx.simulate_input("Publish the topic");
+    ui.press("tab");
+    ui.cx.simulate_input("Initial description");
+    ui.cx.update(|_, cx| {
+        assert_eq!(
+            ui.app
+                .read(cx)
+                .active_form()
+                .unwrap()
+                .source
+                .read(cx)
+                .value()
+                .as_str(),
+            "published/topic"
+        )
+    });
+    ui.click("request-template");
+    ui.read(|s| assert!(s.menu.is_some(), "{:?}", s.active_form().unwrap().error));
+    ui.press("enter");
+    ui.flush();
+    ui.click("review-push");
+    ui.read(|s| {
+        assert!(
+            s.active_form()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("different project")
+        )
+    });
+    let review = ops::ReviewedPush {
+        target: ops::PushTarget {
+            remote: "origin".into(),
+            branch: "published/topic".into(),
+        },
+        url: url.into(),
+        source_branch: "local".into(),
+        source: tip.clone(),
+        checkout: ("local".into(), tip.clone()),
+        expected: Some(old),
+        set_upstream: false,
+    };
+    let plan = ops::plan(&loc.root, Op::Publish(review.clone())).unwrap();
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, cx| {
+            s.hub
+                .forms
+                .values_mut()
+                .next()
+                .unwrap()
+                .local_preview(review, plan);
+            cx.notify();
+        })
+    });
+    ui.flush();
+    ui.scenario.lock().unwrap().reject_create = true;
+    ui.click("push-create");
+    assert_eq!(
+        git(remote.path(), &["rev-parse", "refs/heads/published/topic"]),
+        tip
+    );
+    ui.cx.update(|_, cx| {
+        let s = ui.app.read(cx);
+        let f = s
+            .active_form()
+            .unwrap_or_else(|| panic!("Missing editor: {}", s.message));
+        assert!(
+            f.published.is_some() && f.error.is_some(),
+            "{:?} {:?} {}",
+            f.published,
+            f.error,
+            s.message
+        );
+        assert_eq!(
+            f.body.read(cx).value().as_str(),
+            "Initial description\n\n## Test plan"
+        );
+        assert_eq!(f.title.read(cx).value().as_str(), "Publish the topic");
+    });
+    assert!(ui.cx.debug_bounds("review-push").is_none());
+    ui.scenario.lock().unwrap().reject_create = false;
+    ui.click("create-ticket");
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().ticket.number(), 200));
+    assert_eq!(ui.scenario.lock().unwrap().writes, ["pulls", "pulls"]);
+    assert_eq!(
+        fs::read(root.root().join(template)).unwrap(),
+        b"Never use the working file"
+    );
+}
+
+#[gpui::test]
+fn retry_after_lost_creation_finds_existing_branch_even_if_title_edited(cx: &mut TestAppContext) {
+    use crate::inbox::Compose;
+    let mut ui = Screen::new(cx, 1200.);
+    for index in 0..2 {
+        let source = ui.read(|s| s.hub.sources[index].clone());
+        ui.action(Action::Compose(Compose::FromBranch(
+            source,
+            "feature/a".into(),
+        )));
+        ui.cx.simulate_input("Before response loss");
+        ui.scenario.lock().unwrap().drop_response = index + 1;
+        ui.click("create-ticket");
+        ui.read(|s| assert!(s.active_form().unwrap().error.is_some()));
+        ui.cx.update(|w, cx| {
+            ui.app
+                .read(cx)
+                .active_form()
+                .unwrap()
+                .title
+                .clone()
+                .update(cx, |v, cx| v.set_value("Different title", w, cx));
+        });
+        ui.click("create-ticket");
+        ui.read(|s| {
+            assert_eq!(
+                s.active_form().unwrap().existing.as_ref().unwrap().number(),
+                200
+            )
+        });
+        assert!(ui.cx.debug_bounds("existing-request").is_some());
+        assert_eq!(ui.scenario.lock().unwrap().writes.len(), index + 1);
+        ui.click("discard-form");
+    }
+}
+
+#[gpui::test]
 fn compose_published_requests_and_issues_without_crossing_accounts(cx: &mut TestAppContext) {
     use crate::inbox::Compose;
     let mut ui = Screen::new(cx, 980.);
