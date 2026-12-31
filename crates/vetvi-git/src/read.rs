@@ -8,6 +8,8 @@ pub(crate) mod native;
 mod process;
 mod reviews;
 mod search;
+mod signature;
+pub use signature::{Signature, signature};
 mod state;
 mod tags;
 

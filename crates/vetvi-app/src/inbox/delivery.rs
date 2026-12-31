@@ -123,24 +123,29 @@ impl Vetvi {
         pane.checking = true;
         pane.confirming = false;
         let project = space.project.clone();
-        self.host_worker(w,cx,move||{
-            if matches!(op,ConfirmRelease(_)){
-                session.forget_delivery(&project,&record)?;
-                return Ok(None)
-            }
-            session.check_delivery(&project,&record).map(Some)
-        },move|s,reply,_,_|{
-            let Some(d)=s.hub.desks.get_mut(&space).filter(|d|d.delivery.nonce==nonce)else{return};
-            let pane=&mut d.delivery;
-            pane.checking=false;
-            pane.result=match reply{
-                Ok(None)=>{pane.items.remove(0);None}
-                Ok(Some(ids)) if ids.is_empty()=>Some("No exact match yet. Check on the host before allowing a new attempt.".into()),
-                Ok(Some(ids)) if ids.len()==1=>Some(format!("Confirmed · #{}. Retrying the same draft will reconcile it without resending.",ids[0])),
-                Ok(Some(ids))=>Some(format!("Multiple matches · {}. Check on the host. Nothing was resent.",ids.iter().map(|i|format!("#{i}")).collect::<Vec<_>>().join(", "))),
-                Err(e)=>Some(format!("Could not verify. {e}")),
-            }
-        });
+        let reference = record.reference();
+        self.host_worker(
+            w, cx,
+            move || {
+                if matches!(op, ConfirmRelease(_)) {
+                    session.forget_delivery(&project,&record)?;
+                    return Ok(None);
+                }
+                session.check_delivery(&project,&record).map(Some)
+            },
+            move |s,reply,_,_| {
+                let Some(d) = s.hub.desks.get_mut(&space).filter(|d|d.delivery.nonce==nonce) else {return};
+                let pane = &mut d.delivery;
+                pane.checking = false;
+                pane.result = match reply {
+                    Ok(None) => { pane.items.remove(0); None }
+                    Ok(Some(ids)) if ids.is_empty() => Some(format!("No exact match yet · {reference}. Check on the host before allowing a new attempt.")),
+                    Ok(Some(ids)) if ids.len()==1 => Some(format!("Confirmed · #{} · {reference}. Retrying the same draft will reconcile it without resending.",ids[0])),
+                    Ok(Some(ids)) => Some(format!("Multiple matches · {} · {reference}. Check on the host. Nothing was resent.",ids.iter().map(|i|format!("#{i}")).collect::<Vec<_>>().join(", "))),
+                    Err(e) => Some(format!("Could not verify {reference}. {e}")),
+                };
+            },
+        );
         cx.notify();
     }
 }

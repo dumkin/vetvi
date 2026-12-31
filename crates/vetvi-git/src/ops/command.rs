@@ -147,7 +147,7 @@ impl Git {
             .join(full.file_name().context("Invalid destination")?);
         Ok((parent, target))
     }
-    fn run(&self, cmd: &Cmd, reading: bool) -> Result<Output> {
+    pub(super) fn run(&self, cmd: &Cmd, reading: bool) -> Result<Output> {
         self.run_controlled(cmd, reading, None)
     }
     pub(super) fn transfer(&self, cmd: &Cmd, control: &CloneControl) -> Result<()> {
@@ -588,7 +588,7 @@ pub(super) fn empty_or_missing(path: &Path) -> Result<()> {
 }
 
 // Do not expose raw hook/transport diagnostics. They may contain credentials.
-fn check(cmd: &Cmd, out: &Output) -> Result<()> {
+pub(super) fn check(cmd: &Cmd, out: &Output) -> Result<()> {
     if out.status.success() {
         return Ok(());
     }

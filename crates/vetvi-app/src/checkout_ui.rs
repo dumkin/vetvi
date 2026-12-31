@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 #[path = "../../vetvi-git/tests/ops_support/checkout.rs"]
 mod checkout;
+mod composer;
 mod history;
 mod ignore;
 mod incoming;

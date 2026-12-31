@@ -613,7 +613,48 @@ impl Vetvi {
                 div()
                     .relative()
                     .key_context("CommitEditor")
-                    .child(Textarea::new(&self.draft).h(px(editor_height)))
+                    .child(
+                        col()
+                            .gap(px(3.))
+                            .child(
+                                line()
+                                    .gap_1()
+                                    .child(
+                                        btn("Template", composer::TEMPLATE, c, cx)
+                                            .h(px(26.))
+                                            .text_size(px(12.))
+                                            .text_color(rgb(c.link))
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(
+                                                    "Preview commit.template before inserting",
+                                                )
+                                                .build(w, cx)
+                                            }),
+                                    )
+                                    .child(
+                                        btn("Co-author", composer::AUTHOR, c, cx)
+                                            .h(px(26.))
+                                            .text_size(px(12.))
+                                            .text_color(rgb(c.link))
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new("Add a Co-authored-by trailer")
+                                                    .build(w, cx)
+                                            }),
+                                    ).child(fill()).when(self.draft_key.is_some(), |row| {
+                    let color = if length > SUBJECT_GUIDE { c.gold } else { c.muted };
+                    row.child(line().id("commit-length").flex_none().px_1().h(px(24.))
+                        .aria_label(format!("Subject length: {length} characters, {SUBJECT_GUIDE} recommended"))
+                        .accessibility_id("commit.subject_length").text_color(rgb(color))
+                        .child(mono(format!("{length}/{SUBJECT_GUIDE}")))
+                        .tooltip(|w,cx| Tooltip::new("Subject length · 72 characters recommended").build(w,cx)))
+                }),
+                            )
+                            .child(Textarea::new(&self.draft).h(px(34.)))
+                            .child(
+                                Textarea::new(&self.draft_body)
+                                    .h(px((editor_height - 36.).max(34.))),
+                            ),
+                    )
                     .when(c.hints, |v| {
                         v.child(hints::Hint {
                             owner: cx.entity().clone(),
@@ -660,30 +701,6 @@ impl Vetvi {
                             .child(txt(author.name.clone()).min_w_0().max_w(px(145.)))
                             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                     )
-                })
-                .when(self.draft_key.is_some(), |row| {
-                    let color = if length > SUBJECT_GUIDE {
-                        c.gold
-                    } else {
-                        c.muted
-                    };
-                    row.child(
-                        line()
-                            .id("commit-length")
-                            .flex_none()
-                            .px_1()
-                            .h(px(24.))
-                            .aria_label(format!(
-                                "Subject length: {length} characters, {SUBJECT_GUIDE} recommended"
-                            ))
-                            .accessibility_id("commit.subject_length")
-                            .text_color(rgb(color))
-                            .child(mono(format!("{length}/{SUBJECT_GUIDE}")))
-                            .tooltip(|w, cx| {
-                                Tooltip::new("Subject length · 72 characters recommended")
-                                    .build(w, cx)
-                            }),
-                    )
                 }),
         );
         let has_changes = count > 0 || self.amend;
@@ -705,7 +722,7 @@ impl Vetvi {
         } else if !has_changes {
             Some("Stage at least one file or change first.")
         } else if self.draft_key.is_none() || message.trim().is_empty() {
-            Some("Enter a commit message first.")
+            Some("Enter a commit summary first.")
         } else if t.pending_index.is_some() || self.writing() || self.busy {
             Some("Wait for the index to update.")
         } else {

@@ -131,6 +131,10 @@ enum Outcome {
     VerificationFailed,
     AuthenticationFailed,
     HostUnavailable,
+    HookRejected,
+    SigningAgentUnavailable,
+    SigningKeyUnavailable,
+    SshSigningFailed,
     SigningFailed,
     Conflict,
     PushUnconfirmed,
@@ -141,7 +145,16 @@ impl Outcome {
     fn failure(error: &anyhow::Error) -> Self {
         // These are application errors. Never copy the underlying Git output.
         let message = error.to_string();
-        if error.is::<ops::PushCheck>() {
+        if let Some(cause) = error.downcast_ref::<ops::CommitFailure>() {
+            use ops::CommitFailure::*;
+            match cause {
+                Hook { .. } => Self::HookRejected,
+                SigningAgent => Self::SigningAgentUnavailable,
+                SigningKey => Self::SigningKeyUnavailable,
+                SshSigning => Self::SshSigningFailed,
+                Signing => Self::SigningFailed,
+            }
+        } else if error.is::<ops::PushCheck>() {
             Self::PushUnconfirmed
         } else if message.starts_with("The index is locked.") {
             Self::IndexLocked
@@ -606,7 +619,43 @@ pub fn snapshot(
     format!("Now  {status}{detail} · watch {watch} · {profile} profile")
 }
 
+// A window-local pointer only. Do not keep a second copy of a report after Clear.
+pub struct Link {
+    key: String,
+    pub id: i64,
+    pub started_ms: u64,
+    message: u64,
+}
+
+fn fingerprint(value: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
+impl super::Vetvi {
+    pub fn failed_operation(&self) -> Option<&Link> {
+        self.failed_write.as_ref().filter(|link| {
+            !self.message.is_empty()
+                && link.key == self.t.key
+                && link.message == fingerprint(&self.message)
+        })
+    }
+}
+
 impl Record {
+    pub fn failure_link(&self, key: &str, message: &str) -> Option<Link> {
+        Some(Link {
+            key: key.to_string(),
+            id: self.id?,
+            started_ms: self.started_ms,
+            message: fingerprint(message),
+        })
+    }
+    pub fn matches(&self, link: &Link) -> bool {
+        self.id == Some(link.id) && self.started_ms == link.started_ms
+    }
     pub fn lines(&self, timestamp: &str) -> Vec<String> {
         let tag = self.id.map_or_else(|| "#–".to_owned(), |v| format!("#{v}"));
         let mut rows = Vec::new();

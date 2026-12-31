@@ -642,8 +642,10 @@ impl Snapshot {
             }
             s.verified_branch = Some((name.clone(), tip.to_owned()));
         }
-        if display {
+        if display || matches!(op, Operation::Commit { .. }) {
             s.custom_hooks = custom_hooks(&config);
+        }
+        if display {
             // A post-write observation only feeds the journal and file list.
             // It can never serve as a new plan or authorize another write.
             debug_assert!(op.index_only());

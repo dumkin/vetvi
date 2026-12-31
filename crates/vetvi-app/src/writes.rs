@@ -142,6 +142,7 @@ impl Vetvi {
         };
         if pending.generation < generation || pending.key != self.t.key {
             self.checkout_frame = None;
+            self.failed_write = None;
             return;
         }
         if pending.generation == generation
@@ -455,8 +456,37 @@ impl Vetvi {
                         }
                         _ => None,
                     };
+                    let failed = result.is_err();
+                    let restore = here
+                        && failed
+                        && matches!(operation, Op::Commit { .. })
+                        && s.t.working
+                        && s.menu.is_none()
+                        && s.settings.is_none()
+                        && s.activity.is_none();
                     s.finish_write(operation, result, update, &mut job.trace, w, cx);
+                    if restore {
+                        s.persist_draft(cx);
+                        if s.draft_focus(w, cx).is_none() {
+                            let editor = if s.composer.return_to_body {
+                                &s.draft_body
+                            } else {
+                                &s.draft
+                            };
+                            editor.update(cx, |d, cx| d.focus(w, cx));
+                        }
+                    }
                     s.db.record_diagnostic(&job.key, &job.trace.record);
+                    if job.canceled_queue {
+                        report_canceled_queue(&mut s.message);
+                    }
+                    if !logged {
+                        s.message
+                            .push_str(" · Operation history could not be saved.");
+                    }
+                    if failed && !s.message.is_empty() {
+                        s.failed_write = job.trace.record.failure_link(&s.t.key, &s.message);
+                    }
                     if let Some((branch, tip)) = target {
                         s.checkout_frame = Some(diagnostics::Checkout {
                             generation: generation + 1,
@@ -465,13 +495,6 @@ impl Vetvi {
                             tip,
                             trace: job.trace,
                         });
-                    }
-                    if job.canceled_queue {
-                        report_canceled_queue(&mut s.message);
-                    }
-                    if !logged {
-                        s.message
-                            .push_str(" · Operation history could not be saved.");
                     }
                 } else {
                     s.db.record_diagnostic(&job.key, &job.trace.record);
@@ -501,7 +524,7 @@ impl Vetvi {
             Ok(report) => {
                 if let Some((slot, sent)) = &job.draft {
                     if self.draft_key.as_ref() == Some(slot) {
-                        if self.draft.read(cx).value().as_ref() == sent {
+                        if &self.draft_text(cx) == sent {
                             self.finish_draft(sent, w, cx);
                         }
                     } else if !self.unsaved_drafts.clear_sent(&self.db, slot, sent) {

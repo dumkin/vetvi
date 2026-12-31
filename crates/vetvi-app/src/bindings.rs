@@ -218,7 +218,7 @@ impl Vetvi {
             }
             None if self.search_focus(w, cx) => 0,
             None if self.t.key.is_empty() => HOME,
-            None if self.draft.read(cx).focus_handle(cx).is_focused(w) => DRAFT,
+            None if self.draft_focus(w, cx).is_some() => DRAFT,
             None => match self.t.focus {
                 Focus::Graph => GRAPH,
                 Focus::Refs => REFS,

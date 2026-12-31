@@ -241,6 +241,7 @@ impl Vetvi {
         if self.fields.iter().any(|f| f.read(cx).is_composing())
             || self.edit.read(cx).is_composing()
             || self.draft.read(cx).is_composing()
+            || self.draft_body.read(cx).is_composing()
         {
             return;
         }
@@ -424,7 +425,22 @@ impl Vetvi {
             cx.notify();
             return;
         }
-        if self.draft.read(cx).focus_handle(cx).is_focused(w) && matches!(k, "escape" | "tab") {
+        if self.draft_focus(w, cx).is_some() && !ctrl && !m.alt {
+            let title = self.draft.read(cx).focus_handle(cx).is_focused(w);
+            if title && (k == "enter" || k == "tab" && !shift) || !title && k == "tab" && shift {
+                if title {
+                    self.draft_body.update(cx, |d, cx| d.focus(w, cx));
+                } else {
+                    self.draft.update(cx, |d, cx| d.focus(w, cx));
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+                cx.notify();
+                return;
+            }
+            if !matches!(k, "escape" | "tab") {
+                return;
+            }
             self.focus.focus(w, cx);
             if k == "tab" && !shift && !self.t.viewing {
                 self.advance_focus(false);

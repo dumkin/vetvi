@@ -4,6 +4,8 @@ mod branches;
 mod clone;
 pub use clone::{CloneControl, ClonePhase, sparse_scope};
 mod command;
+mod commit;
+pub use commit::CommitFailure;
 mod conflict;
 mod direct;
 use branches::{branches, stash_oid};
@@ -12,9 +14,11 @@ pub use direct::{Attempt, Direct, IndexUpdate};
 mod history;
 mod incoming;
 mod lfs;
+mod message;
 mod modules;
 pub use incoming::IncomingPatch;
 pub use lfs::{LfsPointer, lfs_pointers};
+pub use message::{Verdict, Verification, commit_template, verify_signature};
 mod index;
 mod init;
 pub use init::{AlreadyInitialized, initial_branch};
@@ -1047,7 +1051,23 @@ fn apply_checked(
                 None,
             ));
         }
-        return Ok((format!("{}\nHEAD {tip}{note}", result?), update));
+        let mut output = result?;
+        if let Operation::Commit { sign, .. } = &plan.op {
+            match crate::read::signature(&git.root, &tip) {
+                Ok(crate::read::Signature::Unsigned) if *sign => {
+                    output.push_str(" · Signing requested but no signature was found")
+                }
+                Ok(crate::read::Signature::Unsigned) => {}
+                Ok(kind) => {
+                    output.push_str(&format!(" · {} · verify in commit details", kind.label()))
+                }
+                Err(_) if *sign => {
+                    output.push_str(" · Signing requested · signature status unavailable")
+                }
+                Err(_) => {}
+            }
+        }
+        return Ok((format!("{output}\nHEAD {tip}{note}"), update));
     }
     result.map(|message| (message, None))
 }
@@ -1064,6 +1084,11 @@ fn run_steps(plan: &Plan) -> Result<String> {
     for (i, cmd) in plan.prepared.commands.iter().enumerate() {
         let result = match &plan.op {
             Operation::Init { .. } => init::run(plan, cmd),
+            Operation::Commit { .. } => commit::run(
+                git,
+                plan.before.as_ref().context("Missing commit preview.")?,
+                cmd,
+            ),
             Operation::LfsFile(pointer) => lfs::download(git, pointer, cmd),
             Operation::SaveConflict {
                 path,

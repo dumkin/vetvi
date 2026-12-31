@@ -527,6 +527,11 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             if *sign {
                 cmd = cmd.arg("-S")
             }
+            let signature = if *sign {
+                "\nSigning requested · Git will use your configured signing key."
+            } else {
+                ""
+            };
             let action = if *amend {
                 "Amend the current commit and replace its ID"
             } else {
@@ -534,7 +539,7 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             };
             Prepared::new(
                 format!(
-                    "{action} with {} staged files, leaving {} unstaged.\n{}",
+                    "{action} with {} staged files, leaving {} unstaged.{signature}\n{}",
                     s.staged.len(),
                     s.dirty.len(),
                     message.lines().next().unwrap_or_default()

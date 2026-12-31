@@ -127,7 +127,12 @@ impl Delivery {
         )
     }
     pub fn id(&self) -> String {
-        self.key().rsplit('/').next().unwrap().to_owned()
+        // Bind a displayed action to this specific attempt, including the
+        // account and timestamp. The storage key stays stable for retries.
+        digest(json!([self.key(), self.started]))
+    }
+    pub fn reference(&self) -> String {
+        format!("D-{}", &self.id()[..12])
     }
     pub fn label(&self) -> String {
         let what = match self.step {
@@ -339,17 +344,22 @@ impl Session {
                 prior.key() == key,
                 "The delivery record changed. Check the host."
             );
-            let ids = self.check_delivery(project, &prior)?;
+            let reference = prior.reference();
+            let ids = self
+                .check_delivery(project, &prior)
+                .with_context(|| format!("Could not check delivery {reference}."))?;
             if let [id] = ids.as_slice() {
                 self.acknowledge(store.as_ref(), &key, &old)
                     .context("Confirmed on the host. Could not clear the receipt.")?;
                 return Ok(*id);
             }
             if ids.is_empty() {
-                bail!("Delivery is unconfirmed. Nothing was resent. Check the result on the host.")
+                bail!(
+                    "Delivery is unconfirmed. Nothing was resent. Check the result on the host. {reference}"
+                )
             }
             bail!(
-                "Several possible matches ({}). Nothing was resent. Check the result on the host.",
+                "Several possible matches ({}). Nothing was resent. Check the result on the host. {reference}",
                 ids.iter()
                     .map(|n| format!("#{n}"))
                     .collect::<Vec<_>>()
@@ -362,7 +372,10 @@ impl Session {
                 .downcast_ref::<ApiError>()
                 .is_some_and(|e| (400..500).contains(&e.status) && e.status != 408)
         {
-            bail!("Delivery unconfirmed. Check the result before sending again. {e}")
+            bail!(
+                "Delivery unconfirmed. Check the result before sending again. {} · {e}",
+                d.reference()
+            )
         }
         if matches!(step, Step::Merge | Step::Schedule(_)) && matches!(result, Ok(0)) {
             // An accepted background merge is still in progress. Until a

@@ -1498,27 +1498,16 @@ fn lost_create_ack_is_checked_without_a_duplicate_on_either_host(cx: &mut TestAp
             scenario.drop_response = 1;
         }
         ui.click("create-ticket");
-        ui.read(|s| {
-            assert!(
-                s.active_form()
-                    .unwrap()
-                    .error
-                    .as_ref()
-                    .unwrap()
-                    .contains("unconfirmed")
-            )
+        let reference = ui.read(|s| {
+            let reference = s.desk().unwrap().delivery.items[0].reference();
+            let error = s.active_form().unwrap().error.as_ref().unwrap();
+            assert!(error.contains("unconfirmed") && error.contains(&reference));
+            reference
         });
         ui.click("check-delivery");
         ui.read(|s| {
-            assert!(
-                s.desk()
-                    .unwrap()
-                    .delivery
-                    .result
-                    .as_ref()
-                    .unwrap()
-                    .starts_with("Confirmed")
-            )
+            let result = s.desk().unwrap().delivery.result.as_ref().unwrap();
+            assert!(result.starts_with("Confirmed") && result.contains(&reference));
         });
         ui.click("create-ticket");
         ui.read(|s| {

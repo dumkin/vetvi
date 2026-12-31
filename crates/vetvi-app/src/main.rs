@@ -6,6 +6,7 @@ mod brand;
 mod checkout_ui;
 mod columns;
 mod commands;
+mod composer;
 mod continuous;
 mod diagnostics;
 mod drafts;
@@ -35,6 +36,7 @@ mod resume;
 mod revision;
 mod rewrite;
 mod session;
+mod signing;
 mod source;
 mod stash;
 mod sync;
@@ -152,6 +154,7 @@ struct Tab {
     recheck_file: bool,
     working: bool,
     detail: Option<read::Details>,
+    signature: signing::Evidence,
     recent_commits: inspector::RecentCommits,
     recent_patches: inspector::RecentPatches,
     activate_pending: bool,
@@ -511,6 +514,9 @@ struct Vetvi {
     copy_notice: Option<Task<()>>,
     undo_notice: Option<UndoNotice>,
     draft: Entity<TextareaState>,
+    draft_body: Entity<TextareaState>,
+    composer: composer::Editor,
+    failed_write: Option<diagnostics::Link>,
     edit: Entity<TextareaState>,
     fields: Vec<Entity<InputState>>,
     menu: Option<Menu>,
@@ -580,8 +586,9 @@ impl Vetvi {
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let edit = cx.new(|cx| TextareaState::new(w, cx).cursor_surrounding_lines(Some(4)));
-        let draft =
-            cx.new(|cx| TextareaState::new(w, cx).placeholder("Commit summary and description"));
+        let draft = cx.new(|cx| TextareaState::new(w, cx).placeholder("Commit summary"));
+        let draft_body =
+            cx.new(|cx| TextareaState::new(w, cx).placeholder("Description (optional)"));
         let dark = match db.get("theme").as_str() {
             "light" => false,
             "dark" => true,
@@ -660,6 +667,9 @@ impl Vetvi {
             copy_notice: None,
             undo_notice: None,
             draft: draft.clone(),
+            draft_body: draft_body.clone(),
+            composer: Default::default(),
+            failed_write: None,
             edit,
             fields: Vec::new(),
             menu: None,
@@ -710,24 +720,29 @@ impl Vetvi {
             }
         })
         .detach();
-        cx.subscribe(&draft, |s, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) && s.draft_key.is_some() {
-                s.save_draft = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(240))
-                        .await;
-                    let _ = this.update(cx, |s, cx| {
-                        let pending = s.unsaved_drafts.pending();
-                        s.persist_draft(cx);
-                        if pending != s.unsaved_drafts.pending() {
-                            cx.notify();
-                        }
-                    });
-                }));
-                cx.notify();
-            }
-        })
-        .detach();
+        for entry in [&draft, &draft_body] {
+            cx.subscribe_in(entry, w, |s, _, e: &InputEvent, w, cx| {
+                if matches!(e, InputEvent::Change) && s.draft_key.is_some() {
+                    s.split_paste(w, cx);
+                }
+                if matches!(e, InputEvent::Change) && s.draft_key.is_some() {
+                    s.save_draft = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(240))
+                            .await;
+                        let _ = this.update(cx, |s, cx| {
+                            let pending = s.unsaved_drafts.pending();
+                            s.persist_draft(cx);
+                            if pending != s.unsaved_drafts.pending() {
+                                cx.notify();
+                            }
+                        });
+                    }));
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |s, cx| s.can_close(false, w, cx))

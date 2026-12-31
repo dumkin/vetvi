@@ -347,6 +347,7 @@ impl Vetvi {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.stop_note_edit();
+        self.composer.clear_preview();
         if matches!(self.menu, Some(Menu::Trust(..))) {
             trace_load("trust_closed");
         }
@@ -367,8 +368,8 @@ impl Vetvi {
         cx.notify();
     }
     pub fn dialog(&mut self, m: Menu, w: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_none() && self.draft.read(cx).focus_handle(cx).is_focused(w) {
-            self.menu_focus = Some(self.draft.read(cx).focus_handle(cx));
+        if self.menu.is_none() {
+            self.menu_focus = self.draft_focus(w, cx);
         }
         self.accounts.device = None;
         self.ui_seq += 1;
@@ -646,6 +647,9 @@ impl Vetvi {
                 )
             }
             Some(Menu::RebaseMessage(k)) => self.set_step_message(k, w, cx),
+            Some(Menu::Form(title @ (composer::AUTHOR | composer::TEMPLATE), _)) => {
+                self.insert_extras(title, &v, w, cx)
+            }
             Some(Menu::Form(forge::COMMAND, _)) => {
                 if let Some(link) = v.first() {
                     self.preview_request(link, w, cx);
@@ -1355,7 +1359,11 @@ impl Vetvi {
                     && self.t.viewing
                     && matches!(
                         op,
-                        Op::Partial { .. } | Op::Stage(_) | Op::Unstage(_) | Op::Discard(_)
+                        Op::Commit { .. }
+                            | Op::Partial { .. }
+                            | Op::Stage(_)
+                            | Op::Unstage(_)
+                            | Op::Discard(_)
                     )
                 {
                     self.t.stale = true;
@@ -1433,7 +1441,7 @@ impl Vetvi {
                         trace.report_skipped(count, &mut self.message);
                         return;
                     }
-                    let editing = self.draft.read(cx).focus_handle(cx).is_focused(w);
+                    let editing = self.draft_focus(w, cx);
                     let applied = self.t.index_retry.as_ref().map_or(0, |r| r.completed);
                     self.plan_action(op, false, w, cx);
                     if let Some(next) = self.writes.trace_mut(self.seq) {
@@ -1446,8 +1454,8 @@ impl Vetvi {
                         p.open = open;
                         p.completed = applied;
                     }
-                    if editing {
-                        self.draft.update(cx, |d, cx| d.focus(w, cx));
+                    if let Some(handle) = editing {
+                        handle.focus(w, cx);
                     }
                 } else if queued {
                     trace.report_skipped(count, &mut self.message);
@@ -2703,6 +2711,19 @@ impl Vetvi {
             "Shortcuts" => self.show_shortcuts(false, w, cx),
             "Open keymap" => self.open_shortcuts_file(cx),
             "Reload shortcuts" => self.reload_shortcuts(cx),
+            "Show operation" => {
+                if let Some(link) = self.failed_operation() {
+                    let report = self
+                        .db
+                        .operation_report(&self.t.key, link)
+                        .unwrap_or_else(|| "This record is no longer available.".to_string());
+                    self.dialog(
+                        Menu::Notice(format!("Operation #{}", link.id), report),
+                        w,
+                        cx,
+                    );
+                }
+            }
             "Details" => self.dialog(Menu::Notice("Activity".into(), self.message.clone()), w, cx),
             "Repository problem" => self.dialog(
                 Menu::Notice("Repository unavailable".into(), self.t.health.details()),
@@ -3325,6 +3346,9 @@ impl Vetvi {
             | "Stage replacement"
             | "Unstage replacement" => self.file_op(k, w, cx),
             "Amend" => self.toggle_amend(w, cx),
+            "Verify signature" => self.verify_selected(w, cx),
+            "Signature details" => self.signature_details(w, cx),
+            composer::TEMPLATE | composer::AUTHOR => self.edit_extras(k, w, cx),
             "Sign commit" => self.sign = !self.sign,
             "Commit" => {
                 if self.draft_key.is_none() {
@@ -3336,8 +3360,10 @@ impl Vetvi {
                     .into();
                     return;
                 }
-                let message = self.draft.read(cx).value().to_string();
-                if !message.trim().is_empty() && self.t.working {
+                let message = self.draft_text(cx);
+                self.composer.return_to_body =
+                    self.draft_body.read(cx).focus_handle(cx).is_focused(w);
+                if !self.draft.read(cx).value().trim().is_empty() && self.t.working {
                     self.prepare(
                         Op::Commit {
                             message,
@@ -3348,7 +3374,7 @@ impl Vetvi {
                         cx,
                     )
                 } else {
-                    self.message = "Enter a commit message first".into();
+                    self.message = "Enter a commit summary first".into();
                 }
             }
             "Path collisions" => {

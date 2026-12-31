@@ -70,8 +70,21 @@ impl Profile {
     }
 
     pub fn diagnostics(&self, key: &str) -> Result<Vec<Vec<String>>> {
+        self.filtered_diagnostics(key, None)
+    }
+    pub fn operation_report(&self, key: &str, link: &crate::diagnostics::Link) -> Option<String> {
+        self.filtered_diagnostics(key, Some(link))
+            .ok()?
+            .first()
+            .map(|lines| lines.join("\n"))
+    }
+    fn filtered_diagnostics(
+        &self,
+        key: &str,
+        link: Option<&crate::diagnostics::Link>,
+    ) -> Result<Vec<Vec<String>>> {
         let mut results = Vec::new();
-        if self.dropped_reports.get() != 0 {
+        if link.is_none() && self.dropped_reports.get() != 0 {
             results.push(vec![
                 "Some diagnostics could not be saved in this session.".into(),
             ]);
@@ -81,7 +94,11 @@ impl Profile {
                 "SELECT CASE WHEN length(data)<=?2 AND typeof(data)='blob' THEN data END
                  FROM diagnostics_v1 WHERE repo=?1 ORDER BY seq DESC LIMIT ?3",
             )?;
-            let mut rows = q.query(params![key, MAX_BYTES as i64, SHOW])?;
+            let mut rows = q.query(params![
+                key,
+                MAX_BYTES as i64,
+                if link.is_some() { RETAIN } else { SHOW }
+            ])?;
             let mut stamp = self
                 .db
                 .prepare("SELECT strftime('%Y-%m-%d %H:%M:%f',?/1000.0,'unixepoch')")?;
@@ -92,11 +109,19 @@ impl Profile {
                     .as_blob()
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<Record>(bytes).ok());
+                if let Some(target) = link
+                    && record.as_ref().is_none_or(|r| !r.matches(target))
+                {
+                    continue;
+                }
                 if let Some(record) = record {
                     let time = stamp
                         .query_row([record.started_ms as i64], |r| r.get::<_, String>(0))
                         .unwrap_or_else(|_| "Unknown time".into());
                     results.push(record.lines(&time));
+                    if link.is_some() {
+                        break;
+                    }
                 } else {
                     results.push(vec!["Unreadable diagnostic record.".into()]);
                 }

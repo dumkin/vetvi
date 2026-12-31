@@ -20,6 +20,9 @@ impl Vetvi {
             };
         }
         match title {
+            "Verify signature" => self.t.detail.is_some() && !self.t.working && !self.preview,
+            "Show operation" => self.failed_operation().is_some(),
+            "Commit template" | "Add co-author" => self.t.working && self.draft_key.is_some(),
             "Continuous review" => self.t.can_read_list(),
             "Collapse all diffs" | "Expand all diffs" => self.t.reader.continuous.is_some(),
             "Expand all folders" | "Collapse all folders" => {

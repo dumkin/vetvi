@@ -292,7 +292,7 @@ impl Vetvi {
         }
         self.t
             .restore_navigation(&self.db.get(&format!("navigation/{key}")));
-        self.draft.update(cx, |v, cx| v.set_value("", w, cx));
+        self.set_draft("", w, cx);
         w.set_window_title(&format!("{} — Vetvi", name(&path)));
         if let Some(point) = visit {
             self.prepare_arrival(&point, w, cx);
@@ -884,7 +884,7 @@ impl Vetvi {
                 && self.menu.is_none()
                 && self.finder.is_none()
                 && self.t.linked.is_none()
-                && !self.draft.read(cx).focus_handle(cx).is_focused(w)
+                && self.draft_focus(w, cx).is_none()
             {
                 self.t.stale = false;
                 self.t.status = Some(status);
@@ -900,7 +900,8 @@ impl Vetvi {
         self.t.status = Some(status);
         if self.t.working && !self.t.viewing {
             let resume = self.t.after_index.take();
-            let focused = self.draft.read(cx).focus_handle(cx).is_focused(w);
+            let editor = self.draft_focus(w, cx);
+            let focused = editor.is_some();
             self.t.files = self
                 .t
                 .status
@@ -933,8 +934,8 @@ impl Vetvi {
                     .or_else(|| self.t.files.iter().position(|i| i.path == resume.path))
             {
                 self.resume_index_file(index, resume, w, cx);
-            } else if focused {
-                self.draft.update(cx, |d, cx| d.focus(w, cx));
+            } else if let Some(handle) = editor {
+                handle.focus(w, cx);
             }
             self.activate_when_ready(w, cx);
         }
@@ -1507,6 +1508,7 @@ impl Vetvi {
                 }
                 s.t.review_loading = false;
                 s.t.detail = detail;
+                s.read_signature(w, cx);
                 match result {
                     Ok(c) => {
                         if fetched

@@ -344,7 +344,15 @@ impl Vetvi {
                 .min_h(px(34.))
                 .bg(rgb(c.panel))
                 .child(div().text_color(rgb(c.gold)).child(icon("circle-alert")))
-                .child(txt(format!("Unconfirmed · {} · {}", item.label(), item.time())).flex_1());
+                .child(
+                    txt(format!(
+                        "Unconfirmed · {} · {} · {}",
+                        item.reference(),
+                        item.label(),
+                        item.time()
+                    ))
+                    .flex_1(),
+                );
             if panel.checking {
                 row = row.child("Checking…")
             } else if panel.confirming {

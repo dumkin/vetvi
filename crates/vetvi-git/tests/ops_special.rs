@@ -44,15 +44,29 @@ fn ssh_sign_commit_amend_and_tag() -> Result<()> {
     let run = |op| ops::execute(ops::plan(r.root(), op)?);
     fs::write(r.root().join("two"), "second")?;
     run(Stage(vec!["two".into()]))?;
-    run(Commit {
+    let signed = run(Commit {
         message: "original".into(),
         amend: false,
         sign: true,
     })?;
+    assert!(signed.contains("SSH signature") && !signed.contains("trusted"));
     r.git(&["verify-commit", "HEAD"]);
     let identity = || r.git(&["show", "-s", "--format=%an/%ae/%at/%P/%T"]);
     let before = identity();
     let original = r.git(&["rev-parse", "HEAD"]);
+    let verification = ops::verify_signature(r.root(), &original)?;
+    assert_eq!(
+        verification.verdict,
+        ops::Verdict::Trusted,
+        "{verification:?}"
+    );
+    assert!(verification.signer.contains("fixture@example.invalid"));
+    assert!(verification.fingerprint.starts_with("SHA256:"));
+    let previous = fs::read(&signers)?;
+    fs::write(&signers, "")?;
+    let unknown = ops::verify_signature(r.root(), &original)?;
+    assert_ne!(unknown.verdict, ops::Verdict::Trusted, "{unknown:?}");
+    fs::write(&signers, previous)?;
     r.git(&["config", "user.name", "New committer"]);
     run(Commit {
         message: "updated".into(),

@@ -55,16 +55,16 @@ pub(super) fn saved_hint(
 impl Vetvi {
     pub fn tree_draft(&self, tree: &read::Worktree, cx: &App) -> Option<&'static str> {
         if self.t.current_tree(tree) {
-            return (self.draft_key.is_some() && !self.draft.read(cx).value().trim().is_empty())
+            return (self.draft_key.is_some() && !self.draft_text(cx).trim().is_empty())
                 .then_some(if self.amend { "Amend draft" } else { "Draft" });
         }
         self.t.nav.drafts.get(&tree.path).copied()
     }
     pub fn persist_draft(&mut self, cx: &App) {
         if let Some(key) = self.draft_key.clone() {
-            let value = self.draft.read(cx).value();
-            if self.unsaved_drafts.read(&self.db, &key).ok().as_deref() != Some(value.as_ref()) {
-                self.unsaved_drafts.write(&self.db, key, value.to_string());
+            let value = self.draft_text(cx);
+            if self.unsaved_drafts.read(&self.db, &key).ok().as_deref() != Some(value.as_str()) {
+                self.unsaved_drafts.write(&self.db, key, value);
             }
         }
     }
@@ -105,14 +105,14 @@ impl Vetvi {
         let Ok(text) = self.unsaved_drafts.read(&self.db, &key) else {
             self.draft_key = None;
             self.draft_unavailable = true;
-            self.draft.update(cx, |d, cx| d.set_value("", w, cx));
+            self.set_draft("", w, cx);
             return;
         };
         self.draft_unavailable = false;
         self.draft_key = Some(key.clone());
-        self.draft.update(cx, |d, cx| d.set_value(text, w, cx));
+        self.set_draft(&text, w, cx);
         if self.amend
-            && self.draft.read(cx).value().is_empty()
+            && self.draft_text(cx).is_empty()
             && let Some(oid) = self.t.repo.as_ref().and_then(|r| r.head.clone())
         {
             let root = self.t.path.clone();
@@ -121,9 +121,9 @@ impl Vetvi {
                 cx,
                 move || read::commit_message(&root, &oid),
                 move |s, r, w, cx| {
-                    if s.draft_key.as_ref() == Some(&key) && s.draft.read(cx).value().is_empty() {
+                    if s.draft_key.as_ref() == Some(&key) && s.draft_text(cx).is_empty() {
                         match r {
-                            Ok(text) => s.draft.update(cx, |d, cx| d.set_value(text, w, cx)),
+                            Ok(text) => s.set_draft(&text, w, cx),
                             Err(e) => s.message = format!("Cannot read the previous message: {e}"),
                         }
                     }
@@ -143,8 +143,8 @@ impl Vetvi {
         self.bind_draft(w, cx);
     }
     pub fn finish_draft(&mut self, sent: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.read(cx).value().as_ref() == sent {
-            self.draft.update(cx, |v, cx| v.set_value("", w, cx));
+        if self.draft_text(cx) == sent {
+            self.set_draft("", w, cx);
             self.persist_draft(cx);
         }
         if self.amend {

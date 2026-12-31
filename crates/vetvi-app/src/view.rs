@@ -850,6 +850,39 @@ impl Vetvi {
                                 },
                             ),
                     );
+                let evidence = &t.signature;
+                let color = match evidence {
+                    signing::Evidence::Checked(_, r) => match r.verdict {
+                        ops::Verdict::Trusted => c.green,
+                        ops::Verdict::Bad | ops::Verdict::Revoked => c.red,
+                        _ => c.gold,
+                    },
+                    _ => c.muted,
+                };
+                let action = match evidence {
+                    signing::Evidence::Checked(..) => Some(("Details", "Signature details")),
+                    signing::Evidence::Unavailable => Some(("Retry", "Verify signature")),
+                    signing::Evidence::Present(kind) if *kind != read::Signature::Unsigned => {
+                        Some(("Verify", "Verify signature"))
+                    }
+                    _ => None,
+                };
+                details = details.child(
+                    line()
+                        .h(px(23.))
+                        .gap_2()
+                        .text_color(rgb(color))
+                        .text_size(px(12.))
+                        .child(txt(evidence.label()).min_w_0())
+                        .when_some(action, |row, (label, key)| {
+                            row.child(
+                                btn(label, key, c, cx)
+                                    .h(px(22.))
+                                    .text_color(rgb(c.link))
+                                    .aria_label(key),
+                            )
+                        }),
+                );
                 if d.commit.author != d.committer || d.author_email != d.committer_email {
                     details = details.child(
                         txt(format!(
@@ -1027,7 +1060,7 @@ impl Vetvi {
             return panel
                 .child(self.staging_controls(width, c, cx))
                 .child(self.staging_lists(width, c, cx))
-                .child(self.commit_area(room.clamp(52., 88.), c, cx));
+                .child(self.commit_area(room.clamp(70., 112.), c, cx));
         }
         let actions = || {
             line()
@@ -1906,6 +1939,30 @@ impl Vetvi {
                             .child(Input::new(f)),
                     );
                 }
+                if *command == composer::TEMPLATE {
+                    ok = if self.draft_text(cx).is_empty() {
+                        "Insert template"
+                    } else {
+                        "Append to draft"
+                    };
+                    box_ui = box_ui.child(
+                        div()
+                            .id("commit-template-preview")
+                            .overflow_y_scroll()
+                            .bg(rgb(c.bg))
+                            .p_2()
+                            .max_h(px((height - 280.).max(90.)))
+                            .child(self.composer.template.clone().unwrap_or_default()),
+                    );
+                } else if *command == composer::AUTHOR {
+                    ok = "Add co-author";
+                }
+                if matches!(*command, composer::TEMPLATE | composer::AUTHOR)
+                    && !self.message.is_empty()
+                {
+                    box_ui =
+                        box_ui.child(div().text_color(rgb(c.gold)).child(self.message.clone()));
+                }
                 if *command == forge::COMMAND {
                     accept = false;
                     box_ui = box_ui.child(request::form(self, c, cx));
@@ -2065,6 +2122,9 @@ impl Vetvi {
                                 row.child(txt("Copied").text_color(rgb(c.accent)))
                             })
                             .child(fill())
+                            .when(title == "Commit signature", |row| {
+                                row.child(btn("Check again", "Verify signature", c, cx))
+                            })
                             .when(title == "Last fetch" && self.retryable_fetch(), |row| {
                                 row.child(btn(
                                     "Retry failed remotes",
@@ -2588,6 +2648,18 @@ impl Render for Vetvi {
                         .child(icon("triangle-alert"))
                         .child(txt(text)),
                 )
+                .when_some(self.failed_operation(), |row, link| {
+                    row.child(
+                        btn("Show operation", "Show operation", c, cx)
+                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .aria_label(format!("Show operation #{}", link.id))
+                            .text_color(rgb(c.link))
+                            .h(px(23.)),
+                    )
+                })
                 .child(tool("x", "", "Dismiss", c, cx).h(px(24.)))
         };
         if !inline_notice && !self.message.is_empty() {
@@ -2652,7 +2724,7 @@ impl Render for Vetvi {
             "Limited file watching · Use Refresh".into()
         } else if self.t.key.is_empty() {
             concat!("Vetvi   ", env!("CARGO_PKG_VERSION")).into()
-        } else if self.draft.read(cx).focus_handle(cx).is_focused(w) {
+        } else if self.draft_focus(w, cx).is_some() {
             "Commit message".into()
         } else if self.t.focus == Focus::Files && !self.t.explorer.selected_files.is_empty() {
             format!(
