@@ -142,3 +142,86 @@ fn check_a_patch_and_apply_one_hunk(cx: &mut TestAppContext) {
     assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
     assert!(ui.simulate_close());
 }
+
+#[gpui::test]
+#[ignore = "builds and launches a headless local diff probe with rustc"]
+fn external_diff_compares_index_and_disk_without_exposing_the_worktree(cx: &mut TestAppContext) {
+    if !ops_support::isolated(Some(
+        "checkout_ui::incoming::external_diff_compares_index_and_disk_without_exposing_the_worktree",
+    )) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    let probe = tempfile::tempdir().unwrap();
+    let bin = probe
+        .path()
+        .join(format!("diff test{}", std::env::consts::EXE_SUFFIX));
+    let status =
+        std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .arg("--edition=2024")
+            .arg(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/diff_probe.rs"),
+            )
+            .arg("-o")
+            .arg(&bin)
+            .status()
+            .unwrap();
+    assert!(status.success());
+    let repo = ops_support::Fixture::new();
+    let file = "a & b.bin";
+    let path = repo.root().join(file);
+    fs::write(&path, [0, 1, 255]).unwrap();
+    repo.git(&["add", file]);
+    repo.git(&["commit", "-m", "base"]);
+    fs::write(&path, [0, 2, 255]).unwrap();
+    repo.git(&["add", file]);
+    let index = repo.git(&["ls-files", "--stage"]);
+    fs::write(&path, [0, 3, 255]).unwrap();
+    let (view, mut ui) = open_at(cx, repo.root());
+    keys(&mut ui, "w alt-3");
+    ui.update(|w, cx| {
+        view.update(cx, |s, cx| {
+            let row =
+                s.t.files
+                    .iter()
+                    .position(|f| f.index_action() == Some("Stage"))
+                    .unwrap();
+            s.load_file(row, true, w, cx);
+        })
+    });
+    flush_selection(&mut ui);
+    ui.update(|w, cx| view.update(cx, |s, cx| s.run("Open in diff tool", w, cx)));
+    ui.cx.simulate_path_prompt_response(|opts| {
+        assert!(opts.files && !opts.multiple);
+        Some(vec![bin.clone()])
+    });
+    flush_selection(&mut ui);
+    let dir = ui.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(
+            s.message.contains("Opened read-only copies"),
+            "{}",
+            s.message
+        );
+        s.snapshots.back().unwrap().path().to_owned()
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dir.join("checked").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "The diff probe did not confirm the selected sides"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(&path).unwrap(), [0, 3, 255]);
+    assert_eq!(repo.git(&["ls-files", "--stage"]), index);
+    assert!(ui.simulate_close());
+    // GPUI's test platform only asks the close handler for permission.
+    // Remove the simulated window too so its preview files must be released.
+    ui.update(|w, _| w.remove_window());
+    drop(view);
+    cx.update(|_| {});
+    ui.run_until_parked();
+    assert!(!dir.exists(), "Snapshot directory survived the window");
+}

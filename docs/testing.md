@@ -12,6 +12,15 @@ cargo test --workspace --locked
 
 The optional Git LFS and SSH signing cases use local file transport and a disposable key pair. With `git-lfs` and `ssh-keygen` available, run `cargo test --locked -p vetvi-git --test ops_special -- --include-ignored`. To inspect keyboard defaults or validate a custom file without opening the application, see [Keyboard shortcuts](shortcuts.md).
 
+## External diff handoff without a desktop
+
+Run `cargo test --locked -p vetvi-app external_diff_compares -- --ignored` with
+`rustc` on the path. The GPUI test chooses a local, headless probe in a temporary
+profile. It compares index and disk versions of a binary file that also has a
+different committed version. The probe checks the two arguments, read-only
+permissions, and bytes. The test verifies that closing the simulated window
+removes both snapshots and leaves the original file and index intact.
+
 ## Keyboard and screen reader checks
 
 Run `cargo test --locked -p vetvi-app -- checkout_ui::reader checkout_ui::keyboard_undo inbox::fixture::headless::keyboard_review` to exercise real GPUI windows in memory. The tests inspect the accessibility tree sent to the adapter, including selection, shortcut labels, conflict sides and one status message per frame. They do not measure speech output.
