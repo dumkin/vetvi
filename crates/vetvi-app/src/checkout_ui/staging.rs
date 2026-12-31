@@ -45,29 +45,7 @@ fn burst(screen: &mut VisualTestContext, view: &Entity<Vetvi>, first: usize, end
                 })
             })
             .center();
-        screen.update(|w, cx| {
-            w.dispatch_event(
-                MouseDownEvent {
-                    position: pos,
-                    modifiers: Modifiers::default(),
-                    button: MouseButton::Left,
-                    click_count: 1,
-                    first_mouse: false,
-                }
-                .to_platform_input(),
-                cx,
-            );
-            w.dispatch_event(
-                MouseUpEvent {
-                    position: pos,
-                    modifiers: Modifiers::default(),
-                    button: MouseButton::Left,
-                    click_count: 1,
-                }
-                .to_platform_input(),
-                cx,
-            );
-        });
+        click_at(screen, pos);
         screen.update(|w, cx| w.render_frame(cx));
     }
     screen.update(|_, cx| {
@@ -77,6 +55,32 @@ fn burst(screen: &mut VisualTestContext, view: &Entity<Vetvi>, first: usize, end
                 .as_ref()
                 .unwrap_or_else(|| panic!("Write not queued: {}", s.message));
         assert_eq!(p.queue_len(), end - first - 1, "{}", p.progress());
+    });
+}
+
+fn click_at(screen: &mut VisualTestContext, pos: Point<Pixels>) {
+    screen.update(|w, cx| {
+        w.dispatch_event(
+            MouseDownEvent {
+                position: pos,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            MouseUpEvent {
+                position: pos,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
     });
 }
 
@@ -216,5 +220,106 @@ fn path_and_tree_bursts_retry_only_interrupted_targets(cx: &mut TestAppContext) 
         assert!(screen.update(|_, cx| view.read(cx).t.index_retry.is_none()));
         assert_eq!(fs::read(root.join("edits/other.txt")).unwrap(), b"external");
         assert!(screen.simulate_close());
+        screen.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn same_point_without_extra_frames_stages_and_unstages_only_clicked_rows(cx: &mut TestAppContext) {
+    if !ops_support::isolated(Some(
+        "checkout_ui::staging::same_point_without_extra_frames_stages_and_unstages_only_clicked_rows",
+    )) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    for (tree, count) in [(false, 5), (true, 5), (false, 20), (true, 20)] {
+        let repo = ops_support::Fixture::new();
+        fs::create_dir(repo.root().join("edits")).unwrap();
+        let path = |i| format!("edits/file-{i:02}");
+        for i in 0..count + 3 {
+            fs::write(repo.root().join(path(i)), "base").unwrap();
+        }
+        repo.git(&["add", "edits"]);
+        repo.git(&["commit", "-qm", "baseline"]);
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        for i in 0..count + 3 {
+            let file = repo.root().join(path(i));
+            if i == 3 {
+                fs::write(file, "modified").unwrap();
+            } else {
+                fs::remove_file(file).unwrap();
+            }
+        }
+        repo.git(&[
+            "add",
+            "--",
+            &path(count),
+            &path(count + 1),
+            &path(count + 2),
+        ]);
+        let initial = repo.git(&["ls-files", "--stage"]);
+        let (view, mut ui) = open_at(cx, repo.root());
+        ui.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                s.tree = tree;
+                s.run("Working tree", w, cx);
+                s.set_draft("title\n\nkeep me", w, cx);
+            })
+        });
+        settle(&mut ui);
+        for (stage, selector) in [
+            (true, "Stage:edits/file-00"),
+            (false, "Unstage:edits/file-00"),
+        ] {
+            let point = ui.debug_bounds(selector).expect("first action").center();
+            for i in 0..count {
+                // Send the entire series to one pixel with no explicitly
+                // rendered frames, Git completions or new target lookups.
+                click_at(&mut ui, point);
+                ui.update(|_, cx| {
+                    let s = view.read(cx);
+                    let queued = s.t.pending_index.as_ref().map(|p| p.queue_len());
+                    assert_eq!(
+                        queued,
+                        Some(i),
+                        "{selector} tree={tree} click {}: {}",
+                        i + 1,
+                        s.message
+                    );
+                });
+            }
+            settle(&mut ui);
+            let start = if stage { 0 } else { count };
+            let expected = (start..count + 3).map(path).collect::<Vec<_>>().join("\n");
+            let report = ui.update(|_, cx| {
+                let s = view.read(cx);
+                assert_eq!(s.draft_text(cx), "title\n\nkeep me");
+                assert!(!s.writing() && s.t.pending_index.is_none());
+                s.db.diagnostics(&s.t.key).unwrap().concat().join("\n")
+            });
+            assert_eq!(
+                repo.git(&["diff", "--cached", "--name-only"]),
+                expected,
+                "{report}"
+            );
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        }
+        assert_eq!(repo.git(&["ls-files", "--stage"]), initial);
+        assert_eq!(
+            fs::read_to_string(repo.root().join(path(3))).unwrap(),
+            "modified"
+        );
+        // Temporary profiles must warn about the still-intact commit draft.
+        assert!(!ui.simulate_close());
+        ui.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(matches!(s.menu, Some(crate::Menu::Quit(..))));
+            assert_eq!(s.draft_text(cx), "title\n\nkeep me");
+        });
+        reader::keys(&mut ui, "escape");
+        ui.update(|w, cx| view.update(cx, |s, cx| s.set_draft("", w, cx)));
+        settle(&mut ui);
+        assert!(ui.simulate_close());
+        ui.update(|w, _| w.remove_window());
     }
 }

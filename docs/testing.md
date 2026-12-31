@@ -171,6 +171,14 @@ The default `Minimal` profile leaves optional settings unset. `FsCacheLfs` sets 
 
 ### Rapid clicks in the working tree
 
+Run `cargo test --locked -p vetvi-app checkout_ui::staging::` without a
+desktop first. The GPUI tests use isolated repositories and the real index.
+They include 5 and 20 clicks on a fixed point in both Path and Tree, with no
+explicit redraws, target lookups, or waits between clicks. After staging and
+unstaging, the index entries must match their initial state, including the
+three pre-staged deletions. The commit draft must survive both bursts.
+Other cases exercise a late index lock, external edits, and scoped retry.
+
 Run each scenario in a new directory on an otherwise idle Windows desktop.
 
 ```powershell
