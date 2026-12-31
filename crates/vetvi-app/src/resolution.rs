@@ -353,6 +353,7 @@ impl Vetvi {
         let work = op.clone();
         self.write_task(
             op,
+            None,
             move |loc| {
                 let plan = ops::plan(&loc.context("Missing working tree")?.root, work)?;
                 plan.check_conflict(&token)?;

@@ -2,6 +2,8 @@
 mod avatars;
 mod bindings;
 mod brand;
+#[cfg(test)]
+mod checkout_ui;
 mod columns;
 mod commands;
 mod continuous;

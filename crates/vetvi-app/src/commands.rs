@@ -949,14 +949,12 @@ impl Vetvi {
             let key = self.t.key.clone();
             self.dismiss(w, cx);
             let revision = self.queue_revision();
-            let progress = match &op {
-                Op::Checkout {
-                    tip, track: None, ..
-                } => Some(self.checkout_progress(tip.clone(), w, cx)),
-                _ => None,
-            };
+            let (progress, receipt) = matches!(op, Op::Checkout { track: None, .. })
+                .then(|| async_channel::bounded(1))
+                .unzip();
             self.write_task(
                 op,
+                receipt,
                 move |location| {
                     let location =
                         location.ok_or_else(|| anyhow::anyhow!("Missing working tree."))?;
@@ -1137,6 +1135,7 @@ impl Vetvi {
         }
         self.write_task(
             op,
+            None,
             move |_| run(plan).map(|message| ops::Attempt::Applied(message, None)),
             w,
             cx,

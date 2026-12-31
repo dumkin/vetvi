@@ -111,36 +111,28 @@ impl Writes {
 }
 
 impl Vetvi {
-    pub fn checkout_progress(
-        &self,
+    fn checkout_progress(
+        &mut self,
+        generation: u64,
+        branch: String,
         tip: String,
-        w: &Window,
         cx: &mut Context<Self>,
-    ) -> async_channel::Sender<String> {
-        let generation = self.seq;
-        let (tx, rx) = async_channel::bounded(1);
-        cx.spawn_in(w, async move |this, cx| {
-            let Ok(branch) = rx.recv().await else { return };
-            let _ = this.update_in(cx, |s, _, cx| {
-                let Some(job) = s
-                    .writes
-                    .running
-                    .iter_mut()
-                    .find(|job| job.generation == generation)
-                else {
-                    return;
-                };
-                job.kind = "Refreshing checkout";
-                job.checkout = None;
-                if s.seq == generation && s.t.key == job.key {
-                    s.t.note_checkout(branch, tip);
-                    trace_load("switched");
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        tx
+    ) {
+        let Some(job) = self
+            .writes
+            .running
+            .iter_mut()
+            .find(|job| job.generation == generation)
+        else {
+            return;
+        };
+        job.kind = "Refreshing checkout";
+        job.checkout = None;
+        if self.seq == generation && self.t.key == job.key {
+            self.t.note_checkout(branch, tip);
+            trace_load("switched");
+        }
+        cx.notify();
     }
 
     /// Only a write already submitted to Git survives a change of view.
@@ -172,6 +164,7 @@ impl Vetvi {
     pub fn write_task(
         &mut self,
         operation: Op,
+        checkout: Option<async_channel::Receiver<String>>,
         run: impl FnOnce(Option<read::Location>) -> Result<ops::Attempt> + Send + 'static,
         w: &Window,
         cx: &mut Context<Self>,
@@ -255,6 +248,16 @@ impl Vetvi {
             run(location)
         });
         cx.spawn_in(w, async move |this, cx| {
+            // Drain the verified tip before retiring this write, even if both
+            // events are ready in the same frame. On failure, review or an
+            // unverified HEAD the worker drops its only sender without a value.
+            if let (Some(rx), Op::Checkout { tip, .. }) = (checkout, &operation)
+                && let Ok(branch) = rx.recv().await
+            {
+                let _ = this.update(cx, |s, cx| {
+                    s.checkout_progress(generation, branch, tip.clone(), cx);
+                });
+            }
             let result = work.await;
             if operation.index_only() {
                 if let Ok(ops::Attempt::Applied(_, Some(update))) = &result {

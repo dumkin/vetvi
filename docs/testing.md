@@ -191,6 +191,21 @@ cargo test --release --locked -p vetvi-app -- projection_latency --ignored --noc
 
 The test creates 10,000 modified paths in 200 directories, skips one warm-up and prints 20 samples per view. Each `projection_us,tree,first,burst` row gives the view (`false` for Path or `true` for Tree), the time to project one Stage action and the cumulative time through the fifth action, in microseconds. It checks the next file, both file counts and the original list. Compare medians and p95 separately for each view on an idle machine. These samples exclude Git, input dispatch and painting. Use the UI burst checks above to measure the complete interaction.
 
+### Checkout from the sidebar without a desktop
+
+Run the real double-click handler against a temporary Git repository in a GPUI test window. This test uses an in-memory profile and a private Git configuration. It does not open a native window or use the system pointer.
+
+```sh
+cargo test --locked -p vetvi-app -- checkout_ui:: --test-threads=1
+cargo test --release --locked -p vetvi-app -- checkout_ui::sidebar_timings --ignored --exact --nocapture --test-threads=1
+```
+
+The regular tests switch both ways with local edits, check that an overlapping edit leaves the branch, index and worktree intact, and double-click before the inspector finishes loading. They check the selected commit and its file list as well as the actual Git state.
+
+The opt-in benchmark runs the same five-file checkout fixture as the Git service test, first clean and then with edits. Set `VETVI_REPETITIONS` to change the number of round trips and `VETVI_CHECKOUT_SUBMODULE=1` to add a local submodule. Each `sidebar,run,case,branch,selection_ms,switch_ms` row separates the first click and commit selection from the second click, write, Undo recording, refresh and test frame. Git and file assertions run outside the samples.
+
+The GPUI test executor drains runnable tasks after each mouse event. It excludes physical click spacing, platform input dispatch and monitor presentation. Compare these samples with other runs of the same test. Use a separate desktop measurement to compare clients.
+
 ### Git service timings
 
 Use a release build with no concurrent builds or GUI tests. The ignored tests create separate repositories and use only local file remotes. The workflow test covers reads, editing the index, Undo, commit and synchronization. The single-file test alternates two ways of reading a patch among 1,000 untracked files and checks that the metadata, bytes and index match. The integration test covers cloning, branching, stashes, conflicts and worktrees.
