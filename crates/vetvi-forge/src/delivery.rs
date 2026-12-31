@@ -528,6 +528,9 @@ impl Session {
                 {
                     ids.push(d.number)
                 }
+                // A queue entry is not a comment. Stop here even when no
+                // matching state is visible yet.
+                return Ok(ids);
             }
             Step::Approve | Step::Changes | Step::Merge => {
                 let detail = self.detail(&t)?;

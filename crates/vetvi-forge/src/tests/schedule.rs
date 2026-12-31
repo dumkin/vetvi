@@ -55,6 +55,19 @@ fn enqueue_uses_expected_head_and_only_observation_confirms_it() -> Result<()> {
     let waiting = c.schedule_status(&d)?;
     assert!(waiting.confirmed(&d, &receipt));
     assert_eq!(waiting.position, Some(3));
+    for active in [false, true] {
+        s.reply(ready.clone());
+        s.reply(gh(active));
+        let observed = c.check_delivery(&project, &receipt)?;
+        assert_eq!(observed, if active { vec![17] } else { vec![] });
+    }
+    let checks = s.take();
+    assert!(checks.iter().all(|request| {
+        !request.url.path().ends_with("/discussions")
+            && !request.body["query"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("mutation"))
+    }));
     c.forget_delivery(&project, &receipt)?;
     s.reply(detail(p));
     s.reply(gh(true));
@@ -67,7 +80,11 @@ fn enqueue_uses_expected_head_and_only_observation_confirms_it() -> Result<()> {
             .unwrap()
             .contains("dequeuePullRequest")
     );
-    assert_eq!(c.deliveries(&project)?[0].scheduling(&d), Some(false));
+    let canceled = c.deliveries(&project)?.remove(0);
+    assert_eq!(canceled.scheduling(&d), Some(false));
+    s.reply(ready);
+    s.reply(gh(false));
+    assert_eq!(c.check_delivery(&project, &canceled)?, vec![17]);
     Ok(())
 }
 #[test]
@@ -99,6 +116,7 @@ fn new_sha_or_different_queue_entry_stops_cancel() -> Result<()> {
 fn gitlab_auto_merge_requires_project_rights_and_rechecks_the_flag() -> Result<()> {
     let p = Provider::GitLab;
     let (s, c, project) = Script::session(p);
+    let c = c.with_journal(Arc::new(super::delivery::Store::default()));
     let ticket = project.ticket(Kind::Request, 17).unwrap();
     let mut item = detail(p);
     item["detailed_merge_status"] = json!("ci_still_running");
@@ -122,6 +140,10 @@ fn gitlab_auto_merge_requires_project_rights_and_rechecks_the_flag() -> Result<(
     let updated = c.detail(&ticket)?;
     let waiting = c.schedule_status(&updated)?;
     assert!(waiting.active());
+    let receipt = c.deliveries(&project)?.remove(0);
+    s.reply(item.clone());
+    assert_eq!(c.check_delivery(&project, &receipt)?, vec![17]);
+    c.forget_delivery(&project, &receipt)?;
     s.reply(item);
     s.reply(json!({"iid":17,"state":"opened"}));
     c.change_schedule(&updated, &waiting)?;
