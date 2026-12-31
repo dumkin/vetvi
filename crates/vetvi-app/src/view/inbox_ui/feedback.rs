@@ -395,11 +395,6 @@ fn editor(
                 ),
         );
     }
-    let command = if cfg!(target_os = "macos") {
-        "⌘ Enter"
-    } else {
-        "Ctrl+Enter"
-    };
     let queued = p.queued(&editor.target).is_some();
     let blocked = p
         .blocked(&text, provider)
@@ -477,23 +472,31 @@ fn editor(
                 primary(
                     "save-line",
                     Op::Keep(id),
-                    format!("Save locally for this review · {command}"),
+                    format!("{save} · Keep locally until you submit"),
                     c,
                     cx,
                 )
                 .child(save),
             );
     } else {
-        footer = footer.child(
-            primary(
-                "publish-feedback",
-                Op::Post(id),
-                format!("{label} · {command}"),
-                c,
-                cx,
+        let count = p.review.comments.len();
+        let submit = if summary && count > 0 {
+            let verb = if p.review.verdict == Verdict::Comment {
+                "Submit"
+            } else {
+                label
+            };
+            format!(
+                "{verb} · {count} {}",
+                if count == 1 { "comment" } else { "comments" }
             )
-            .child(icon("send"))
-            .child(label),
+        } else {
+            label.into()
+        };
+        footer = footer.child(
+            primary("publish-feedback", Op::Post(id), submit.clone(), c, cx)
+                .child(icon("send"))
+                .child(submit),
         );
     }
     let height = if has_suggestion {

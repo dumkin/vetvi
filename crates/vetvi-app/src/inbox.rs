@@ -15,6 +15,7 @@ pub use feedback::{Feedback, Paper, Target};
 pub use manage::{Confirm, Manage, Operation};
 mod delivery;
 mod reader;
+mod shortcuts;
 pub use delivery::{DeliveryAction, DeliveryPanel};
 pub use files::{FileAction, FileRow, Files, Piece};
 use reader::Reload;
@@ -420,37 +421,7 @@ impl Vetvi {
             }
             return true;
         }
-        if ctrl && key == "f" || key == "/" && !modifiers.alt {
-            if let Some(field) = &self.hub.search {
-                field.read(cx).focus_handle(cx).focus(w, cx);
-            }
-            return true;
-        }
-        if ctrl || modifiers.alt {
-            return false;
-        }
-        match key {
-            "escape" => self.inbox_action(Action::Close, w, cx),
-            "f5" if !event.is_held => self.inbox_action(Action::Refresh, w, cx),
-            "j" | "k" | "up" | "down" => {
-                let list = self.desk().unwrap().list(kind);
-                let pos = list
-                    .chosen
-                    .as_ref()
-                    .and_then(|t| list.items.iter().position(|item| item.ticket == *t));
-                let i = match pos {
-                    Some(i) if matches!(key, "up" | "k") => i.saturating_sub(1),
-                    Some(i) => (i + 1).min(list.items.len().saturating_sub(1)),
-                    None => 0,
-                };
-                if let Some(item) = list.items.get(i) {
-                    list.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
-                    self.read_ticket(item.ticket.clone(), Reload::Select, w, cx);
-                }
-            }
-            _ => return false,
-        }
-        true
+        self.route_shortcut(event, w, cx)
     }
 
     pub fn active_source(&self) -> Option<&Source> {

@@ -16,6 +16,10 @@ pub const CONFLICT: Scope = 1 << 9;
 pub const SETTINGS: Scope = 1 << 10;
 pub const LOGS: Scope = 1 << 11;
 pub const REPORT: Scope = 1 << 12;
+pub const HOSTED_LIST: Scope = 1 << 13;
+pub const HOSTED_FILES: Scope = 1 << 14;
+pub const HOSTED_EDITOR: Scope = 1 << 15;
+pub const HOSTED: Scope = HOSTED_LIST | HOSTED_FILES;
 pub const PANEL: Scope = SETTINGS | LOGS;
 const SCROLLABLE: Scope = PANEL | REPORT;
 const FILES: Scope = INSPECTOR | WORKINGFILES;
@@ -99,6 +103,10 @@ impl Command {
             SETTINGS => return "Preferences",
             LOGS => return "Activity logs",
             REPORT => return "Reports",
+            HOSTED_EDITOR => return "Review editor",
+            HOSTED_LIST => return "Review queue",
+            HOSTED_FILES => return "Hosted diff",
+            HOSTED => return "Hosted review",
             SCROLLABLE => return "Panels & reports",
             PANEL => return "Settings & logs",
             _ => {}
@@ -200,14 +208,14 @@ const fn horizontal(right: bool, pan: bool) -> Navigation {
 #[rustfmt::skip]
 pub const CATALOG: &[Command] = &[
     // Basic movement uses the same keymap and help as toolbar commands.
-    nav("navigation.open", "Open selection", MAIN, "enter", Navigation::Activate),
-    nav("navigation.back", "Leave current view", MAIN & !PATCH, "escape", Navigation::Cancel),
-    nav("navigation.up", "Move up", MAIN, "up k", rows(-1, false)),
-    nav("navigation.down", "Move down", MAIN, "down j", rows(1, false)),
-    nav("navigation.page_up", "Page up", MAIN, "pageup", page(false, false)),
-    nav("navigation.page_down", "Page down", MAIN, "pagedown", page(true, false)),
-    nav("navigation.first", "First row", MAIN, "home", rows(isize::MIN, false)),
-    nav("navigation.last", "Last loaded row", MAIN, "end", rows(isize::MAX, false)),
+    nav("navigation.open", "Open selection", MAIN | HOSTED, "enter", Navigation::Activate),
+    nav("navigation.back", "Leave current view", (MAIN & !PATCH) | HOSTED, "escape", Navigation::Cancel),
+    nav("navigation.up", "Move up", MAIN | HOSTED, "up k", rows(-1, false)),
+    nav("navigation.down", "Move down", MAIN | HOSTED, "down j", rows(1, false)),
+    nav("navigation.page_up", "Page up", MAIN | HOSTED, "pageup", page(false, false)),
+    nav("navigation.page_down", "Page down", MAIN | HOSTED, "pagedown", page(true, false)),
+    nav("navigation.first", "First row", MAIN | HOSTED, "home", rows(isize::MIN, false)),
+    nav("navigation.last", "Last loaded row", MAIN | HOSTED, "end", rows(isize::MAX, false)),
     nav("navigation.extend_up", "Extend selection up", REPO, "shift+up shift+k", rows(-1, true)),
     nav("navigation.extend_down", "Extend selection down", REPO, "shift+down shift+j", rows(1, true)),
     nav("navigation.extend_page_up", "Select page up", REPO, "shift+pageup", page(false, true)),
@@ -218,8 +226,8 @@ pub const CATALOG: &[Command] = &[
     nav("navigation.child", "Return or choose child", GRAPH, "right", horizontal(true, false)),
     nav("navigation.collapse", "Collapse folder", FILES | REFS, "left shift+left", horizontal(false, false)),
     nav("navigation.expand", "Expand folder", FILES | REFS, "right shift+right", horizontal(true, false)),
-    nav("navigation.before", "Select left side", PATCH, "left", horizontal(false, false)),
-    nav("navigation.after", "Select right side", PATCH, "right", horizontal(true, false)),
+    nav("navigation.before", "Select left side", PATCH | HOSTED_FILES, "left", horizontal(false, false)),
+    nav("navigation.after", "Select right side", PATCH | HOSTED_FILES, "right", horizontal(true, false)),
     nav("navigation.pan_left", "Scroll code left", PATCH, "shift+left", horizontal(false, true)),
     nav("navigation.pan_right", "Scroll code right", PATCH, "shift+right", horizontal(true, true)),
 
@@ -228,8 +236,8 @@ pub const CATALOG: &[Command] = &[
     command("app.project_actions", "Repository actions", HOME, "shift+f10"),
     command("app.fetch_project", "Fetch repository", HOME, "alt+f"),
     command("app.pin_recent", "Pin recent repository", HOME, "p"),
-    command("app.commands", "Commands", MAIN, "mod+k"),
-    command("app.shortcuts", "Shortcuts", MAIN | PANEL, "shift+/ f1"),
+    command("app.commands", "Commands", MAIN | HOSTED, "mod+k"),
+    command("app.shortcuts", "Shortcuts", MAIN | PANEL | HOSTED, "shift+/ f1"),
     nav("panel.close", "Close panel", PANEL, "escape", Navigation::Cancel),
     nav("panel.up", "Previous item", SCROLLABLE, "up", rows(-1, false)),
     nav("panel.down", "Next item", SCROLLABLE, "down", rows(1, false)),
@@ -282,7 +290,7 @@ pub const CATALOG: &[Command] = &[
     command("app.clear_history", "Clear history", REPO, ""),
 
     // workspace
-    command("workspace.refresh", "Refresh", MAIN, "f5"),
+    command("workspace.refresh", "Refresh", MAIN | HOSTED, "f5"),
     command("workspace.undo", "Undo", REPO, "mod+z"),
     command("workspace.redo", "Redo", REPO, "mod+shift+z mod+y"),
     command("workspace.next", "Focus next panel", REPO, "f6 tab"),
@@ -450,6 +458,28 @@ pub const CATALOG: &[Command] = &[
     command("changes.untracked", "Include untracked files", REPO, ""),
     command("changes.submodules", "Include submodule changes", REPO, ""),
 
+    // Hosted reviews share focus and navigation with local comparisons.
+    command("hosted.overview", "Review overview", HOSTED, "alt+1"),
+    command("hosted.files", "Review changed files", HOSTED, "alt+2"),
+    command("hosted.commits", "Review commits", HOSTED, "alt+3"),
+    command("hosted.checks", "Review checks", HOSTED, "alt+4"),
+    command("hosted.cycle", "Cycle review sections", HOSTED, "f6 tab"),
+    command("hosted.reverse", "Previous review section", HOSTED, "shift+f6 shift+tab"),
+    command("hosted.search", "Search review queue", HOSTED_LIST, "/ mod+f"),
+    command("hosted.comment", "Write a comment", HOSTED_LIST, "c"),
+    command("hosted.finish", "Finish review", HOSTED, "r"),
+    command("hosted.find", "Find in hosted diff", HOSTED_FILES, "mod+f"),
+    command("hosted.filter", "Filter review paths", HOSTED_FILES, "mod+shift+f /"),
+    command("hosted.split", "Toggle hosted split diff", HOSTED_FILES, "s"),
+    command("hosted.line", "Comment on review line", HOSTED_FILES, "c"),
+    command("hosted.viewed", "Mark viewed and advance", HOSTED_FILES, "v space"),
+    command("hosted.unread", "Next unviewed file", HOSTED_FILES, "u"),
+    command("hosted.thread", "Next open discussion", HOSTED_FILES, "t"),
+    command("hosted.previous_thread", "Previous open discussion", HOSTED_FILES, "shift+t"),
+    command("hosted.next", "Next review path", HOSTED_FILES, "]"),
+    command("hosted.previous", "Previous review path", HOSTED_FILES, "["),
+    command("hosted.submit", "Save line or submit feedback", HOSTED_EDITOR, if cfg!(target_os="macos") {"mod+enter ctrl+enter"}else{"mod+enter"}),
+
     // review
     command("review.resume", "Resume review", REPO, "mod+shift+e"),
     command("review.reset", "Reset review marks", REPO, ""),
@@ -480,12 +510,12 @@ pub const CATALOG: &[Command] = &[
     // diff
     command("diff.find", "Find in patch", PATCH, "/ mod+f"),
     command("diff.find_file", "Search full file", PATCH, "alt+shift+f"),
-    command("diff.match", "Next match", PATCH, "f3"),
-    command("diff.previous_match", "Previous match", PATCH, "shift+f3"),
+    command("diff.match", "Next match", PATCH | HOSTED_FILES, "f3"),
+    command("diff.previous_match", "Previous match", PATCH | HOSTED_FILES, "shift+f3"),
     command("diff.next_hunk", "Next hunk", PATCH, "]"),
     command("diff.previous_hunk", "Previous hunk", PATCH, "["),
-    command("diff.next_file", "Next file", FILE, "n"),
-    command("diff.previous_file", "Previous file", FILE, "p"),
+    command("diff.next_file", "Next file", FILE | HOSTED_FILES, "n"),
+    command("diff.previous_file", "Previous file", FILE | HOSTED_FILES, "p"),
     command("diff.split", "Toggle split", PATCH, "d"),
     command("diff.language", "Syntax highlighting", PATCH, "alt+l"),
     command("diff.wrap", "Word wrap", PATCH, "alt+z"),
@@ -493,9 +523,9 @@ pub const CATALOG: &[Command] = &[
     command("diff.more", "Expand context", PATCH, "alt+c"),
     command("diff.less", "Collapse context", PATCH, "alt+shift+c"),
     command("diff.spaces", "Toggle whitespace", PATCH, "i"),
-    command("diff.copy", "Copy selected text", PATCH, "mod+c"),
+    command("diff.copy", "Copy selected text", PATCH | HOSTED_FILES, "mod+c"),
     command("diff.copy_patch", "Copy patch lines", PATCH, "mod+shift+c"),
-    command("diff.select_all", "Select all code", PATCH, "mod+a"),
+    command("diff.select_all", "Select all code", PATCH | HOSTED_FILES, "mod+a"),
     command("diff.image_pair", "Images side by side", PATCH, "1"),
     command("diff.image_wipe", "Image wipe", PATCH, "2"),
     command("diff.image_blend", "Image overlay", PATCH, "3"),

@@ -6,6 +6,82 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use vetvi_forge::{Kind, Provider, Remote};
 
 #[gpui::test]
+fn hosted_keyboard_uses_current_bindings_and_returns_to_the_line(cx: &mut TestAppContext) {
+    use crate::{Menu, bindings::Shortcuts, inbox::Target};
+    let mut ui = Screen::new(cx, 1250.);
+    ui.click("review-open-0");
+    ui.press("f1");
+    ui.read(|s| assert!(matches!(s.menu, Some(Menu::List("Keyboard shortcuts")))));
+    ui.press("escape");
+    ui.press(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    ui.read(|s| {
+        assert!(matches!(s.menu, Some(Menu::List("Commands"))));
+        assert!(
+            s.options
+                .iter()
+                .any(|(label, _)| label.contains("Review changed files"))
+        );
+    });
+    ui.press("escape home enter");
+    ui.flush();
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().section, Section::Files));
+    ui.cx.update(|_, cx| {
+        ui.app.update(cx, |s, _| {
+            s.db.set("keymap", "alt+9\thosted.line\nalt+enter\thosted.submit")
+                .unwrap();
+            s.shortcuts = Shortcuts::new(&s.db);
+        })
+    });
+    ui.press("home down down down down c");
+    ui.read(|s| {
+        assert_eq!(s.hosted_item().unwrap().files.selection, 4);
+        assert!(s.paper().is_none_or(|p| p.editor.is_none()));
+        assert!(
+            s.shortcuts
+                .map
+                .labels("Comment on review line")
+                .contains('9')
+        );
+    });
+    ui.press("alt-9");
+    ui.cx.simulate_input("review text");
+    ui.press("v r f1 ctrl-enter");
+    ui.read(|s| {
+        let p = s.paper().unwrap();
+        assert!(s.menu.is_none());
+        assert!(matches!(
+            p.editor.as_ref().unwrap().target,
+            Target::Inline(_)
+        ));
+        assert!(p.review.comments.is_empty());
+    });
+    ui.press("alt-enter");
+    ui.flush();
+    ui.read(|s| assert_eq!(s.paper().unwrap().review.comments.len(), 1));
+    ui.press("r");
+    ui.read(|s| {
+        assert_eq!(
+            s.paper().unwrap().editor.as_ref().unwrap().target,
+            Target::Review
+        )
+    });
+    ui.press("escape");
+    ui.read(|s| {
+        assert_eq!(s.hosted_item().unwrap().files.selection, 4);
+        assert!(s.paper().unwrap().editor.is_none());
+    });
+    ui.press("down");
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().files.selection, 5));
+    ui.press("escape");
+    ui.read(|s| assert_eq!(s.hosted_item().unwrap().section, Section::Overview));
+    assert!(ui.scenario.lock().unwrap().writes.is_empty());
+}
+
+#[gpui::test]
 fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 1880.);
     ui.click("review-open-0");
@@ -25,7 +101,11 @@ fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut Te
         assert!(f.split && f.focus_left);
         assert_eq!(f.selection, 3);
     });
-    ui.press("ctrl-c");
+    ui.press(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
     assert!(
         cx.read_from_clipboard()
             .unwrap()
@@ -33,7 +113,11 @@ fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut Te
             .unwrap()
             .contains("filter")
     );
-    ui.press("right ctrl-c");
+    ui.press(if cfg!(target_os = "macos") {
+        "right cmd-c"
+    } else {
+        "right ctrl-c"
+    });
     assert!(
         cx.read_from_clipboard()
             .unwrap()
@@ -322,7 +406,11 @@ fn dragging_code_copies_source_without_gutters_threads_or_wraps(cx: &mut TestApp
     ui.cx.simulate_mouse_move(end, Left, Default::default());
     ui.cx.simulate_mouse_up(end, Left, Default::default());
     ui.flush();
-    ui.press("ctrl-c");
+    ui.press(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
     let value = cx.read_from_clipboard().unwrap().text().unwrap();
     let expected = ui.read(|s| {
         let f = &s.hosted_item().unwrap().files;
@@ -334,7 +422,11 @@ fn dragging_code_copies_source_without_gutters_threads_or_wraps(cx: &mut TestApp
             .join("\n")
     });
     assert_eq!(value, expected);
-    ui.press("ctrl-a ctrl-c");
+    ui.press(if cfg!(target_os = "macos") {
+        "cmd-a cmd-c"
+    } else {
+        "ctrl-a ctrl-c"
+    });
     let all = cx.read_from_clipboard().unwrap().text().unwrap();
     assert!(all.starts_with(&expected) && all.ends_with("fn refresh(&mut self) {"));
     ui.press("escape");

@@ -4,6 +4,21 @@ use super::*;
 
 impl Vetvi {
     pub(crate) fn offers_action(&self, title: &str) -> bool {
+        if self.inbox_kind().is_some() {
+            let detail = self.hosted_item().and_then(|r| r.detail.as_ref());
+            return match title {
+                "Review changed files"
+                | "Review commits"
+                | "Review checks"
+                | "Cycle review sections"
+                | "Previous review section" => detail.is_some_and(|d| d.revision.is_some()),
+                "Finish review" | "Comment on review line" => {
+                    detail.is_some_and(|d| d.revision.is_some() && d.summary.state.open())
+                }
+                "Write a comment" => detail.is_some(),
+                _ => true,
+            };
+        }
         match title {
             "Continuous review" => self.t.can_read_list(),
             "Collapse all diffs" | "Expand all diffs" => self.t.reader.continuous.is_some(),

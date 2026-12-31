@@ -287,7 +287,7 @@ fn validate_change(command: &Command, key: &str) -> Result<()> {
         "{} is reserved for navigation",
         label(key)
     );
-    if command.scopes & (DRAFT | CONFLICT) != 0 {
+    if command.scopes & (DRAFT | CONFLICT | HOSTED_EDITOR) != 0 {
         ensure!(
             (key.starts_with("ctrl+") || key.starts_with("cmd+") || key.starts_with("alt+"))
                 && !matches!(

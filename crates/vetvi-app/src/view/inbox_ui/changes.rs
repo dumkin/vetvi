@@ -76,9 +76,9 @@ fn viewed(
         .when(caption, |b| b.child(label));
     }
     let tip = if checked {
-        "Mark as unviewed · V"
+        "Mark as unviewed"
     } else {
-        "Mark viewed and advance · V"
+        "Mark viewed and advance"
     };
     command((where_, i), F::Viewed(i), tip, c, cx)
         .px_1()
@@ -132,7 +132,7 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                     .child(icon("git-compare")),
                 )
                 .child(
-                    control("reread-review", Do::Refresh, "Refresh · F5", c, cx)
+                    control("reread-review", Do::Refresh, "Refresh", c, cx)
                         .child(icon("refresh-cw")),
                 )
                 .child(
@@ -397,23 +397,17 @@ pub(super) fn tree(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> Di
                 .border_color(rgb(c.edge))
                 .px_2()
                 .child(
-                    command(
-                        "next-unread",
-                        F::NextUnread,
-                        "Next unviewed file · U",
-                        c,
-                        cx,
-                    )
-                    .text_color(rgb(c.link))
-                    .child("Next unviewed"),
+                    command("next-unread", F::NextUnread, "Next unviewed file", c, cx)
+                        .text_color(rgb(c.link))
+                        .child("Next unviewed"),
                 )
                 .child(fill())
                 .child(
-                    command("prev-file", F::NextFile(-1), "Previous file · P", c, cx)
+                    command("prev-file", F::NextFile(-1), "Previous file", c, cx)
                         .child(icon("chevron-up")),
                 )
                 .child(
-                    command("next-file", F::NextFile(1), "Next file · N", c, cx)
+                    command("next-file", F::NextFile(1), "Next file", c, cx)
                         .child(icon("chevron-down")),
                 ),
         );
@@ -452,7 +446,7 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                         use crate::inbox::{Feedback, Target};
                         if let Some(anchor) = f.selected_anchor() {
                             let n = anchor.line_count();
-                            let tip = format!("Comment on {} · C", anchor.label());
+                            let tip = format!("Comment on {}", anchor.label());
                             v.child(
                                 control(
                                     "comment-selection",
@@ -488,17 +482,11 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                         .unwrap_or_else(|| n.to_string());
                     v.when_some(f.cycle_thread(false), |v, i| {
                         v.child(
-                            command(
-                                "next-thread",
-                                F::Thread(i),
-                                "Next open discussion · T",
-                                c,
-                                cx,
-                            )
-                            .text_color(rgb(c.link))
-                            .child(icon("messages-square"))
-                            .child(label)
-                            .child(icon("chevron-down")),
+                            command("next-thread", F::Thread(i), "Next open discussion", c, cx)
+                                .text_color(rgb(c.link))
+                                .child(icon("messages-square"))
+                                .child(label)
+                                .child(icon("chevron-down")),
                         )
                     })
                     .when(n > 1, |v| {
@@ -507,7 +495,7 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                                 command(
                                     "previous-thread",
                                     F::Thread(i),
-                                    "Previous open discussion · Shift+T",
+                                    "Previous open discussion",
                                     c,
                                     cx,
                                 )
@@ -525,9 +513,9 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                         "split-review",
                         F::Split,
                         if f.split {
-                            "Return to unified diff · S"
+                            "Return to unified diff"
                         } else {
-                            "Compare old and new side by side · S"
+                            "Compare old and new side by side"
                         },
                         c,
                         cx,
@@ -544,18 +532,7 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
                 .child(selected(
                     f.find.is_some(),
                     c,
-                    command(
-                        "find-code",
-                        F::Find,
-                        if cfg!(target_os = "macos") {
-                            "Find in changes · ⌘F"
-                        } else {
-                            "Find in changes · Ctrl+F"
-                        },
-                        c,
-                        cx,
-                    )
-                    .child(icon("search")),
+                    command("find-code", F::Find, "Find in changes", c, cx).child(icon("search")),
                 ))
                 .child(viewed(f, current, "viewed-sticky", true, c, cx)),
         );
@@ -1039,9 +1016,9 @@ fn code_cell(
                 .chars()
                 .take(90)
                 .collect::<String>();
-            format!("Edit draft · C    {preview}")
+            format!("Edit draft    {preview}")
         } else {
-            "Comment on line · C".into()
+            "Comment on line".into()
         };
         let saved = saved.is_some();
         let a = Do::Feedback(Feedback::Begin(Target::Inline(anchor)));

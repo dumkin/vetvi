@@ -3,7 +3,7 @@ mod availability;
 mod catalog;
 mod config;
 mod map;
-pub use catalog::{CATALOG, Navigation, Scope};
+pub use catalog::{CATALOG, HOSTED_EDITOR, Navigation, Scope};
 pub(super) use map::event_key;
 pub fn requires_worktree(title: &str) -> bool {
     map::spec(title).is_some_and(|cmd| cmd.requires_worktree())
@@ -199,6 +199,22 @@ impl Vetvi {
                 || self.columns.picker.is_some() =>
             {
                 0
+            }
+            None if self.inbox_kind().is_some() => {
+                if self
+                    .paper()
+                    .and_then(|p| p.editor.as_ref())
+                    .is_some_and(|ed| ed.field.read(cx).focus_handle(cx).is_focused(w))
+                {
+                    HOSTED_EDITOR
+                } else if self
+                    .hosted_item()
+                    .is_some_and(|r| r.section == inbox::Section::Files)
+                {
+                    HOSTED_FILES
+                } else {
+                    HOSTED_LIST
+                }
             }
             None if self.search_focus(w, cx) => 0,
             None if self.t.key.is_empty() => HOME,
@@ -535,7 +551,9 @@ impl Vetvi {
         if e.is_held && !cmd.repeatable() {
             return true;
         }
-        if let Some(action) = cmd.navigation {
+        if scope & HOSTED != 0 && cmd.navigation.is_some() {
+            self.hosted_command(cmd.id, w, cx);
+        } else if let Some(action) = cmd.navigation {
             self.navigate_key(action, w, cx);
         } else if cmd.title == "Create branch"
             && self.t.focus == Focus::Refs

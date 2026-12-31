@@ -1982,6 +1982,14 @@ impl Vetvi {
         cx.notify()
     }
     pub fn run(&mut self, k: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.inbox_kind().is_some()
+            && self.menu.is_none()
+            && self.settings.is_none()
+            && self.activity.is_none()
+            && self.hosted_command(bindings::details(k).1, w, cx)
+        {
+            return;
+        }
         if matches!(k, "Pull or merge requests" | "Issues") {
             self.open_inbox(
                 if k == "Issues" {

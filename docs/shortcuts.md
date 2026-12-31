@@ -30,6 +30,27 @@ Drafts belong to their own worktree, branch and operation. Vetvi keeps a failed 
 
 On the repositories screen, type **/** to search. **P** pins the recent repository. **Ctrl+G** chooses a group. **Alt+F** fetches one repository and **Ctrl+Shift+F** opens group fetch. In a repository, **Ctrl+Shift+F** fetches its remotes directly. Use **Last fetch** in the palette for the result.
 
+## Review a pull or merge request
+
+In **Pull or merge requests**, use **Up** and **Down** to pick a request. **Enter** opens its files. **F1** lists commands for the current view and **Ctrl+K** opens the command palette. Use **Cmd** for **Ctrl** on macOS. Search and text editors keep normal typing and input method controls.
+
+| Action | Default keys |
+| --- | --- |
+| Search the queue, refresh the current request | Ctrl+F, F5 |
+| Overview, files, commits, checks | Alt+1, Alt+2, Alt+3, Alt+4 |
+| Next or previous section | F6, Shift+F6 |
+| Next or previous file | N, P |
+| Mark viewed and advance, next unviewed | Space or V, U |
+| Find in code, filter paths | Ctrl+F, Ctrl+Shift+F |
+| Switch split layout, choose old or new side | S, Left or Right |
+| Next or previous open discussion | T, Shift+T |
+| Comment on the current line or selection | C |
+| Finish review | R |
+
+In a line editor **Ctrl+Enter** adds the comment to this review locally. Only **Post now** sends a single line immediately. In the review summary **Ctrl+Enter** submits the selected verdict and queued comments. In a conversation it sends the current comment or reply. **Esc** leaves the editor with its draft and returns to the selected row. With no selection, search or discussion open, **Esc** returns from files to the queue.
+
+Use **Settings → Keyboard** or the `hosted` group in `keymap.json` to change review commands. File navigation and clipboard shortcuts share the `diff` group with local review.
+
 ## Browse and review
 
 - **Ctrl+P** groups recent worktrees by their open repository tab. Search by folder, full path or a known branch name. Hover over a short path to see the full path.

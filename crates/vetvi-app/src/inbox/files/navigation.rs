@@ -255,7 +255,7 @@ impl Vetvi {
         let m = e.keystroke.modifiers;
         let ctrl = m.control || cfg!(target_os = "macos") && m.platform;
         if let Some(find) = &f.find
-            && (find.input.read(cx).focus_handle(cx).is_focused(w) || key == "f3")
+            && find.input.read(cx).focus_handle(cx).is_focused(w)
         {
             if find.input.read(cx).is_composing() {
                 return false;
@@ -286,11 +286,24 @@ impl Vetvi {
             }
             return true;
         }
-        if ctrl && key == "f" && !m.shift {
+        self.route_shortcut(e, w, cx)
+    }
+
+    pub(in crate::inbox) fn hosted_diff_command(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(r) = self.hosted_item().filter(|r| r.section == Section::Files) else {
+            return false;
+        };
+        let f = &r.files;
+        if id == "hosted.find" {
             self.hosted_find_action(FileAction::Find, w, cx);
             return true;
         }
-        if ctrl && key == "c" {
+        if id == "diff.copy" {
             if let Some(text) = f.copy_selection() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             } else if let Some((side, _)) = f
@@ -302,30 +315,27 @@ impl Vetvi {
             }
             return true;
         }
-        if ctrl && key == "a" {
+        if id == "diff.select_all" {
             if let Some(r) = self.hosted_item_mut() {
                 r.files.select_file_text();
                 cx.notify();
             }
             return true;
         }
-        if ctrl && key == "f" && m.shift || key == "/" {
+        if id == "hosted.filter" {
             if let Some(input) = &f.filter {
                 input.read(cx).focus_handle(cx).focus(w, cx);
             }
             return true;
         }
-        if ctrl || m.alt {
-            return false;
-        }
-        let action = match key {
-            "t" if !e.is_held => {
-                if let Some(thread) = f.cycle_thread(m.shift) {
+        let action = match id {
+            "hosted.thread" | "hosted.previous_thread" => {
+                if let Some(thread) = f.cycle_thread(id == "hosted.previous_thread") {
                     self.review_file_action(FileAction::Thread(thread), w, cx);
                 }
                 return true;
             }
-            "c" if !e.is_held && r.detail.as_ref().is_some_and(|d| d.summary.state.open()) => {
+            "hosted.line" if r.detail.as_ref().is_some_and(|d| d.summary.state.open()) => {
                 let anchor = if f.text.is_some_and(|(_, sel)| sel.anchor != sel.head) {
                     f.selected_anchor()
                 } else if let Some(row) = f.rows.get(f.selection)
@@ -344,37 +354,38 @@ impl Vetvi {
                 }
                 return true;
             }
-            "escape" if f.text.is_some_and(|(_, sel)| sel.anchor != sel.head) => {
+            "navigation.back" if f.text.is_some_and(|(_, sel)| sel.anchor != sel.head) => {
                 if let Some(r) = self.hosted_item_mut() {
                     r.files.clear_text();
                     cx.notify();
                 }
                 return true;
             }
-            "escape" if f.paging() => FileAction::StopPaging,
-            "escape" if f.thread.is_some() => FileAction::CloseThread,
-            "escape" if f.find.is_some() => FileAction::CloseFind,
-            "escape" => {
+            "navigation.back" if f.paging() => FileAction::StopPaging,
+            "navigation.back" if f.thread.is_some() => FileAction::CloseThread,
+            "navigation.back" if f.find.is_some() => FileAction::CloseFind,
+            "navigation.back" => {
                 self.show_section(Section::Overview, w, cx);
                 return true;
             }
-            "f5" if !e.is_held => {
-                self.inbox_action(Action::Refresh, w, cx);
-                return true;
+            "navigation.down" => FileAction::Move(1),
+            "hosted.split" => FileAction::Split,
+            "navigation.before" | "navigation.after" if f.split => {
+                FileAction::Pick(f.selection, id == "navigation.after")
             }
-            "down" | "j" => FileAction::Move(1),
-            "s" if !e.is_held => FileAction::Split,
-            "left" | "right" if f.split => FileAction::Pick(f.selection, key == "right"),
-            "up" | "k" => FileAction::Move(-1),
-            "pagedown" => FileAction::Move(18),
-            "pageup" => FileAction::Move(-18),
-            "end" => FileAction::Move(isize::MAX),
-            "home" => FileAction::Move(isize::MIN),
-            "n" | "]" => FileAction::NextFile(1),
-            "p" | "[" => FileAction::NextFile(-1),
-            "v" if !e.is_held => FileAction::Viewed(f.active()),
-            "u" if !e.is_held => FileAction::NextUnread,
-            "enter" if !e.is_held => match f.rows.get(f.selection) {
+            "navigation.up" => FileAction::Move(-1),
+            "navigation.page_down" => FileAction::Move(18),
+            "navigation.page_up" => FileAction::Move(-18),
+            "navigation.last" => FileAction::Move(isize::MAX),
+            "navigation.first" => FileAction::Move(isize::MIN),
+            "diff.next_file" | "hosted.next" => FileAction::NextFile(1),
+            "diff.previous_file" | "hosted.previous" => FileAction::NextFile(-1),
+            "diff.match" | "diff.previous_match" => {
+                FileAction::NextMatch(id == "diff.previous_match")
+            }
+            "hosted.viewed" => FileAction::Viewed(f.active()),
+            "hosted.unread" => FileAction::NextUnread,
+            "navigation.open" => match f.rows.get(f.selection) {
                 Some(FileRow::Comment(_, t)) => FileAction::Thread(*t),
                 _ => FileAction::Collapse(f.active()),
             },

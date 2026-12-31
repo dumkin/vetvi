@@ -310,9 +310,10 @@ impl Vetvi {
             self.feedback_action(Feedback::Close, w, cx);
             return Some(true);
         }
-        let cmd = e.keystroke.modifiers.control
-            || cfg!(target_os = "macos") && e.keystroke.modifiers.platform;
-        if key == "enter" && cmd && !e.is_held {
+        let submit = bindings::event_key(e)
+            .and_then(|key| self.shortcuts.map.lookup(&key, bindings::HOSTED_EDITOR))
+            .is_some_and(|cmd| cmd.id == "hosted.submit");
+        if submit && !e.is_held {
             let action = if matches!(editor.target, Target::Inline(_)) {
                 Feedback::Keep(editor.id)
             } else {

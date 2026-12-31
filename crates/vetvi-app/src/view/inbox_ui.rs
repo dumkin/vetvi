@@ -16,10 +16,44 @@ fn control(
     c: Paint,
     cx: &Context<Vetvi>,
 ) -> Stateful<Div> {
+    use crate::inbox::{Feedback as Op, FileAction as F, Target};
     let label = label.into();
+    let owner = cx.weak_entity();
+    let key = match &action {
+        Do::Refresh => Some("Refresh"),
+        Do::Show(Section::Overview) => Some("Review overview"),
+        Do::Show(Section::Files) => Some("Review changed files"),
+        Do::Show(Section::Commits) => Some("Review commits"),
+        Do::Show(Section::Checks) => Some("Review checks"),
+        Do::Files(F::Find) => Some("Find in hosted diff"),
+        Do::Files(F::NextFile(n)) => Some(if *n < 0 { "Previous file" } else { "Next file" }),
+        Do::Files(F::Viewed(_)) => Some("Mark viewed and advance"),
+        Do::Files(F::NextUnread) => Some("Next unviewed file"),
+        Do::Files(F::Split) => Some("Toggle hosted split diff"),
+        Do::Files(F::Thread(_)) if label == "Next open discussion" => Some("Next open discussion"),
+        Do::Files(F::Thread(_)) if label == "Previous open discussion" => {
+            Some("Previous open discussion")
+        }
+        Do::Feedback(Op::Begin(Target::Inline(_))) => Some("Comment on review line"),
+        Do::Feedback(Op::Begin(Target::Review)) => Some("Finish review"),
+        Do::Feedback(Op::Begin(Target::Comment)) => Some("Write a comment"),
+        Do::Feedback(Op::Keep(_)) => Some("Save line or submit feedback"),
+        Do::Feedback(Op::Post(_)) if label != "Post now" => Some("Save line or submit feedback"),
+        _ => None,
+    };
     button(id, Action::Inbox(Box::new(action)), c, cx)
         .aria_label(label.clone())
-        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+        .tooltip(move |w, cx| {
+            let hint = owner.upgrade().and_then(|entity| {
+                let s = entity.read(cx);
+                s.shortcuts.map.first(key?, s.shortcut_scope(w, cx))
+            });
+            let tip = match hint {
+                Some(key) => format!("{label}    {key}"),
+                None => label.to_string(),
+            };
+            Tooltip::new(tip).build(w, cx)
+        })
 }
 
 fn glyph(kind: Kind) -> &'static str {
@@ -417,7 +451,7 @@ impl Vetvi {
                 )
                 .child(fill())
                 .child(
-                    control("reload-inbox", Do::Refresh, "Refresh · F5", c, cx)
+                    control("reload-inbox", Do::Refresh, "Refresh", c, cx)
                         .child(icon("refresh-cw")),
                 )
                 .child(tool("settings-2", "", "Integrations", c, cx)),
