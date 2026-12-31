@@ -2,6 +2,60 @@ use super::*;
 use std::fs;
 
 #[gpui::test]
+fn diverged_pull_distinguishes_a_fetched_upstream_from_local_head(cx: &mut TestAppContext) {
+    if !ops_support::isolated(Some(
+        "checkout_ui::transfers::diverged_pull_distinguishes_a_fetched_upstream_from_local_head",
+    )) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    let peer = ops_support::Fixture::new();
+    peer.commit("shared", "one", "base");
+    let repo = ops_support::Fixture::new();
+    repo.git(&["remote", "add", "origin", peer.root().to_str().unwrap()]);
+    repo.git(&["fetch", "origin"]);
+    repo.git(&["switch", "-c", "topic", "--track", "origin/main"]);
+    repo.commit("local", "work", "local");
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    peer.commit("other", "work", "upstream");
+    let (view, mut ui) = open_at(cx, repo.root());
+    ui.simulate_accessibility_activation();
+    ui.update(|w, cx| view.update(cx, |s, cx| s.run("Pull", w, cx)));
+    flush_selection(&mut ui);
+    ui.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(
+            matches!(s.pending, Some(super::super::Op::Pull(_))),
+            "{}",
+            s.message
+        );
+    });
+    ui.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    flush_selection(&mut ui);
+    ui.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(
+            s.message.contains("Fetch completed")
+                && s.message.contains("Fast-forward")
+                && s.message.contains("merge or rebase"),
+            "{}",
+            s.message
+        );
+        assert_eq!(s.t.status.as_ref().unwrap().head.as_ref(), Some(&before));
+    });
+    assert_eq!(
+        repo.git(&["rev-parse", "origin/main"]),
+        peer.git(&["rev-parse", "HEAD"])
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+    assert!(ui.simulate_close());
+}
+
+#[gpui::test]
 fn retry_failed_sites_then_pause_on_destination_change(cx: &mut TestAppContext) {
     if !ops_support::isolated(Some(
         "checkout_ui::transfers::retry_failed_sites_then_pause_on_destination_change",

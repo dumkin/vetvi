@@ -1125,16 +1125,17 @@ fn run_steps(plan: &Plan) -> Result<String> {
         };
         let note = if i == 0 {
             result
+        } else if i == 1
+            && matches!(
+                plan.op,
+                Operation::Pull(_) | Operation::PullRebase(_) | Operation::PullMerge(_)
+            )
+        {
+            // Keep the reason even in one-line errors (history and compact
+            // alerts). Fetch has already advanced the remote tracking ref.
+            result.map_err(|e| anyhow::anyhow!("Fetch completed. Integration stopped. {e:#}"))
         } else {
             result.with_context(|| {
-                if i == 1
-                    && matches!(
-                        plan.op,
-                        Operation::Pull(_) | Operation::PullRebase(_) | Operation::PullMerge(_)
-                    )
-                {
-                    return "Fetch completed. Integration stopped".to_owned();
-                }
                 let count = if i == 1 {
                     "One step completed".to_owned()
                 } else {
