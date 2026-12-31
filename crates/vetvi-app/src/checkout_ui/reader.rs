@@ -86,9 +86,9 @@ fn file_focus_survives_zoom_and_keyboard_staging_reports_one_error(cx: &mut Test
         assert!(row["label"].as_str().unwrap().contains(current), "{row}");
         let after = position(&mut screen);
         assert_eq!(after.0, before.0);
-        // Device pixel snapping can change the offset by a fraction of a row.
+        // A change in pixel density can snap to an adjacent pixel.
         assert!(
-            (after.1 - before.1).abs() < px(26.),
+            (after.1 - before.1).abs() <= px(1.),
             "{before:?} -> {after:?}"
         );
         let stage = button(&snapshot, "Stage file");

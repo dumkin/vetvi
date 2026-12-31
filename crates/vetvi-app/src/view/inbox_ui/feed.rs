@@ -220,6 +220,12 @@ impl Vetvi {
                                 .child(
                                     action(("feed-pick", i), pick, hint, c, cx)
                                         .aria_selected(selected)
+                                        .when(c.reader, |v| {
+                                            v.accessibility_id(format!("inbox.feed.{i}"))
+                                                .when(selected && c.focus.is_some(), |v| {
+                                                    v.aria_active_descendant()
+                                                })
+                                        })
                                         .w(px(width - 50.))
                                         .overflow_hidden()
                                         .min_w_0()

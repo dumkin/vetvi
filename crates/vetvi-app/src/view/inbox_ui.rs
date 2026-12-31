@@ -111,6 +111,10 @@ fn queue_row(
     .gap_2()
     .w_full()
     .aria_selected(active)
+    .when(c.reader, |v| {
+        v.accessibility_id(format!("inbox.request.{n}"))
+            .when(active && c.focus.is_some(), |v| v.aria_active_descendant())
+    })
     .border_l_2()
     .border_color(rgb(if active { c.accent } else { c.panel }))
     .when(active, |v| v.bg(rgb(c.select)))
@@ -329,6 +333,13 @@ impl Vetvi {
             return div();
         };
         let form = self.active_form();
+        // A pending draft is distinct from an editor that currently owns
+        // the keyboard. Do not announce a background list over the latter.
+        let c = if form.is_some() || self.paper().is_some_and(|p| p.editor.is_some()) {
+            Paint { focus: None, ..c }
+        } else {
+            c
+        };
         let files = self
             .hosted_item()
             .filter(|r| r.section == Section::Files && form.is_none());

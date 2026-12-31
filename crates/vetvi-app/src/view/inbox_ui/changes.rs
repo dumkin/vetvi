@@ -726,6 +726,20 @@ pub(super) fn patch(r: &Reading, width: f32, c: Paint, cx: &Context<Vetvi>) -> D
     panel
 }
 
+fn review_target(
+    v: Stateful<Div>,
+    n: usize,
+    right: bool,
+    selected: bool,
+    c: Paint,
+) -> Stateful<Div> {
+    v.accessibility_id(format!("inbox.diff.{n}.{right}"))
+        .aria_selected(selected)
+        .when(selected && c.focus.is_some(), |v| {
+            v.aria_active_descendant()
+        })
+}
+
 fn row(
     r: &Reading,
     n: usize,
@@ -764,6 +778,12 @@ fn row(
                         c,
                         cx,
                     )
+                    .when(c.reader, |v| {
+                        review_target(v, n, false, chosen, c)
+                            .aria_label(file_name(file))
+                            .aria_expanded(open)
+                            .aria_description(if open { "Collapse file" } else { "Expand file" })
+                    })
                     .h_full()
                     .flex_1()
                     .child(icon(if open {
@@ -791,6 +811,11 @@ fn row(
                 .child(
                     txt(message)
                         .id(("patch-notice", i))
+                        .when(c.reader, |v| {
+                            review_target(v.role(Role::ListItem), n, false, chosen, c)
+                                .aria_label(message)
+                                .aria_description(file_name(file))
+                        })
                         .flex_1()
                         .text_color(rgb(c.gold))
                         .px_3()
@@ -833,6 +858,12 @@ fn row(
             };
             base = base.bg(rgb(tint(c.panel, fg, 10))).pl_4().pr_3().child(
                 command(("review-note", j), F::Thread(j), "Open discussion", c, cx)
+                    .when(c.reader, |v| {
+                        let excerpt: String = note.body.chars().take(384).collect();
+                        review_target(v, n, false, chosen, c)
+                            .aria_label(format!("Discussion by @{} · {excerpt}", note.author))
+                            .aria_description(file_name(file))
+                    })
                     .h_full()
                     .flex_1()
                     .text_color(rgb(fg))
@@ -991,7 +1022,22 @@ fn code_cell(
     .flex_shrink_0()
     .px_0()
     .gap_0()
-    .aria_selected(chosen)
+    .when(c.reader, |v| {
+        let (side, number) = match (f.split, right) {
+            (true, true) => ("New side", code.new),
+            (true, false) => ("Old side", code.old),
+            _ => ("File", code.new.or(code.old)),
+        };
+        review_target(v, n, right, chosen, c)
+            .aria_label(patch::spoken_change(
+                side,
+                number,
+                code.sign,
+                start != 0,
+                &code.text[start..end],
+            ))
+            .aria_description(file_name(file))
+    })
     .hover(move |v| v.bg(rgb(tint(bg, c.link, 10))))
     .when(code.sign != '@' && (!f.split || !right), |v| {
         v.child(number(code.old))

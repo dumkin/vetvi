@@ -812,21 +812,29 @@ pub(super) fn spoken_line(
     let Some(line) = line else {
         return format!("{side}, no line");
     };
-    let kind = match line.kind {
+    let number = if split && !right {
+        line.old
+    } else {
+        line.new.or(line.old)
+    };
+    spoken_change(side, number, line.kind, continuation, source::body(line))
+}
+
+pub(super) fn spoken_change(
+    side: &str,
+    number: Option<impl std::fmt::Display>,
+    sign: char,
+    continuation: bool,
+    body: &str,
+) -> String {
+    let kind = match sign {
         '+' => "added",
         '-' => "removed",
         '@' => "hunk",
         _ if continuation => "continued",
         _ => "context",
     };
-    let number = if split && !right {
-        line.old
-    } else {
-        line.new.or(line.old)
-    }
-    .map(|v| format!(" line {v}"))
-    .unwrap_or_default();
-    let body = source::body(line);
+    let number = number.map(|v| format!(" line {v}")).unwrap_or_default();
     // Bound the accessibility node even for minified files.
     let excerpt: String = body.chars().take(384).collect();
     format!("{side}{number}, {kind}, {excerpt}")

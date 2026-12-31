@@ -609,6 +609,59 @@ fn hosted_keyboard_uses_current_bindings_and_returns_to_the_line(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn review_cursor_tracks_side_and_returns_from_the_editor_at_each_scale(cx: &mut TestAppContext) {
+    use crate::checkout_ui::reader::tree;
+    let mut ui = Screen::new(cx, 1880.);
+    let active = |ui: &mut Screen| {
+        let snapshot = tree(&mut ui.cx);
+        let id = snapshot["active_descendant_focus"]
+            .as_str()
+            .expect("Active review target");
+        let target = &snapshot["nodes"][id]["aria"];
+        assert_eq!(target["selected"], true, "{target}");
+        target.clone()
+    };
+    ui.click("review-open-0");
+    assert!(active(&mut ui)["label"].as_str().unwrap().contains("#102"));
+    ui.press("enter");
+    ui.flush();
+    let header = active(&mut ui);
+    assert_eq!(header["label"], "src/cache.rs", "{header}");
+    assert_eq!(header["expanded"], true);
+    ui.press("home down down down s");
+    ui.flush();
+    for scale in [1.25, 1.5, 2.] {
+        ui.cx.simulate_scale_factor_change(scale);
+        ui.press("left");
+        let old = active(&mut ui);
+        let text = old["label"].as_str().unwrap();
+        assert!(
+            text.contains("Old side line 18, removed") && text.contains("filter"),
+            "{old}"
+        );
+        assert_eq!(old["description"], "src/cache.rs");
+        ui.press("right");
+        let new = active(&mut ui);
+        let text = new["label"].as_str().unwrap();
+        assert!(
+            text.contains("New side line 18, added") && text.contains("expired entry"),
+            "{new}"
+        );
+        ui.press("c");
+        ui.flush();
+        assert!(ui.read(|s| s.paper().unwrap().editor.is_some()));
+        assert!(tree(&mut ui.cx)["active_descendant_focus"].is_null());
+        ui.press("escape");
+        ui.flush();
+        assert_eq!(active(&mut ui)["label"], new["label"]);
+    }
+    ui.press("escape");
+    ui.flush();
+    assert!(active(&mut ui)["label"].as_str().unwrap().contains("#102"));
+    assert!(ui.scenario.lock().unwrap().writes.is_empty());
+}
+
+#[gpui::test]
 fn split_preserves_the_side_for_copy_comments_and_unified_navigation(cx: &mut TestAppContext) {
     let mut ui = Screen::new(cx, 1880.);
     ui.click("review-open-0");
