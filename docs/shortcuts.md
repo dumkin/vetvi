@@ -53,6 +53,8 @@ Use **Settings → Keyboard** or the `hosted` group in `keymap.json` to change r
 
 Choose **Open in worktree** on a request to reuse its exact commit or create a detached sibling working copy. Check the remote, source project, and full commit ID on the card. If the commit is missing, this button fetches the [GitHub pull request ref](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/checking-out-pull-requests-locally) or [GitLab merge request ref](https://docs.gitlab.com/user/project/merge_requests/merge_request_troubleshooting/) from the target project. A later push leaves the previous copy intact. After a merge, **Review cleanup** offers removal only after checking ownership, local changes, and commit reachability.
 
+Open **Checks → Inspect** on a failed or canceled job to see the revision, time, failed step or stage, and a short diagnostic excerpt. The viewer retains only diagnostic words and codes from a bounded sample. Open the host for the full log. Vetvi does not save raw logs. Each retry button starts the work indicated by its label and can consume CI minutes. GitHub can rerun a [job with its dependents](https://docs.github.com/en/rest/actions/workflow-jobs), [failed jobs or an entire workflow](https://docs.github.com/en/rest/actions/workflow-runs). GitLab supports a [single job](https://docs.gitlab.com/api/jobs/) or [failed and canceled pipeline jobs](https://docs.gitlab.com/api/pipelines/). The host enforces final access. Check the new attempt after submission, especially if a response was lost.
+
 ## Browse and review
 
 - **Ctrl+P** groups recent worktrees by their open repository tab. Search by folder, full path or a known branch name. Hover over a short path to see the full path.

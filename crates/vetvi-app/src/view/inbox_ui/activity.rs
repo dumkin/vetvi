@@ -206,6 +206,9 @@ pub(super) fn checks(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Stateful<Div
     for warning in &checks.warnings {
         body = body.child(div().py_2().text_color(rgb(c.gold)).child(warning.clone()));
     }
+    if let Some(p) = &r.job {
+        body = body.child(ci::panel(p, c, cx));
+    }
     for (n, item) in checks.items.iter().enumerate() {
         if r.only_failed && !item.failed() {
             continue;
@@ -232,6 +235,7 @@ pub(super) fn checks(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Stateful<Div
                 col()
                     .flex_1()
                     .gap(px(2.))
+                    .min_w_0()
                     .child(txt(item.name.clone()).font_weight(FontWeight::MEDIUM))
                     .when(!item.description.is_empty(), |v| {
                         v.child(
@@ -246,6 +250,21 @@ pub(super) fn checks(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Stateful<Div
                     .text_size(px(12.))
                     .text_color(rgb(fg)),
             );
+        if item.can_inspect()
+            && (item.failed() || matches!(item.state.as_str(), "cancelled" | "canceled"))
+            && !r.job.as_ref().is_some_and(|j| j.busy)
+        {
+            row = row.child(
+                control(
+                    ("inspect-job", n),
+                    Do::Ci(crate::inbox::CiAction::Inspect(Box::new(item.clone()))),
+                    format!("Inspect {} and retry options", item.name),
+                    c,
+                    cx,
+                )
+                .child("Inspect"),
+            );
+        }
         if item.link.is_some() {
             row = row.child(
                 control(

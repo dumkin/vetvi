@@ -1,5 +1,6 @@
-//! The transport is intentionally small. It never uses links supplied by a
-//! response, inherits a Git credential, logs a response body, or retries a write.
+//! All API calls stay on one host. Only the dedicated log reader may use
+//! a validated storage redirect and never sends it an API credential.
+mod trace;
 use crate::{Project, Provider, Server};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Method, Url, blocking::Client, header, redirect::Policy};
@@ -157,6 +158,14 @@ pub(crate) struct Reply {
 
 pub(crate) trait Transport: Send + Sync {
     fn send(&self, method: Method, url: Url, body: Option<Value>) -> Result<Reply>;
+    // Offline transports simulate text as a JSON string. HTTP streams a
+    // separate, strictly bounded response through the same sanitizer.
+    fn log(&self, url: Url, _github: bool) -> Result<String> {
+        let reply = self.send(Method::GET, url, None)?;
+        Ok(trace::excerpt(
+            reply.json.as_str().context("Log unavailable.")?,
+        ))
+    }
 }
 
 struct Http {
@@ -208,6 +217,9 @@ fn has_next(headers: &header::HeaderMap) -> bool {
 }
 
 impl Transport for Http {
+    fn log(&self, url: Url, github: bool) -> Result<String> {
+        self.read_job_log(url, github)
+    }
     fn send(&self, method: Method, url: Url, body: Option<Value>) -> Result<Reply> {
         let mut request = self
             .client
@@ -336,7 +348,7 @@ impl Session {
         self.request(Method::GET, url, None)
     }
 
-    pub(crate) fn request(&self, method: Method, url: &str, body: Option<Value>) -> Result<Reply> {
+    fn checked_url(&self, url: &str) -> Result<Url> {
         const UNSAFE: &str = "The request does not belong to this account's API.";
         let api = self.server.api();
         let parsed = Url::parse(url).ok().context(UNSAFE)?;
@@ -349,6 +361,15 @@ impl Session {
                     || parsed.as_str() == self.server.graphql()),
             UNSAFE
         );
+        Ok(parsed)
+    }
+    pub(crate) fn job_log(&self, url: &str) -> Result<String> {
+        self.transport
+            .log(self.checked_url(url)?, self.provider() == Provider::GitHub)
+    }
+
+    pub(crate) fn request(&self, method: Method, url: &str, body: Option<Value>) -> Result<Reply> {
+        let parsed = self.checked_url(url)?;
         ensure!(
             method == Method::GET || self.user.is_some(),
             "Connect an account in Settings → Integrations to continue."

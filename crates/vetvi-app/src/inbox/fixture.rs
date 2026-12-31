@@ -51,6 +51,7 @@ struct Scenario {
     account_id: Option<u64>,
     queue_status: Option<u16>,
     allow_failed_ci: bool,
+    ci_jobs: bool,
     delayed_merge: bool,
     partial: bool,
     drop_response: usize,
@@ -228,7 +229,7 @@ fn account(
         }
         if matches!(segment, "atlas" | "team%2Fatlas") {
             return Ok((
-                json!({"default_branch":"main","allow_merge_commit":false}),
+                json!({"default_branch":"main","allow_merge_commit":false,"permissions":{"push":true,"project_access":{"access_level":30}}}),
                 false,
             ));
         }
@@ -306,13 +307,26 @@ fn account(
                 }
                 data
             }
+            "check-runs" if scenario.lock().unwrap().ci_jobs => {
+                json!({"check_runs":[{"id":64,"app":{"slug":"github-actions"},"name":"Smoke test","conclusion":"failure","head_sha":"a".repeat(40),"details_url":format!("https://{GITHUB}/team/atlas/actions/runs/103/job/817")}]})
+            }
+            "817" if provider == Provider::GitHub => {
+                json!({"id":817,"run_id":103,"head_sha":"a".repeat(40),"status":"completed","conclusion":"failure","run_attempt":1,"check_run_url":format!("https://{GITHUB}/api/v3/repos/team/atlas/check-runs/64"),"steps":[{"number":1,"name":"Verify","conclusion":"failure"}]})
+            }
+            "817" => {
+                json!({"id":817,"pipeline":{"id":103,"sha":"a".repeat(40)},"stage":"Verify","status":"failed","failure_reason":"script_failure"})
+            }
+            "103" => {
+                json!({"id":103,"sha":"a".repeat(40),"head_sha":"a".repeat(40),"run_attempt":if scenario.lock().unwrap().writes.is_empty(){1}else{2},"status":"completed"})
+            }
+            "logs" | "trace" => json!("error: failed test /private/path exit code 2"),
             "check-runs" => {
                 json!({"check_runs":[{"name":"Tests","status":"completed","conclusion":"success"}]})
             }
             "status" => json!({"statuses":[]}),
             "jobs" => json!([
                 {"status":"success", "stage":"build", "name":"Package"},
-                {"status":"failed", "stage":"test", "name":"Smoke test"}
+                {"id":817, "status":"failed", "stage":"test", "name":"Smoke test"}
             ]),
             "commits" => {
                 json!([{"id":"a".repeat(40),"sha":"a".repeat(40),"author_name":"Alex","title":"Refresh in place",

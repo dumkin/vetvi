@@ -5,6 +5,7 @@ use crate::queue::oid;
 use crate::{Detail, Kind, Page, Project, Provider, Revision, Session, Ticket};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+pub(crate) mod jobs;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pipeline {
@@ -29,6 +30,7 @@ impl Pipeline {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
+    target: Option<jobs::JobRef>,
     pub name: String,
     pub state: String,
     pub description: String,
@@ -36,6 +38,9 @@ pub struct Check {
 }
 
 impl Check {
+    pub fn can_inspect(&self) -> bool {
+        self.target.is_some()
+    }
     pub fn failed(&self) -> bool {
         matches!(
             self.state.as_str(),
@@ -210,6 +215,11 @@ impl Session {
                     )
                 };
                 output.items.push(Check {
+                    target: if key == "check_runs" {
+                        jobs::JobRef::github(project, revision, v)
+                    } else {
+                        None
+                    },
                     name: display(name, 512),
                     state: display(state, 64),
                     description: display(desc, 512),
@@ -227,6 +237,7 @@ impl Session {
             return Ok(result);
         };
         result.items.push(Check {
+            target: None,
             name: format!("Pipeline #{}", pipeline.id),
             state: pipeline.status.clone(),
             description: format!("Commit {}", &pipeline.sha[..8]),
@@ -252,6 +263,7 @@ impl Session {
             .take(100)
         {
             result.items.push(Check {
+                target: jobs::JobRef::gitlab(project, pipeline, v),
                 name: display(&v["name"], 512),
                 state: display(&v["status"], 64),
                 description: display(&v["stage"], 255),

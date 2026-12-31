@@ -694,6 +694,76 @@ fn multiline_suggestions_keep_the_explanation_and_edit_only_the_code(cx: &mut Te
 }
 
 #[gpui::test]
+fn failed_jobs_show_safe_diagnostics_and_only_send_one_scoped_retry(cx: &mut TestAppContext) {
+    use crate::inbox::CiAction;
+    let mut ui = Screen::with_scenario(
+        cx,
+        1250.,
+        super::Scenario {
+            ci_jobs: true,
+            ..Default::default()
+        },
+    );
+    ui.click("review-open-0");
+    for (remote, selector, route) in [
+        ("origin", "inspect-job-0", "rerun"),
+        ("mirror", "inspect-job-2", "retry"),
+    ] {
+        let source = ui.read(|s| {
+            s.hub
+                .sources
+                .iter()
+                .find(|s| s.remote == remote)
+                .unwrap()
+                .clone()
+        });
+        ui.action(Action::Source(source));
+        ui.click("review-section-3");
+        ui.click(selector);
+        let replay = ui.read(|s| {
+            let p = s.hosted_item().unwrap().job.as_ref().unwrap();
+            let info = p.info.as_ref().unwrap_or_else(|| panic!("{}", p.status));
+            assert!(info.step.contains("Verify"));
+            assert!(!info.excerpt.contains("private"));
+            assert!(info.excerpt.contains("exit code 2"));
+            assert_eq!(
+                info.scopes().len(),
+                if remote == "origin" { 3 } else { 2 },
+                "{}",
+                info.access
+            );
+            CiAction::Retry(p.id, info.scopes()[0])
+        });
+        ui.click("retry-job-0");
+        ui.action(Action::Ci(replay));
+        ui.read(|s| {
+            let p = s.hosted_item().unwrap().job.as_ref().unwrap();
+            assert!(!p.error && p.status.starts_with("Retry"), "{}", p.status);
+        });
+        assert_eq!(
+            std::mem::take(&mut ui.scenario.lock().unwrap().writes),
+            [route]
+        );
+        ui.click("close-job");
+    }
+    ui.click("inspect-job-2");
+    ui.changed.store(true, std::sync::atomic::Ordering::Relaxed);
+    ui.click("retry-job-0");
+    ui.read(|s| {
+        assert!(
+            s.hosted_item()
+                .unwrap()
+                .job
+                .as_ref()
+                .unwrap()
+                .status
+                .contains("changed")
+        )
+    });
+    assert!(ui.scenario.lock().unwrap().writes.is_empty());
+}
+
+#[gpui::test]
 fn unsaved_edits_and_unchanged_suggestions_cannot_send_stale_drafts(cx: &mut TestAppContext) {
     use crate::inbox::Feedback;
     let mut ui = Screen::new(cx, 1030.);

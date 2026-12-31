@@ -4,6 +4,8 @@ use super::*;
 use std::time::Instant;
 use vetvi_forge::{Detail, Kind, Project, Query, Remote, Scope, Session, Summary, Ticket};
 mod checkout;
+mod jobs;
+pub use jobs::{CiAction, JobPanel};
 mod creation;
 pub use creation::{Compose, Form};
 mod feed;
@@ -360,6 +362,7 @@ pub enum Action {
     ToggleOpen,
     MoreThreads,
     OnlyFailed,
+    Ci(CiAction),
     ExternalCheck(usize),
     CommitPage(usize),
     Files(FileAction),
@@ -965,6 +968,7 @@ impl Vetvi {
                     r.limit += 30;
                 }
             }
+            Action::Ci(action) => self.ci_action(action, w, cx),
             Action::OnlyFailed => {
                 if let Some(r) = self.hosted_item_mut() {
                     r.only_failed = !r.only_failed;

@@ -112,6 +112,7 @@ pub struct Reading {
     pub discussion: Feed<Conversation>,
     pub files: Files,
     pub checks: Feed<Checks>,
+    pub job: Option<JobPanel>,
     pub only_failed: bool,
     pub commits: Feed<Vec<HostCommit>>,
 }
@@ -227,6 +228,7 @@ impl Reading {
             discussion: Default::default(),
             files: Default::default(),
             checks: Default::default(),
+            job: None,
             only_failed: false,
             commits: Default::default(),
         }
@@ -268,6 +270,7 @@ impl Reading {
         self.confirm = None;
         let previous = self.detail.as_ref().and_then(|d| d.revision.as_ref());
         if previous != detail.revision.as_ref() {
+            self.job = None;
             self.checks = Default::default();
             self.only_failed = false;
             self.commits = Default::default();

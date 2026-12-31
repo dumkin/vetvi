@@ -112,3 +112,91 @@ pub(super) fn summary(r: &Reading, c: Paint) -> Badge {
         different_commit,
     }
 }
+
+pub(super) fn panel(p: &crate::inbox::JobPanel, c: Paint, cx: &Context<Vetvi>) -> Div {
+    use crate::inbox::CiAction;
+    let title = p
+        .info
+        .as_ref()
+        .map(|v| v.title.clone())
+        .unwrap_or_else(|| "Job details".into());
+    let mut result = col()
+        .flex_shrink_0()
+        .py_3()
+        .px_3()
+        .gap_2()
+        .border_1()
+        .border_color(rgb(c.edge))
+        .rounded_md()
+        .child(
+            line()
+                .gap_2()
+                .child(
+                    txt(title)
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .when(!p.busy, |v| {
+                    v.child(
+                        control(
+                            "close-job",
+                            Do::Ci(CiAction::Close(p.id)),
+                            "Close job details",
+                            c,
+                            cx,
+                        )
+                        .child(icon("x")),
+                    )
+                }),
+        );
+    if let Some(info) = &p.info {
+        result = result
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted))
+                    .child(format!("{} · {}", info.version(), info.when)),
+            )
+            .child(div().text_color(rgb(c.gold)).child(info.step.clone()))
+            .child(
+                txt("Diagnostic excerpt · Other output hidden")
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted)),
+            )
+            .child(div().text_size(px(13.)).child(info.excerpt.clone()))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted))
+                    .child(info.access.clone()),
+            );
+        if !p.busy && p.status.is_empty() && !info.scopes().is_empty() {
+            let mut actions = line().flex_wrap().gap_2();
+            for (n, &scope) in info.scopes().iter().enumerate() {
+                actions = actions.child(
+                    control(
+                        ("retry-job", n),
+                        Do::Ci(CiAction::Retry(p.id, scope)),
+                        scope.label(),
+                        c,
+                        cx,
+                    )
+                    .text_color(rgb(c.link))
+                    .child(scope.label()),
+                );
+            }
+            result = result.child(actions);
+        }
+    }
+    result.when(!p.status.is_empty(), |v| {
+        v.child(
+            div()
+                .id("job-status")
+                .role(Role::Status)
+                .aria_label(p.status.clone())
+                .text_color(rgb(if p.error { c.gold } else { c.link }))
+                .child(p.status.clone()),
+        )
+    })
+}

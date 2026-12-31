@@ -32,6 +32,7 @@ pub(crate) enum Step {
     Changes,
     Resolve(bool),
     Merge,
+    RetryCi,
     Open(bool),
 }
 
@@ -126,6 +127,7 @@ impl Delivery {
             Step::Approve => "Approval",
             Step::Changes => "Change request",
             Step::Merge => "Merge",
+            Step::RetryCi => "CI retry",
             Step::Open(_) => "Status update",
         };
         if self.number == 0 {
@@ -443,6 +445,9 @@ impl Session {
             .context("Invalid delivery destination.")?;
         let api = t.api();
         match d.step {
+            Step::RetryCi => bail!(
+                "Check the new job or run attempt in Checks before clearing this receipt. No CI work was repeated."
+            ),
             Step::Resolve(wanted) => {
                 for thread in self.conversation(&t)?.threads {
                     if thread.resolved == Some(wanted)
