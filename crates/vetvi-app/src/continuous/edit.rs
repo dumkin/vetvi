@@ -276,5 +276,10 @@ impl Vetvi {
             trace_load("index_click");
         }
         self.plan_action(op, false, w, cx);
+        if target.title().ends_with("replacement")
+            && let Some(p) = &mut self.t.pending_index
+        {
+            p.mark_replacement();
+        }
     }
 }

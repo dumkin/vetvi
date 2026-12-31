@@ -158,6 +158,7 @@ struct Tab {
     restore_cursor: Option<(usize, Option<bool>)>,
     after_index: Option<commands::AfterIndex>,
     pending_index: Option<pending_index::PendingIndex>,
+    index_retry: Option<Arc<pending_index::Retry>>,
     request: Option<Review>,
     trail: Option<Box<file_history::Trail>>,
     comparison: Option<Arc<Comparison>>,

@@ -9,7 +9,35 @@ use std::{
 };
 use vetvi_git::activity;
 
-const MAX_CLICKS: usize = 16;
+const MAX_CLICKS: usize = 32;
+
+/// IDs are monotonically assigned within a window. The map is discarded on
+/// exit. Neither its keys nor persistent path-derived hashes enter support data.
+#[derive(Default)]
+pub struct Targets {
+    ids: std::collections::HashMap<(String, std::path::PathBuf), u64>,
+    next: u64,
+}
+impl Targets {
+    pub fn id(&mut self, key: &str, path: &Path) -> u64 {
+        if self.ids.len() >= 8192 {
+            self.ids.clear();
+        }
+        *self
+            .ids
+            .entry((key.to_owned(), path.to_owned()))
+            .or_insert_with(|| {
+                self.next += 1;
+                self.next
+            })
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Target {
+    id: u64,
+    at_ms: u64,
+    rejected: Option<Rejected>,
+}
 const MAX_COMMANDS: usize = 24;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -209,6 +237,7 @@ pub enum Origin {
     Action,
     RowButton,
     Queue,
+    Retry,
     Reviewed,
 }
 
@@ -247,6 +276,8 @@ pub struct Record {
     ignored: usize,
     last_rejection: Option<Rejected>,
     clicks_ms: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    targets: Vec<Target>,
     queue: Queue,
     forwarded_to: Option<i64>,
     watch_limited: bool,
@@ -289,6 +320,7 @@ impl Trace {
                 ignored: 0,
                 last_rejection: None,
                 clicks_ms: Vec::new(),
+                targets: Vec::new(),
                 queue: Queue::Empty,
                 forwarded_to: None,
                 watch_limited: limited,
@@ -322,6 +354,25 @@ impl Trace {
         self.record.origin = origin;
     }
 
+    pub fn target(&mut self, id: u64, rejected: Option<Rejected>) {
+        if self.record.targets.len() < MAX_CLICKS {
+            self.record.targets.push(Target {
+                id,
+                at_ms: self.start.elapsed().as_millis() as u64,
+                rejected,
+            });
+        }
+    }
+    pub fn start_targets(&mut self, targets: &mut Targets, key: &str, op: &Op) {
+        let paths = match op {
+            Op::Stage(v) | Op::Unstage(v) => v.as_slice(),
+            Op::Partial { chunk, .. } => std::slice::from_ref(&chunk.path),
+            _ => return,
+        };
+        for path in paths.iter().take(MAX_CLICKS) {
+            self.target(targets.id(key, path), None);
+        }
+    }
     pub fn click(&mut self, result: Result<(), Rejected>) {
         let record = &mut self.record;
         if let Err(reason) = result {
@@ -576,6 +627,20 @@ impl Record {
                 ));
             }
         }
+        for group in self.targets.chunks(6) {
+            let names = group
+                .iter()
+                .map(|v| {
+                    let outcome = v
+                        .rejected
+                        .map(|reason| format!("/{reason:?}"))
+                        .unwrap_or_default();
+                    format!("#{}@{}ms{outcome}", v.id, v.at_ms)
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            rows.push(format!("{tag}  Window targets  {names}"));
+        }
         if self.queued > 0 || self.ignored > 0 {
             let next = self
                 .forwarded_to
@@ -632,6 +697,28 @@ impl Record {
 mod tests {
     use super::*;
     use anyhow::anyhow;
+
+    #[test]
+    fn targets_are_correlated_only_within_their_session_and_never_serialized_as_paths() {
+        let mut targets = Targets::default();
+        let mut trace = Trace::begin(&Op::Stage(vec![]), None, false);
+        for (repo, name, why) in [
+            ("secret", "a", None),
+            ("secret", "b", None),
+            ("secret", "a", Some(Rejected::StaleRow)),
+            ("another", "a", None),
+        ] {
+            trace.target(targets.id(repo, &Path::new("private").join(name)), why);
+        }
+        let json = serde_json::to_string(&trace.record).unwrap();
+        assert!(!json.contains("secret") && !json.contains("private"));
+        let restored: Record = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.targets.iter().map(|v| v.id).collect::<Vec<_>>(),
+            [1, 2, 1, 3]
+        );
+        assert!(restored.lines("UTC").join(" ").contains("/StaleRow"));
+    }
 
     #[test]
     fn checkout_timing_uses_the_write_boundary_and_omits_private_arguments() {

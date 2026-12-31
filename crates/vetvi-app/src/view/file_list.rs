@@ -234,7 +234,11 @@ impl Vetvi {
                     }
                 });
                 entry
-                    .aria_label(self.t.file_label(item))
+                    .aria_label(if moving {
+                        format!("{} · Pending index update", self.t.file_label(item))
+                    } else {
+                        self.t.file_label(item)
+                    })
                     .when(c.reader, |v| {
                         let change = changes::status(item, c);
                         let state = if self.t.progress.limits(i).is_some() {

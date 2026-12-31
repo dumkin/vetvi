@@ -842,6 +842,7 @@ impl Vetvi {
     }
     pub fn accept_status(&mut self, status: read::Status, w: &mut Window, cx: &mut Context<Self>) {
         trace_load("status_accepted");
+        self.t.reconcile_retry(&status);
         let old = self.t.preview_item(self.tree).cloned();
         if let Some(pending) = &self.t.pending_index {
             pending.settle_lines(&mut self.reads.lines, &status);

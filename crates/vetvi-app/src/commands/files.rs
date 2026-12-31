@@ -152,6 +152,10 @@ impl FileTarget {
         }
     }
 
+    pub(super) fn path(&self) -> &str {
+        &self.item.path
+    }
+
     /// A writer may settle between mouse down and click. The source index
     /// can move, but never act on a different file or the opposite side.
     pub(super) fn displayed(&self, tab: &Tab, tree: bool, review: u64) -> Option<usize> {

@@ -3,9 +3,14 @@
 //! same direction form a second, separately checked Git operation.
 use super::*;
 use diagnostics::Queue;
+mod retry;
 use explorer::{Explorer, FileOrder, FileRow};
+pub use retry::Retry;
 
 pub struct PendingIndex {
+    pub completed: usize,
+    size: usize,
+    pub replacement: bool,
     pub label: &'static str,
     pub input_revision: Option<u64>,
     projection: Option<Box<Projection>>,
@@ -26,6 +31,9 @@ struct Projection {
 impl PendingIndex {
     pub fn restore(op: &Op) -> Self {
         Self {
+            size: 0,
+            completed: 0,
+            replacement: false,
             label: if matches!(op, Op::Undo) {
                 "Undoing…"
             } else {
@@ -77,6 +85,9 @@ impl PendingIndex {
             }
         }
         Some(Self {
+            size: paths.len(),
+            completed: 0,
+            replacement: false,
             label,
             projection,
             waiting,
@@ -109,6 +120,32 @@ impl PendingIndex {
 
     pub fn has_queue(&self) -> bool {
         !self.queued.is_empty()
+    }
+
+    pub fn mark_replacement(&mut self) {
+        self.replacement = true;
+        self.label = if self.label.starts_with("Unstaging") {
+            "Unstaging replacement −1 +1…"
+        } else {
+            "Staging replacement −1 +1…"
+        };
+    }
+
+    pub fn progress(&self) -> String {
+        let n = self.size + self.queued.len();
+        if n == 0 || n == 1 && self.completed == 0 && self.projection.is_none() {
+            return self.label.into();
+        }
+        let prefix = if self.completed > 0 {
+            format!("{} applied · ", self.completed)
+        } else {
+            String::new()
+        };
+        format!("{prefix}{n} pending")
+    }
+
+    pub fn interrupted(&self, t: &Tab, op: &Op, applied: bool) -> Option<Arc<Retry>> {
+        Retry::capture(t, self, op, applied).map(Arc::new)
     }
 
     pub fn queue_len(&self) -> usize {
@@ -517,7 +554,9 @@ impl Vetvi {
         } else {
             Err(diagnostics::Rejected::Ineligible)
         };
-        self.writes.record_click(self.seq, result);
+        if let Some(item) = self.t.files.get(i) {
+            self.writes.record_click(self.seq, &item.path, result);
+        }
         if result.is_ok() {
             trace_load("index_queued");
             cx.notify();

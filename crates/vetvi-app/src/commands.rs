@@ -51,6 +51,7 @@ pub enum Action {
     File(usize),
     PickFile { target: FileTarget, enter: bool },
     IndexFile(FileTarget),
+    RetryIndex(Arc<pending_index::Retry>, bool),
     IndexFolder(String),
     EditPatch(PatchTarget),
     EditReview(continuous::Edit),
@@ -1170,6 +1171,15 @@ impl Vetvi {
         }
         let count = self.t.pending_index.as_ref().map_or(0, |p| p.queue_len());
         let queued = count > 0;
+        let completed = self.t.pending_index.as_ref().map_or(0, |p| p.completed);
+        let pair = self.t.pending_index.as_ref().is_some_and(|p| p.replacement);
+        if queued || r.is_err() {
+            self.t.index_retry = self
+                .t
+                .pending_index
+                .as_ref()
+                .and_then(|p| p.interrupted(&self.t, &op, r.is_ok()));
+        }
         if !index_only {
             self.t.pending_index = None;
         }
@@ -1193,7 +1203,15 @@ impl Vetvi {
                                 "Unstaged"
                             };
                             let noun = if paths.len() == 1 { "file" } else { "files" };
-                            format!("{verb} {} {noun}", paths.len())
+                            if completed > 0 {
+                                format!(
+                                    "{verb} {} total · Last {} {noun}",
+                                    completed + paths.len(),
+                                    paths.len()
+                                )
+                            } else {
+                                format!("{verb} {} {noun}", paths.len())
+                            }
                         }
                         Op::Partial { chunk, lines } => {
                             let name = if chunk.kind == ChangeKind::Stage {
@@ -1204,6 +1222,7 @@ impl Vetvi {
                             match lines.len() {
                                 0 => format!("{name} hunk"),
                                 1 => format!("{name} one line"),
+                                2 if pair => format!("{name} replacement −1 +1"),
                                 n => format!("{name} {n} lines"),
                             }
                         }
@@ -1348,6 +1367,7 @@ impl Vetvi {
                         return;
                     }
                     let editing = self.draft.read(cx).focus_handle(cx).is_focused(w);
+                    let applied = self.t.index_retry.as_ref().map_or(0, |r| r.completed);
                     self.plan_action(op, false, w, cx);
                     if let Some(next) = self.writes.trace_mut(self.seq) {
                         trace.forwarded(next);
@@ -1357,6 +1377,7 @@ impl Vetvi {
                     }
                     if let Some(p) = &mut self.t.pending_index {
                         p.open = open;
+                        p.completed = applied;
                     }
                     if editing {
                         self.draft.update(cx, |d, cx| d.focus(w, cx));
@@ -1545,7 +1566,14 @@ impl Vetvi {
             };
             let Some(preview) = &self.t.patch else { return };
             match ops::ChangeChunk::from_preview(preview, path, kind, hunk) {
-                Ok(chunk) => self.prepare(Op::Partial { chunk, lines }, w, cx),
+                Ok(chunk) => {
+                    self.prepare(Op::Partial { chunk, lines }, w, cx);
+                    if k.ends_with("replacement")
+                        && let Some(p) = &mut self.t.pending_index
+                    {
+                        p.mark_replacement();
+                    }
+                }
                 Err(e) => self.message = e.to_string(),
             }
             return;
@@ -1800,10 +1828,14 @@ impl Vetvi {
                 }
                 cx.notify();
             }
+            Action::RetryIndex(key, dismiss) => self.retry_files(key, dismiss, w, cx),
             Action::IndexFile(target) => {
                 let Some(i) = target.index_target(&self.t, self.tree, self.review_seq) else {
-                    self.writes
-                        .record_click(self.seq, Err(diagnostics::Rejected::StaleRow));
+                    self.writes.record_click(
+                        self.seq,
+                        target.path(),
+                        Err(diagnostics::Rejected::StaleRow),
+                    );
                     return;
                 };
                 trace_load("index_click");

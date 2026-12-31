@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 mod checkout;
 #[path = "../../vetvi-git/tests/ops_support/mod.rs"]
 mod ops_support;
+mod staging;
 
 #[gpui::test]
 fn double_click_carries_local_edits_and_returns_to_main(cx: &mut TestAppContext) {

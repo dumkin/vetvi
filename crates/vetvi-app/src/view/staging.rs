@@ -141,7 +141,8 @@ impl Vetvi {
             .h(px(37.))
             .child(icon("folder-open"))
             .child(txt("Working tree").font_weight(FontWeight::SEMIBOLD))
-            .child(mono(n.to_string()).text_color(rgb(c.muted)))
+            .child(line().id("work-paths").aria_label(format!("{n} changed paths")).child(mono(format!("{n} {}",if n==1{"path"}else{"paths"})).text_color(rgb(c.muted)))
+              .tooltip(|w,cx|Tooltip::new("A partially staged path is counted once here and appears in both groups.").build(w,cx)))
             .when_some(
                 session::Module::notice(&self.t.modules),
                 |row, (label, details)| {
@@ -414,7 +415,68 @@ impl Vetvi {
                 .font_weight(FontWeight::SEMIBOLD),
             )
             .child(fill());
+        if let Some(retry) = &t.index_retry
+            && t.pending_index.is_none()
+        {
+            let label = retry.label();
+            let hint = retry.hint();
+            let mut recovery = line().gap_1().h(px(28.)).child(
+                line()
+                    .id("retry-scope")
+                    .role(Role::Status)
+                    .aria_label(label.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .child(txt(label).text_color(rgb(c.gold))),
+            );
+            if retry.checked
+                && !retry.paths.is_empty()
+                && t.ongoing.is_none()
+                && !t.stale
+                && !self.preview
+                && !self.writing()
+                && !self.busy
+                && !self.locating
+            {
+                recovery = recovery.child(
+                    button(
+                        "retry-index",
+                        Action::RetryIndex(retry.clone(), false),
+                        c,
+                        cx,
+                    )
+                    .text_color(rgb(c.link))
+                    .aria_label(format!("Retry {} paths", retry.paths.len()))
+                    .aria_description(hint.clone())
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                    .child(icon("refresh-cw"))
+                    .child(format!("Retry {}", retry.paths.len())),
+                );
+            }
+            return recovery.child(
+                button(
+                    "dismiss-index-retry",
+                    Action::RetryIndex(retry.clone(), true),
+                    c,
+                    cx,
+                )
+                .aria_label("Dismiss retry")
+                .child(icon("x")),
+            );
+        }
         if let Some(pending) = &t.pending_index {
+            let progress = pending.progress();
+            bar = line().gap_1().h(px(28.)).child(
+                line()
+                    .id("index-progress")
+                    .role(Role::Status)
+                    .aria_label(progress.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(rgb(c.link))
+                    .child(icon("file-clock"))
+                    .child(txt(progress)),
+            );
             let (ex, files) = t.displayed_files(self.tree);
             if let Some(explorer::FileRow::File(i, _)) = ex.files.get(ex.pos)
                 && self.can_queue_file(*i)
@@ -444,8 +506,6 @@ impl Vetvi {
                     .child(icon(glyph))
                     .child(label),
                 );
-            } else {
-                bar = bar.child(txt(pending.label).text_color(rgb(c.muted)));
             }
         } else if self.preview {
             let label = if t.loading {
@@ -495,6 +555,11 @@ impl Vetvi {
                 bar = bar.child(
                     button(command, Action::Run(command), c, cx)
                         .aria_label(label.clone())
+                        .aria_description(if action == "Stage" {
+                            "From Unstaged to Staged"
+                        } else {
+                            "From Staged to Unstaged"
+                        })
                         .px_1()
                         .text_color(rgb(color))
                         .child(icon(glyph))

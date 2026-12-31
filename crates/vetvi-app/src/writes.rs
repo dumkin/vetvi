@@ -29,14 +29,22 @@ struct Outcome {
 
 #[derive(Default)]
 pub struct Writes {
+    targets: diagnostics::Targets,
     running: Vec<Running>,
     results: VecDeque<Outcome>,
 }
 
 impl Writes {
-    pub fn record_click(&mut self, generation: u64, result: Result<(), diagnostics::Rejected>) {
-        if let Some(trace) = self.trace_mut(generation) {
-            trace.click(result);
+    pub fn record_click(
+        &mut self,
+        generation: u64,
+        path: &str,
+        result: Result<(), diagnostics::Rejected>,
+    ) {
+        if let Some(job) = self.running.iter_mut().find(|j| j.generation == generation) {
+            let id = self.targets.id(&job.key, Path::new(path));
+            job.trace.target(id, result.err());
+            job.trace.click(result);
         }
     }
 
@@ -203,6 +211,7 @@ impl Vetvi {
             self.t.status.as_ref(),
             self.watcher.as_ref().is_none_or(watch::Watch::limited),
         );
+        self.t.index_retry = None;
         if operation.index_only() {
             // Keep earlier polls from reconciling the preview with the old index.
             self.next_status();
@@ -222,6 +231,7 @@ impl Vetvi {
         cx.notify();
         let log = self.db.log_start(&self.t.key, operation.kind()).ok();
         trace.set_id(log);
+        trace.start_targets(&mut self.writes.targets, &self.t.key, &operation);
         let target = (!matches!(operation, Op::Init { .. }))
             .then(|| (self.t.path.clone(), self.t.key.clone()));
         let common = self.t.repo.as_ref().map(|r| r.common_dir.clone());

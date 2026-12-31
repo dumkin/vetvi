@@ -28,7 +28,8 @@ Suppose five files move into Staged. The first operation might show `Stage ×1` 
 | Switch timing | Filter by `Switch`. For a successful `git switch`, compare preparation before the command, the command itself and the follow-up through delivery of the write result. The numbers exclude the double-click interval and subsequent repository refresh. |
 | Index | Counts before the write and at verification. A file can have both staged and unstaged edits. `refresh required` means the writer could not supply a verified list. |
 | Verification | `reread after Undo` means Vetvi checked status again after saving recovery data. Custom hook settings alone can require this check, even with an empty hooks folder. |
-| Queue | The decision on pending files and up to 16 accepted click times relative to the start of the batch. If any inputs were ignored, the next line gives the most recent reason. |
+| Queue | The decision on pending files and up to 32 accepted click times relative to the start of the batch. If any inputs were ignored, the next line gives the most recent reason. |
+| Window targets | The first 32 path targets, in order. `#5@82ms/StaleRow` means the click at 82 ms referred to path 5 and was rejected. Numbers restart in each window. Compare them only within one session. A forwarded batch lists its own targets again. |
 | Watch | Watcher availability and pending notifications. A write can trigger its own index event. This flag alone does not indicate interference. |
 | Git | Up to 24 recent commands started in this checkout during the operation. `+30 add 20ms/0` means Git started 30 ms in, ran for 20 ms and exited with code 0. Background reads may overlap. Adding up durations will not give the wall time. |
 
