@@ -188,8 +188,19 @@ fn immediate_push_never_replaces_remote_history_or_publishes_a_different_tip() -
         expected: Some(next.clone()),
         ..update.clone()
     };
+    // A successful push must not touch a locally edited file, even
+    // during final verification. A status scan would run its filter.
+    std::fs::write(root.join(".gitattributes"), "first filter=sample\n")?;
+    repo.git(&[
+        "config",
+        "filter.sample.clean",
+        "echo touched >> .git/filter-ran && cat",
+    ]);
+    std::fs::write(root.join("first"), "changed locally")?;
     send(&current)?;
     assert_eq!(tip(), next);
+    assert!(!root.join(".git/filter-ran").exists());
+    assert_eq!(std::fs::read(root.join("first"))?, b"changed locally");
     peer.git(&["branch", "-f", "main", "elsewhere"]);
     let unrelated = tip();
     repo.commit("local", "delta", "third");

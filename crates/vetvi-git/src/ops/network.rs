@@ -317,13 +317,17 @@ pub(super) fn prepare_push(
     };
     let (remote, target) = (remote.as_str(), target.as_str());
     git.branch_name(target)?;
-    let url = endpoint(git, remote, true)?;
-    let mirror = git.optional(&[
-        "config",
-        "--type=bool",
-        "--get",
-        &format!("remote.{remote}.mirror"),
-    ])?;
+    let (url, mirror) = command::read_pair(
+        || endpoint(git, remote, true),
+        || {
+            git.optional(&[
+                "config",
+                "--type=bool",
+                "--get",
+                &format!("remote.{remote}.mirror"),
+            ])
+        },
+    )?;
     ensure!(
         mirror.as_deref() != Some("true"),
         "Mirror remotes are not supported."
@@ -331,7 +335,9 @@ pub(super) fn prepare_push(
     let is_tag = matches!(op, Operation::PushTag { .. });
     let dest = format!("refs/{}/{target}", if is_tag { "tags" } else { "heads" });
     if let Operation::Publish(review) = op {
-        git.branch_name(&review.source_branch)?;
+        if review.source_branch != target {
+            Git::existing_branch(&review.source_branch)?;
+        }
         ensure!(
             review.url == url
                 && s.oid()? == review.checkout.1
@@ -397,8 +403,10 @@ pub(super) fn prepare_push(
                     "The destination is already up to date."
                 );
                 ensure!(
-                    git.optional(&["merge-base", "--is-ancestor", expected, head])?
-                        .is_some(),
+                    expected == head
+                        || git
+                            .optional(&["merge-base", "--is-ancestor", expected, head])?
+                            .is_some(),
                     PushRejection::Diverged
                 );
             }

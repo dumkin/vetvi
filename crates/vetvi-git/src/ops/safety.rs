@@ -410,7 +410,15 @@ impl Snapshot {
                 );
             }
             (dirs, Some([refs, config, index]))
-        } else if !fetch && !publish && crate::local_git() != crate::git_path() {
+        } else if publish {
+            let [dirs, head, config, unmerged] = git.read_batch([
+                Git::DIRS,
+                &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+                CONFIG,
+                &["ls-files", "--unmerged", "-z"],
+            ])?;
+            (git.parse_dirs(&dirs)?, Some([head, config, unmerged]))
+        } else if !fetch && crate::local_git() != crate::git_path() {
             let [dirs, refs, config, index] = git.read_batch([Git::DIRS, REFS, CONFIG, INDEX])?;
             (git.parse_dirs(&dirs)?, Some([refs, config, index]))
         } else {
@@ -449,11 +457,7 @@ impl Snapshot {
         // checkout, effective config and conflicts without running filters
         // or enumerating dirty, ignored and untracked worktree files.
         if publish {
-            let [head, config, unmerged] = git.read_batch([
-                &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
-                CONFIG,
-                &["ls-files", "--unmerged", "-z"],
-            ])?;
+            let [head, config, unmerged] = metadata.context("Missing push metadata.")?;
             let checkout = std::str::from_utf8(&head)?;
             let mut fields = checkout.lines();
             let oid = fields

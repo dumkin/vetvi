@@ -1025,25 +1025,35 @@ fn apply_checked(
             } else if undo::tracked(&plan.op) {
                 note.push_str("\nUndo is unavailable for this working tree state.");
             }
-            let state = git
-                .read(&[
-                    "status",
-                    "--porcelain=v2",
-                    "--branch",
-                    "--no-ahead-behind",
-                    "-z",
-                    "--no-renames",
-                    "-uno",
-                ])
-                .context(
-                    "Git reported success, but verification failed. Refresh before retrying.",
-                )?;
-            state
-                .split(|&c| c == 0)
-                .find_map(|v| v.strip_prefix(b"# branch.oid "))
-                .and_then(|oid| std::str::from_utf8(oid).ok())
-                .unwrap_or("unknown")
-                .to_owned()
+            // A branch push doesn't read the working tree. Recheck the
+            // checkout without scanning dirty files or running clean filters.
+            if matches!(
+                plan.op,
+                Operation::Publish(_) | Operation::PushWithLease { .. }
+            ) {
+                git.commit_oid("HEAD")
+                    .context("Push succeeded. Refresh to check the local branch.")?
+            } else {
+                let state = git
+                    .read(&[
+                        "status",
+                        "--porcelain=v2",
+                        "--branch",
+                        "--no-ahead-behind",
+                        "-z",
+                        "--no-renames",
+                        "-uno",
+                    ])
+                    .context(
+                        "Git reported success, but verification failed. Refresh before retrying.",
+                    )?;
+                state
+                    .split(|&c| c == 0)
+                    .find_map(|v| v.strip_prefix(b"# branch.oid "))
+                    .and_then(|oid| std::str::from_utf8(oid).ok())
+                    .unwrap_or("unknown")
+                    .to_owned()
+            }
         };
         if let Some(active) = history::detect(&before.git_dir)?
             && matches!(

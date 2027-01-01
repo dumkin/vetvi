@@ -121,7 +121,13 @@ fn first_push_remote(git: &Git, branch: &str, hint: &str) -> Result<Option<Strin
 /// An explicit push to a fork must not redirect later pulls.
 pub fn can_track_push(root: &Path, branch: &str, target: &PushTarget) -> Result<bool> {
     let git = Git::new(root)?;
-    git.branch_name(branch)?;
+    Git::existing_branch(branch)?;
+    if git
+        .optional(&["config", "--get-all", &format!("branch.{branch}.merge")])?
+        .is_some()
+    {
+        return Ok(false);
+    }
     let mapping = git.optional(&[
         "config",
         "--get-all",
@@ -131,9 +137,6 @@ pub fn can_track_push(root: &Path, branch: &str, target: &PushTarget) -> Result<
     Ok(mapping
         .as_deref()
         .is_some_and(|m| m.strip_prefix('+').unwrap_or(m) == standard)
-        && git
-            .optional(&["config", "--get-all", &format!("branch.{branch}.merge")])?
-            .is_none()
         && git
             .optional(&["config", "--get", &format!("branch.{branch}.remote")])?
             .is_none_or(|remote| remote == target.remote))
