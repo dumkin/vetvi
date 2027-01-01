@@ -40,19 +40,20 @@ fn hook_retries_keep_focus_content_index_and_exact_report(cx: &mut TestAppContex
     fs::write(
         &hook,
         r#"#!/bin/sh
-echo run >> .git/hooks/attempts
-if test "$(wc -l < .git/hooks/attempts)" -eq 3; then exit 0; fi
+count=0
+if test -f .git/hooks/attempts; then read -r count < .git/hooks/attempts; fi
+count=$((count + 1))
+echo "$count" > .git/hooks/attempts
+if test "$count" -eq 3; then exit 0; fi
 printf formatted > one
 echo 'format issue sensitive-path' >&2
 exit 7
 "#,
     )
     .unwrap();
-    let attempts = || {
+    let attempts = || -> u32 {
         fs::read_to_string(r.root().join(".git/hooks/attempts"))
-            .unwrap()
-            .lines()
-            .count()
+            .map_or(0, |n| n.trim().parse().unwrap())
     };
     #[cfg(unix)]
     {
@@ -81,11 +82,12 @@ exit 7
         flush_selection(&mut screen);
         let id = screen.update(|w, cx| {
             let s = view.read(cx);
+            assert_eq!(attempts(), attempt, "attempt {attempt}: {}", s.message);
             assert!(
                 s.message.contains("commit-msg")
                     && s.message.contains("formatting")
                     && !s.message.contains("sensitive-path"),
-                "{}",
+                "attempt {attempt}, hook ran: {}",
                 s.message
             );
             assert!(s.draft_body.read(cx).focus_handle(cx).is_focused(w));
@@ -112,7 +114,6 @@ exit 7
             fs::read_to_string(r.root().join("one")).unwrap(),
             "formatted"
         );
-        assert_eq!(attempts(), attempt);
         click(&mut screen, "Show operation");
         screen.update(|_,cx|{
             let s=view.read(cx);
