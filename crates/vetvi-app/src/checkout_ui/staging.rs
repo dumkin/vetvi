@@ -225,6 +225,86 @@ fn path_and_tree_bursts_retry_only_interrupted_targets(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn delayed_index_event_requires_the_same_staged_objects(cx: &mut TestAppContext) {
+    use vetvi_git::ops::{Direct, Operation};
+    if !ops_support::isolated(Some(
+        "checkout_ui::staging::delayed_index_event_requires_the_same_staged_objects",
+    )) {
+        return;
+    }
+    cx.update(gpui_kit::init);
+    for external in [false, true] {
+        let repo = ops_support::Fixture::new();
+        repo.commit("base", "base", "base");
+        for file in ["first", "second", "other"] {
+            fs::write(repo.root().join(file), file).unwrap();
+        }
+        repo.git(&["add", "first", "second", "other"]);
+        fs::write(repo.root().join("other"), "working").unwrap();
+        let (view, mut ui) = open_at(cx, repo.root());
+        ui.update(|w, cx| view.update(cx, |s, cx| s.run("Working tree", w, cx)));
+        settle(&mut ui);
+        ui.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                let op = Operation::Unstage(vec!["first".into()]);
+                let request = Direct::new(&op, s.t.status.as_ref().unwrap()).unwrap();
+                let revision = s.queue_revision();
+                let notify = s.watcher.as_ref().unwrap().delayed_index_event();
+                s.write_task(
+                    op,
+                    None,
+                    move |location| {
+                        let loc = location.unwrap();
+                        let result = request.run(&loc, || Ok(()))?;
+                        if external {
+                            // Same AM row and same worktree bytes, different staged blob.
+                            let oid = ops_support::git(&loc.root, &["rev-parse", "HEAD:base"]);
+                            ops_support::git(
+                                &loc.root,
+                                &["update-index", "--cacheinfo", "100644", &oid, "other"],
+                            );
+                        }
+                        notify();
+                        Ok(result)
+                    },
+                    w,
+                    cx,
+                );
+                s.t.pending_index.as_mut().unwrap().input_revision = revision;
+                let second = s.t.files.iter().position(|f| f.path == "second").unwrap();
+                s.queue_file(second, cx);
+                assert_eq!(s.t.pending_index.as_ref().unwrap().queue_len(), 1);
+                s.pending_changes.index = true;
+            });
+        });
+        settle(&mut ui);
+        let report = ui.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(!s.writing() && s.t.pending_index.is_none());
+            s.db.diagnostics(&s.t.key).unwrap().concat().join("\n")
+        });
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            if external { "other\nsecond" } else { "other" },
+            "{report}"
+        );
+        assert_eq!(
+            repo.git(&["show", ":other"]),
+            if external { "base" } else { "other" }
+        );
+        assert!(
+            report.contains(if external {
+                "IndexChanged"
+            } else {
+                "Forwarded"
+            }),
+            "{report}"
+        );
+        ui.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn same_point_without_extra_frames_stages_and_unstages_only_clicked_rows(cx: &mut TestAppContext) {
     if !ops_support::isolated(Some(
         "checkout_ui::staging::same_point_without_extra_frames_stages_and_unstages_only_clicked_rows",

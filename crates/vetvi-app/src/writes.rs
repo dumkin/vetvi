@@ -227,6 +227,26 @@ impl Vetvi {
         })
     }
 
+    // An index rename can reach the watcher after the post-write scan starts.
+    // Keep the write active during one fresh read, including for events still
+    // in the debounce window. A failed check must leave the queue blocked.
+    fn queued_index_recheck(
+        &mut self,
+        generation: u64,
+        observed_at: std::time::Instant,
+    ) -> Option<(PathBuf, String)> {
+        if self.seq != generation
+            || !self.t.pending_index.as_ref()?.has_queue()
+            || self.pending_changes.refs
+            || self.pending_changes.worktree
+            || self.watcher.as_ref()?.last_index_event()? < observed_at
+        {
+            return None;
+        }
+        self.pending_changes.index = true;
+        Some((self.t.path.clone(), self.t.key.clone()))
+    }
+
     pub fn write_task(
         &mut self,
         operation: Op,
@@ -375,6 +395,21 @@ impl Vetvi {
                 });
             }
             let (result, follow_up) = match work.await {
+                Ok((ops::Attempt::Applied(message, Some(mut update)), data)) => {
+                    if let Ok(Some((path, key))) = this.update(cx, |s, _| {
+                        s.queued_index_recheck(generation, update.observed_at)
+                    }) {
+                        update = cx
+                            .background_spawn(async move {
+                                if profile::verified(&path, &key).is_ok() {
+                                    update.recheck(&path);
+                                }
+                                update
+                            })
+                            .await;
+                    }
+                    (Ok(ops::Attempt::Applied(message, Some(update))), Some(data))
+                }
                 Ok((result, data)) => (Ok(result), Some(data)),
                 Err(e) => (Err(e), None),
             };

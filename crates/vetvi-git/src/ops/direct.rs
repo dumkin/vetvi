@@ -19,6 +19,26 @@ pub struct IndexUpdate {
     pub native_verification: bool,
 }
 
+impl IndexUpdate {
+    /// Cover a delayed index event only if Git still sees the exact result of
+    /// our write. Never adopt another writer's staged objects as the baseline
+    /// for queued clicks, even when the visible paths and flags are identical.
+    pub fn recheck(&mut self, root: &Path) {
+        let started = std::time::Instant::now();
+        if self.status.staged_proof.is_some()
+            && let Ok(fresh) = crate::read::status(root)
+            && self.status.same_changes(&fresh)
+            && self.status.unstaged_proof == fresh.unstaged_proof
+            && self.status.filters_disabled == fresh.filters_disabled
+            && self.status.collisions == fresh.collisions
+        {
+            self.status = fresh;
+            self.observed_at = started;
+            self.rechecked = true;
+        }
+    }
+}
+
 pub enum Attempt {
     Applied(String, Option<Box<IndexUpdate>>),
     Review(Box<Plan>),

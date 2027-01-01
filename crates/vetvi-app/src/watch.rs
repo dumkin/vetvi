@@ -81,13 +81,25 @@ impl Watch {
         self.index_read = Some(started);
     }
 
-    pub fn index_covered(&self) -> bool {
-        let last = self
+    pub fn last_index_event(&self) -> Option<Instant> {
+        *self
             .pending
             .last_index
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        matches!((*last, self.index_read), (Some(event), Some(read)) if event < read)
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub fn delayed_index_event(&self) -> impl FnOnce() + Send + 'static {
+        let pending = self.pending.clone();
+        move || {
+            pending.revision.fetch_add(1, Ordering::Release);
+            *pending.last_index.lock().unwrap() = Some(Instant::now());
+        }
+    }
+
+    pub fn index_covered(&self) -> bool {
+        matches!((self.last_index_event(), self.index_read), (Some(event), Some(read)) if event < read)
     }
 
     /// Observe changes immediately, including the quiet period before the
@@ -278,9 +290,14 @@ fn classify(repo: &Repo, pending: &Pending, event: notify::Result<Event>) -> u8 
         {
             continue;
         }
-        if matches!(event.kind, EventKind::Create(_))
-            && path == repo.common_dir.join("refs/vetvi")
-            && path.is_dir()
+        // FSEvents can deliver creation and metadata changes separately
+        // for the directory that contains Vetvi's recovery refs. Its children
+        // outside undo/, renames and deletions still invalidate refs.
+        if matches!(
+            event.kind,
+            EventKind::Create(_) | EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Data(_))
+        ) && path == repo.common_dir.join("refs/vetvi")
+            && path.symlink_metadata().is_ok_and(|m| m.is_dir())
         {
             continue;
         }
@@ -492,6 +509,27 @@ mod tests {
     }
 
     #[test]
+    fn recovery_directory_metadata_does_not_hide_other_refs() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = info(temp.path());
+        let pending = Pending::default();
+        let dir = repo.common_dir.join("refs/vetvi");
+        fs::create_dir_all(dir.join("undo")).unwrap();
+        let metadata = |path| {
+            Ok(Event::new(EventKind::Modify(ModifyKind::Metadata(
+                notify::event::MetadataKind::Any,
+            )))
+            .add_path(path))
+        };
+        assert_eq!(classify(&repo, &pending, metadata(dir.clone())), 0);
+        assert_eq!(classify(&repo, &pending, metadata(dir.join("undo/1"))), 0);
+        assert_eq!(classify(&repo, &pending, metadata(dir.join("other"))), REFS);
+        let removed =
+            Event::new(EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(dir);
+        assert_eq!(classify(&repo, &pending, Ok(removed)), REFS);
+    }
+
+    #[test]
     fn linked_checkout_and_full_queue() {
         let mut repo = info(Path::new("tree"));
         repo.common_dir = PathBuf::from("main/.git");
@@ -519,12 +557,27 @@ mod tests {
         tx.close();
         assert!(!deliver(&tx, &rx, INDEX));
     }
+
+    fn next_change(events: &Receiver<Changes>) -> Changes {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(change) = events.try_recv() {
+                return change;
+            }
+            assert!(Instant::now() < deadline, "missing filesystem event");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn recovery_writes_do_not_invalidate_the_graph_or_their_own_preflight() {
         let temp = tempfile::tempdir().unwrap();
         let repo = info(&temp.path().canonicalize().unwrap());
         fs::create_dir_all(repo.git_dir.join("refs/heads")).unwrap();
         let (mut watch, events) = Watch::start(&repo).unwrap();
+        // Separate events from creating the fixture from the recovery writes.
+        fs::write(&repo.index, "initial").unwrap();
+        assert!(next_change(&events).index);
         let unchanged = watch.checkpoint();
         let lock = fs::File::create(repo.git_dir.join("vetvi-writer.lock")).unwrap();
         lock.try_lock().unwrap();
@@ -533,7 +586,7 @@ mod tests {
         fs::write(repo.git_dir.join("vetvi-undo-v1.sqlite3"), "saved").unwrap();
         let deadline = Instant::now() + Duration::from_millis(230);
         while Instant::now() < deadline {
-            assert!(events.try_recv().is_err());
+            assert_eq!(events.try_recv(), Err(async_channel::TryRecvError::Empty));
             thread::sleep(Duration::from_millis(10));
         }
         assert!(unchanged());
@@ -541,16 +594,7 @@ mod tests {
         let started = Instant::now();
         let inputs = watch.input_revision().unwrap();
         fs::write(&repo.index, "changed").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(change) = events.try_recv() {
-                assert!(change.index);
-                assert!(!change.refs);
-                break;
-            }
-            assert!(Instant::now() < deadline, "missing index event");
-            thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(next_change(&events), Changes::from_bits(INDEX));
         assert!(!check());
         assert_eq!(watch.input_revision(), Some(inputs));
         watch.observed_index(started);
