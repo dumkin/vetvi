@@ -10,6 +10,7 @@ pub enum CiAction {
 
 pub struct JobPanel {
     pub id: u64,
+    pub check: Box<Check>,
     pub busy: bool,
     pub info: Option<Arc<JobInfo>>,
     pub error: bool,
@@ -58,6 +59,7 @@ impl Vetvi {
                 r.checks.scroll.set_offset(point(px(0.), px(0.)));
                 r.job = Some(JobPanel {
                     id: nonce,
+                    check: target.clone(),
                     busy: true,
                     status: "Loading job and diagnostic lines…".into(),
                     info: None,

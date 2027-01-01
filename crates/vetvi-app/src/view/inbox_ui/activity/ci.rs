@@ -113,7 +113,12 @@ pub(super) fn summary(r: &Reading, c: Paint) -> Badge {
     }
 }
 
-pub(super) fn panel(p: &crate::inbox::JobPanel, c: Paint, cx: &Context<Vetvi>) -> Div {
+pub(super) fn panel(
+    p: &crate::inbox::JobPanel,
+    link: Option<usize>,
+    c: Paint,
+    cx: &Context<Vetvi>,
+) -> Div {
     use crate::inbox::CiAction;
     let title = p
         .info
@@ -137,6 +142,20 @@ pub(super) fn panel(p: &crate::inbox::JobPanel, c: Paint, cx: &Context<Vetvi>) -
                         .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD),
                 )
+                .when_some(link, |v, index| {
+                    v.child(
+                        control(
+                            "open-job",
+                            Do::ExternalCheck(index),
+                            "View the full job on the host",
+                            c,
+                            cx,
+                        )
+                        .text_color(rgb(c.link))
+                        .child(icon("external-link"))
+                        .child("View job"),
+                    )
+                })
                 .when(!p.busy, |v| {
                     v.child(
                         control(
@@ -160,7 +179,7 @@ pub(super) fn panel(p: &crate::inbox::JobPanel, c: Paint, cx: &Context<Vetvi>) -
             )
             .child(div().text_color(rgb(c.gold)).child(info.step.clone()))
             .child(
-                txt("Diagnostic excerpt · Other output hidden")
+                txt("Filtered log · Unrecognized text is hidden")
                     .text_size(px(12.))
                     .text_color(rgb(c.muted)),
             )

@@ -207,7 +207,11 @@ pub(super) fn checks(r: &Reading, c: Paint, cx: &Context<Vetvi>) -> Stateful<Div
         body = body.child(div().py_2().text_color(rgb(c.gold)).child(warning.clone()));
     }
     if let Some(p) = &r.job {
-        body = body.child(ci::panel(p, c, cx));
+        let link = checks
+            .items
+            .iter()
+            .position(|check| check.link.is_some() && check == p.check.as_ref());
+        body = body.child(ci::panel(p, link, c, cx));
     }
     for (n, item) in checks.items.iter().enumerate() {
         if r.only_failed && !item.failed() {

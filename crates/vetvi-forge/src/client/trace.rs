@@ -83,23 +83,52 @@ pub(super) fn excerpt(text: &str) -> String {
         if line.len() > 4096 {
             continue;
         }
-        let lower = line.to_ascii_lowercase();
-        if ![
-            "error",
-            "failed",
-            "failure",
-            "panic",
-            "warning",
-            "exit code",
-            "timed out",
-            "fatal",
-        ]
-        .iter()
-        .any(|s| lower.contains(s))
+        // Actions prefixes annotations with a timestamp, then places the
+        // first word directly after the marker. Neither belongs to a token.
+        let line = line
+            .split_once(' ')
+            .and_then(|(stamp, rest)| {
+                (stamp.as_bytes().get(10) == Some(&b'T')
+                    && stamp.ends_with('Z')
+                    && stamp.len() >= 20
+                    && stamp
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b"-:.TZ".contains(&b)))
+                .then_some(rest)
+            })
+            .unwrap_or(line);
+        if line.starts_with("##[group]")
+            || line.starts_with("##[command]")
+            || line.contains("::error::")
+            || line.contains("::warning::")
         {
             continue;
         }
-        let mut safe = Vec::new();
+        let (severity, line) = if let Some(rest) = line.strip_prefix("##[error]") {
+            (Some("Error:"), rest)
+        } else if let Some(rest) = line.strip_prefix("##[warning]") {
+            (Some("Warning:"), rest)
+        } else {
+            (None, line)
+        };
+        let lower = line.to_ascii_lowercase();
+        if severity.is_none()
+            && ![
+                "error",
+                "failed",
+                "failure",
+                "panic",
+                "warning",
+                "exit code",
+                "timed out",
+                "fatal",
+            ]
+            .iter()
+            .any(|s| lower.contains(s))
+        {
+            continue;
+        }
+        let mut safe: Vec<_> = severity.into_iter().collect();
         for word in line.split_whitespace().take(60) {
             let code = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
             let label = code.to_ascii_lowercase();
@@ -193,7 +222,11 @@ pub(super) fn excerpt(text: &str) -> String {
             }
         }
         if safe.iter().any(|s| *s != "…") {
-            output.push(safe.join(" "));
+            let diagnostic = safe.join(" ");
+            if output.last() == Some(&diagnostic) {
+                continue;
+            }
+            output.push(diagnostic);
             if output.len() >= 8 {
                 break;
             }
@@ -210,6 +243,22 @@ pub(super) fn excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn actions_annotations_keep_severity_without_commands_or_duplicate_secrets() {
+        let raw = concat!(
+            "2027-01-01T10:45:00.1234567Z ##[group]Run echo '::error::Private failure in test'\n",
+            "2027-01-01T10:45:01.1234567Z echo '::error::Private failure in test'\n",
+            "2027-01-01T10:45:02.1234567Z ##[error]Private failure in test suite\n",
+            "2027-01-01T10:45:03.1234567Z ##[error]Another failure in test suite\n",
+            "2027-01-01T10:45:04.1234567Z ##[error]Process completed with exit code 1.\n",
+            "2027-01-01T10:45:05.1234567Z ##[warning]HiddenIdentifier",
+        );
+        assert_eq!(
+            excerpt(raw),
+            "Error: … failure … test …\nError: Process completed with exit code 1\nWarning: …"
+        );
+    }
+
     #[test]
     fn log_links_are_single_hop_https_and_diagnostics_omit_arbitrary_output() {
         assert!(storage("https://results.blob.core.windows.net/x?sig=test").is_some());
