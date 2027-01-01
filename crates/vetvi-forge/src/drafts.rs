@@ -59,7 +59,7 @@ impl DraftLine {
     pub fn label(&self) -> String {
         let path = crate::client::clean(&self.path, 1024);
         let range = self.start.map(|s| format!("{s}–")).unwrap_or_default();
-        let sign = if self.new.is_some() { "" } else { "−" };
+        let sign = if self.old.is_none() { "" } else { "−" };
         let n = self
             .new
             .or(self.old)
@@ -94,6 +94,56 @@ impl ServerDraft {
 }
 
 impl Session {
+    /// GitHub returns diff-relative positions for some pending comments.
+    /// They are not source line numbers. Join to the original thread by ID,
+    /// never by diff text or list order. Unmatched notes stay read-only.
+    fn github_draft_lines(&self, draft: &mut ServerDraft, notes: &[Value]) -> Result<()> {
+        let mut missing = std::collections::HashMap::new();
+        for note in notes {
+            ensure!(
+                note["user"]["id"] == draft.author && note["pull_request_review_id"] == draft.id,
+                "The pending review owner or ID changed."
+            );
+            let mut entry = DraftLine::github(note);
+            if entry.new.is_none() && entry.old.is_none() {
+                if let Some(id) = note["node_id"].as_str()
+                    && !id.is_empty()
+                    && note["original_commit_id"].as_str() == Some(draft.head.as_str())
+                {
+                    ensure!(
+                        missing.insert(id, draft.lines.len()).is_none(),
+                        "Duplicate draft comment."
+                    );
+                }
+                entry.start = None;
+            }
+            draft.lines.push(entry);
+        }
+        if !missing.is_empty() {
+            self.visit_review_threads(&draft.ticket, |id, thread| {
+                let Some(index) = missing.remove(id) else {
+                    return Ok(false);
+                };
+                let entry = &mut draft.lines[index];
+                let side = &thread["diffSide"];
+                if thread["path"] == entry.path
+                    && thread["isOutdated"] == false
+                    && (thread["startDiffSide"].is_null() || thread["startDiffSide"] == *side)
+                {
+                    let pos = line(&thread["originalLine"]);
+                    if side == "RIGHT" {
+                        entry.new = pos;
+                    } else if side == "LEFT" {
+                        entry.old = pos;
+                    }
+                    entry.start = line(&thread["originalStartLine"]);
+                }
+                Ok(missing.is_empty())
+            })?;
+        }
+        Ok(())
+    }
+
     /// A server draft belongs only to the current user. Never infer a draft's
     /// head from the current checkout or an unrelated request revision.
     pub fn server_drafts(&self, ticket: &Ticket) -> Result<Vec<ServerDraft>> {
@@ -124,13 +174,7 @@ impl Session {
                 draft.head = body(&v["commit_id"]);
                 draft.summary = body(&v["body"]);
                 let comments = self.delivery_page(&format!("{api}/{}/comments", draft.id))?;
-                for note in &comments {
-                    ensure!(
-                        note["user"]["id"] == author && note["pull_request_review_id"] == draft.id,
-                        "The pending review owner or ID changed."
-                    );
-                    draft.lines.push(DraftLine::github(note));
-                }
+                self.github_draft_lines(&mut draft, &comments)?;
             } else {
                 if v["author_id"].as_u64() != Some(author) {
                     continue;

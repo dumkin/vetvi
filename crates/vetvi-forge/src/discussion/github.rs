@@ -11,6 +11,7 @@ query VetviThreads($owner:String!, $repo:String!, $number:Int!, $after:String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated viewerCanReply viewerCanResolve viewerCanUnresolve
+          path diffSide startDiffSide originalLine originalStartLine
           comments(first:1) { nodes { id } }
         }
       }
@@ -178,6 +179,45 @@ impl Session {
         threads: &mut [Thread],
         nodes: &mut HashMap<String, usize>,
     ) -> Result<()> {
+        self.visit_review_threads(ticket, |comment, node| {
+            let Some(index) = nodes.remove(comment) else {
+                return Ok(false);
+            };
+            let id = node["id"].as_str().context("Missing thread ID.")?;
+            let resolved = node["isResolved"]
+                .as_bool()
+                .context("Missing thread state.")?;
+            let thread = &mut threads[index];
+            thread.resolved = Some(resolved);
+            thread.can_reply = node["viewerCanReply"] == true;
+            thread.can_resolve = node[if resolved {
+                "viewerCanUnresolve"
+            } else {
+                "viewerCanResolve"
+            }] == true;
+            if let Some(ThreadRef {
+                address: Address::GitHub { thread: remote, .. },
+                ..
+            }) = &mut thread.target
+            {
+                *remote = Some(id.into());
+            }
+            if let Some(location) = &mut thread.location {
+                location.outdated |= node["isOutdated"] == true;
+            }
+            Ok(nodes.is_empty())
+        })?;
+        ensure!(nodes.is_empty(), "Missing thread states.");
+        Ok(())
+    }
+
+    /// Both posted discussions and pending reviews use the root comment's
+    /// node ID. The REST review endpoint does not always return line numbers.
+    pub(crate) fn visit_review_threads(
+        &self,
+        ticket: &Ticket,
+        mut visit: impl FnMut(&str, &Value) -> Result<bool>,
+    ) -> Result<()> {
         let (owner, repo) = ticket
             .project()
             .path()
@@ -197,42 +237,18 @@ impl Session {
                 .as_array()
                 .context("Missing review threads.")?
             {
-                let Some(index) = node["comments"]["nodes"][0]["id"]
-                    .as_str()
-                    .and_then(|id| nodes.remove(id))
-                else {
-                    continue;
-                };
-                let id = node["id"].as_str().context("Missing thread ID.")?;
-                let resolved = node["isResolved"]
-                    .as_bool()
-                    .context("Missing thread state.")?;
-                let thread = &mut threads[index];
-                thread.resolved = Some(resolved);
-                thread.can_reply = node["viewerCanReply"] == true;
-                thread.can_resolve = node[if resolved {
-                    "viewerCanUnresolve"
-                } else {
-                    "viewerCanResolve"
-                }] == true;
-                if let Some(ThreadRef {
-                    address: Address::GitHub { thread: remote, .. },
-                    ..
-                }) = &mut thread.target
+                if let Some(id) = node["comments"]["nodes"][0]["id"].as_str()
+                    && visit(id, node)?
                 {
-                    *remote = Some(id.into());
-                }
-                if let Some(location) = &mut thread.location {
-                    location.outdated |= node["isOutdated"] == true;
+                    return Ok(());
                 }
             }
-            if nodes.is_empty() || page["pageInfo"]["hasNextPage"] != true {
+            if page["pageInfo"]["hasNextPage"] != true {
                 break;
             }
             after = page["pageInfo"]["endCursor"].clone();
             ensure!(after.is_string(), "Missing thread cursor.");
         }
-        ensure!(nodes.is_empty(), "Missing thread states.");
         Ok(())
     }
 }

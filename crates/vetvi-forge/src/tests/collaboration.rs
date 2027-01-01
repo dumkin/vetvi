@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn github_pending_review_joins_missing_lines_by_node_not_patch_position() -> Result<()> {
+    let (s, session, project) = Script::session(Provider::GitHub);
+    let ticket = project.ticket(Kind::Request, 17).unwrap();
+    let rev = revision(Provider::GitHub);
+    let list = || {
+        s.reply(json!([{"id":12,"user":{"id":21},"state":"PENDING","commit_id":rev.head}]));
+        s.reply(json!(["right", "left"].map(|id| json!({
+            "user":{"id":21},"pull_request_review_id":12,"node_id":id,
+            "original_commit_id":rev.head,"body":"example","path":"file.txt",
+            "position":1,"original_position":1,
+        }))));
+    };
+    let page = |id, path, side, outdated, next| {
+        s.reply(
+            json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
+                "pageInfo":{"hasNextPage":next,"endCursor":"cursor"},
+                "nodes":[{"path":path,"diffSide":side,"isOutdated":outdated,
+                "originalLine":42,"originalStartLine":if side == "RIGHT" {Some(40)} else {None},
+                "comments":{"nodes":[{"id":id}]}}]
+            }}}}}),
+        );
+    };
+    list();
+    page("left", "file.txt", "LEFT", false, true);
+    page("right", "file.txt", "RIGHT", false, false);
+    let result = session.server_drafts(&ticket)?;
+    assert!(result[0].current(&rev));
+    assert_eq!(result[0].lines[0].label(), "file.txt:40–42");
+    assert_eq!(result[0].lines[1].label(), "file.txt:−42");
+    assert_eq!(s.take()[3].body["variables"]["after"], "cursor");
+
+    for (id, path, outdated) in [
+        ("right", "other.txt", false),
+        ("right", "file.txt", true),
+        ("unrelated", "file.txt", false),
+    ] {
+        list();
+        page("left", "file.txt", "LEFT", false, true);
+        page(id, path, "RIGHT", outdated, false);
+        let result = session.server_drafts(&ticket)?;
+        assert!(!result[0].current(&rev));
+        assert_eq!(result[0].lines[0].label(), "file.txt:?");
+        assert!(
+            session
+                .post_server_draft(&ticket, &rev, &result[0])
+                .is_err()
+        );
+        assert_eq!(s.take().len(), 4);
+    }
+    Ok(())
+}
+
+#[test]
 fn private_transfer_omits_decisions_and_line_edits_require_new_preview() {
     for host in [Provider::GitHub, Provider::GitLab] {
         let gh = host == Provider::GitHub;
