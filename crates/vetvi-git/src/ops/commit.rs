@@ -148,6 +148,15 @@ fn rejected(trace: &[u8], msg: &str) -> Option<CommitFailure> {
     None
 }
 
+fn trace_destination(path: &Path) -> std::ffi::OsString {
+    let value = Cmd::git_value(path.as_os_str());
+    #[cfg(windows)]
+    if let Some(text) = value.to_str() {
+        return text.replace('\\', "/").into();
+    }
+    value
+}
+
 pub(super) fn run(git: &Git, before: &Snapshot, cmd: &Cmd) -> Result<String> {
     let hooks = before.custom_hooks
         || [
@@ -162,13 +171,20 @@ pub(super) fn run(git: &Git, before: &Snapshot, cmd: &Cmd) -> Result<String> {
     // descriptor 2 would corrupt those scripts. Use a private temporary file
     // only when hooks are possible. Keep the original handle across the run.
     let mut trace = hooks
-        .then(tempfile::NamedTempFile::new)
+        .then(|| tempfile::Builder::new().prefix("vetvi-trace-").tempfile())
         .and_then(Result::ok);
     let traced;
     let cmd = if let Some(file) = trace.as_ref() {
+        // Expand DOS aliases in the Windows temp directory. Git needs
+        // forward slashes and a path without the Win32 device prefix.
+        let path = file.path();
+        #[cfg(windows)]
+        let full = path.canonicalize().ok();
+        #[cfg(windows)]
+        let path = full.as_deref().unwrap_or(path);
         traced = cmd
             .clone()
-            .env("GIT_TRACE2_EVENT", Cmd::git_value(file.path().as_os_str()))
+            .env("GIT_TRACE2_EVENT", trace_destination(path))
             .env("GIT_TRACE2_EVENT_NESTING", "1");
         &traced
     } else {
@@ -191,6 +207,19 @@ pub(super) fn run(git: &Git, before: &Snapshot, cmd: &Cmd) -> Result<String> {
         command::check(cmd, &out)?;
     }
     Ok("commit completed".into())
+}
+
+#[test]
+#[cfg(windows)]
+fn trace_destination_is_a_git_path_even_for_extended_windows_paths() {
+    assert_eq!(
+        trace_destination(Path::new(r"\\?\C:\Temp Folder\events")),
+        "C:/Temp Folder/events"
+    );
+    assert_eq!(
+        trace_destination(Path::new(r"\\?\UNC\host\share\events")),
+        "//host/share/events"
+    );
 }
 
 #[test]

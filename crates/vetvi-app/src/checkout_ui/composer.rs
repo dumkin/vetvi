@@ -45,6 +45,13 @@ if test -f .git/hooks/attempts; then read -r count < .git/hooks/attempts; fi
 count=$((count + 1))
 echo "$count" > .git/hooks/attempts
 if test "$count" -eq 3; then exit 0; fi
+if test -z "$GIT_TRACE2_EVENT"; then
+    echo unset > .git/hooks/trace-state
+elif test -s "$GIT_TRACE2_EVENT"; then
+    echo started > .git/hooks/trace-state
+else
+    echo empty > .git/hooks/trace-state
+fi
 printf formatted > one
 echo 'format issue sensitive-path' >&2
 exit 7
@@ -87,7 +94,8 @@ exit 7
                 s.message.contains("commit-msg")
                     && s.message.contains("formatting")
                     && !s.message.contains("sensitive-path"),
-                "attempt {attempt}, hook ran: {}",
+                "attempt {attempt}, hook ran, trace {:?}, {}",
+                fs::read_to_string(r.root().join(".git/hooks/trace-state")).ok(),
                 s.message
             );
             assert!(s.draft_body.read(cx).focus_handle(cx).is_focused(w));
