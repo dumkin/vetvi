@@ -77,6 +77,155 @@ fn triangular_push_honors_git_and_binds_both_tips() -> Result<()> {
 }
 
 #[test]
+fn first_push_respects_configuration_and_avoids_guessing() -> Result<()> {
+    if !isolated(Some(
+        "first_push_respects_configuration_and_avoids_guessing",
+    )) {
+        return Ok(());
+    }
+    let repo = Fixture::new();
+    repo.commit("first", "hello", "base");
+    let root = repo.root();
+    let name = || ops::push_target(root, "main").map(|t| t.map(|v| v.name()));
+    assert_eq!(name()?, None);
+    repo.git(&["remote", "add", "backup", "https://example.invalid/backup"]);
+    assert_eq!(name()?.as_deref(), Some("backup/main"));
+    repo.git(&["remote", "add", "fork", "https://example.invalid/fork"]);
+    assert_eq!(name()?, None);
+    repo.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+    assert_eq!(name()?.as_deref(), Some("origin/main"));
+    repo.git(&["config", "remote.pushDefault", "backup"]);
+    assert_eq!(name()?.as_deref(), Some("backup/main"));
+    repo.git(&["config", "branch.main.pushRemote", "fork"]);
+    assert_eq!(name()?.as_deref(), Some("fork/main"));
+    repo.git(&["config", "branch.main.pushRemote", "missing"]);
+    assert_eq!(name()?, None);
+    repo.git(&["config", "--unset", "branch.main.pushRemote"]);
+    repo.git(&["config", "--unset", "remote.pushDefault"]);
+    repo.git(&["config", "push.default", "nothing"]);
+    assert_eq!(name()?, None);
+    repo.git(&["config", "push.default", "simple"]);
+    repo.git(&[
+        "config",
+        "remote.origin.push",
+        "refs/heads/other:refs/heads/other",
+    ]);
+    assert_eq!(name()?, None);
+    repo.git(&["config", "--unset", "remote.origin.push"]);
+    repo.git(&["config", "branch.main.remote", "origin"]);
+    repo.git(&["config", "branch.main.merge", "refs/heads/topic"]);
+    assert_eq!(name()?, None);
+    repo.git(&["config", "push.default", "upstream"]);
+    assert_eq!(name()?.as_deref(), Some("origin/topic"));
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/other/*",
+    ]);
+    assert_eq!(name()?, None);
+    Ok(())
+}
+
+#[test]
+fn immediate_push_never_replaces_remote_history_or_publishes_a_different_tip() -> Result<()> {
+    if !isolated(Some(
+        "immediate_push_never_replaces_remote_history_or_publishes_a_different_tip",
+    )) {
+        return Ok(());
+    }
+    let repo = Fixture::new();
+    let peer = Fixture::new();
+    peer.git(&["switch", "--orphan", "elsewhere"]);
+    peer.commit("other", "root", "base");
+    repo.git(&["remote", "add", "origin", peer.root().to_str().unwrap()]);
+    repo.commit("first", "initial", "first");
+    let root = repo.root();
+    let target = ops::push_target(root, "main")?.unwrap();
+    let source = repo.git(&["rev-parse", "HEAD"]);
+    let review = ReviewedPush {
+        url: ops::push_endpoint(root, &target)?,
+        source_branch: "main".into(),
+        checkout: ("main".into(), source.clone()),
+        expected: None,
+        set_upstream: ops::can_track_push(root, "main", &target)?,
+        target,
+        source,
+    };
+    assert!(review.set_upstream);
+    let send = |v: &ReviewedPush| ops::publish_now(root, v.clone(), Default::default());
+    send(&review)?;
+    let tip = || peer.git(&["rev-parse", "main"]);
+    assert_eq!(tip(), review.source);
+    assert_eq!(
+        repo.git(&["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/main"
+    );
+    assert!(!ops::can_track_push(root, "main", &review.target)?);
+    repo.commit("second", "change", "second");
+    assert!(send(&review).is_err());
+    let next = repo.git(&["rev-parse", "HEAD"]);
+    let change = ReviewedPush {
+        source: next.clone(),
+        checkout: ("main".into(), next.clone()),
+        set_upstream: false,
+        ..review.clone()
+    };
+    let err = send(&change).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<ops::PushRejection>(),
+        Some(&ops::PushRejection::Changed),
+        "{err:#}"
+    );
+    assert!(!err.is::<ops::PushCheck>(), "{err:#}");
+    assert_eq!(tip(), review.source);
+    let update = ReviewedPush {
+        expected: Some(review.source.clone()),
+        ..change
+    };
+    send(&update)?;
+    assert_eq!(tip(), next);
+    let current = ReviewedPush {
+        expected: Some(next.clone()),
+        ..update.clone()
+    };
+    send(&current)?;
+    assert_eq!(tip(), next);
+    peer.git(&["branch", "-f", "main", "elsewhere"]);
+    let unrelated = tip();
+    repo.commit("local", "delta", "third");
+    let latest = repo.git(&["rev-parse", "HEAD"]);
+    let stale = ReviewedPush {
+        source: latest.clone(),
+        checkout: ("main".into(), latest),
+        ..current
+    };
+    let err = send(&stale).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<ops::PushRejection>(),
+        Some(&ops::PushRejection::Changed),
+        "{err:#}"
+    );
+    assert!(!err.is::<ops::PushCheck>(), "{err:#}");
+    assert_eq!(tip(), unrelated);
+    repo.git(&["fetch", "origin"]);
+    let diverged = ReviewedPush {
+        expected: Some(unrelated.clone()),
+        ..stale.clone()
+    };
+    assert_eq!(
+        send(&diverged)
+            .unwrap_err()
+            .downcast_ref::<ops::PushRejection>(),
+        Some(&ops::PushRejection::Diverged)
+    );
+    assert_eq!(tip(), unrelated);
+    repo.git(&["config", "remote.origin.mirror", "true"]);
+    assert!(send(&stale).unwrap_err().to_string().contains("Mirror"));
+    assert_eq!(tip(), unrelated);
+    Ok(())
+}
+
+#[test]
 fn publish_an_inactive_branch_keeps_checkout_and_refuses_stale_selection() -> Result<()> {
     if !isolated(Some(
         "publish_an_inactive_branch_keeps_checkout_and_refuses_stale_selection",

@@ -24,14 +24,16 @@ mod init;
 pub use init::{AlreadyInitialized, initial_branch};
 mod network;
 mod transfer;
-pub use network::PushCheck;
+pub use network::{PushCheck, PushRejection};
 pub use transfer::{
     FetchResult, FetchSite, FetchState, TransferControl, execute_fetch, execute_push_confirmed,
     fetch_sites,
 };
 mod publish;
 mod rebase_plan;
-pub use publish::{PushTarget, ReviewedPush, push_endpoint, push_target};
+pub use publish::{
+    PushTarget, ReviewedPush, can_track_push, publish_now, push_endpoint, push_target,
+};
 pub use rebase_plan::{RebaseFrom, RebasePlan, rebase_plan, rebase_series_limit, validate_rebase};
 mod remote_settings;
 mod request_checkout;
@@ -607,7 +609,7 @@ impl Prepared {
     }
 }
 
-fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
+fn check_ready(op: &Operation, s: &Snapshot) -> Result<()> {
     use Operation::*;
     s.check_index_lock(op)?;
     let active = history::detect(&s.git_dir)?;
@@ -638,6 +640,12 @@ fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
             "Resolve outstanding conflicts first."
         );
     }
+    Ok(())
+}
+
+fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepared> {
+    use Operation::*;
+    check_ready(op, s)?;
     match op {
         Undo | Redo => undo::preview(git, op, s),
         Ignore { path, choice } => ignore::prepare(git, s, path, *choice),
@@ -956,7 +964,8 @@ fn apply_checked(
                     | Operation::PushWithLease { .. }
                     | Operation::PushTag { .. }
                     | Operation::DeleteRemoteBranch { .. }
-            ) {
+            ) && !error.is::<PushRejection>()
+            {
                 // A lost transport response cannot prove that nothing was published.
                 let _ = undo::barrier(&before.git_dir);
             }
@@ -1121,6 +1130,7 @@ fn run_steps(plan: &Plan) -> Result<String> {
                 );
                 git.write(cmd)
             }
+            _ if cmd.program() == "push" => network::send(git, cmd),
             _ => git.write(cmd),
         };
         let note = if i == 0 {
@@ -1149,6 +1159,7 @@ fn run_steps(plan: &Plan) -> Result<String> {
             Ok(_) => {}
             Err(e)
                 if cmd.program() == "push"
+                    && !e.is::<PushRejection>()
                     && let Some(check) = &plan.prepared.push_check =>
             {
                 return Err(e.context((**check).clone()));

@@ -340,6 +340,7 @@ impl Snapshot {
         const CONFIG: &[&str] = &["config", "--null", "--list"];
         const INDEX: &[&str] = &["ls-files", "--stage", "-v", "-z"];
         let fetch = matches!(op, Operation::Fetch(_) | Operation::FetchAll);
+        let publish = matches!(op, Operation::Publish(_) | Operation::PushWithLease { .. });
         // Keep Git authoritative for the root, effective config, hooks and
         // references. A direct checkout uses a native first pass only if
         // verify_switch will still check every nested worktree.
@@ -409,7 +410,7 @@ impl Snapshot {
                 );
             }
             (dirs, Some([refs, config, index]))
-        } else if !fetch && crate::local_git() != crate::git_path() {
+        } else if !fetch && !publish && crate::local_git() != crate::git_path() {
             let [dirs, refs, config, index] = git.read_batch([Git::DIRS, REFS, CONFIG, INDEX])?;
             (git.parse_dirs(&dirs)?, Some([refs, config, index]))
         } else {
@@ -444,6 +445,40 @@ impl Snapshot {
             checkout_builtin: None,
             digest: [0; 32],
         };
+        // A branch push only sends committed objects. Bind the current
+        // checkout, effective config and conflicts without running filters
+        // or enumerating dirty, ignored and untracked worktree files.
+        if publish {
+            let [head, config, unmerged] = git.read_batch([
+                &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+                CONFIG,
+                &["ls-files", "--unmerged", "-z"],
+            ])?;
+            let checkout = std::str::from_utf8(&head)?;
+            let mut fields = checkout.lines();
+            let oid = fields
+                .next()
+                .context("Create the first commit before pushing.")?;
+            ensure!(
+                matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Cannot verify the current commit."
+            );
+            s.head = Some(oid.to_owned());
+            s.branch = fields
+                .next()
+                .and_then(|name| name.strip_prefix("refs/heads/"))
+                .map(str::to_owned);
+            ensure!(
+                fields.next().is_none(),
+                "Ambiguous branch. Refresh before pushing."
+            );
+            s.unmerged = !unmerged.is_empty();
+            for bytes in [&head, &config, &unmerged] {
+                feed(&mut h, bytes);
+            }
+            s.digest = h.finalize().into();
+            return Ok((s, None));
+        }
         // A plain fetch never checks out files or integrates a commit. Keep
         // binding HEAD, refs, settings and index, but don't run content filters
         // or walk the untracked/ignored worktree on large repositories.

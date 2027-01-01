@@ -243,7 +243,79 @@ fn fetch(git: &Git, remote: &str, url: &str, op: &Operation) -> Result<Prepared>
         cmd,
     ))
 }
-fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> Result<Prepared> {
+/// A porcelain rejection for our one explicit ref is definitive. Missing
+/// output or a dropped connection still needs an independent readback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushRejection {
+    Diverged,
+    Changed,
+    Denied,
+}
+
+impl std::fmt::Display for PushRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Diverged => "The remote branch diverged or is ahead. Fetch and compare first.",
+            Self::Changed => "The remote branch changed. Fetch and compare before pushing again.",
+            Self::Denied => "The server rejected the push. Check branch rules and permissions.",
+        })
+    }
+}
+
+impl std::error::Error for PushRejection {}
+
+pub(super) fn send(git: &Git, cmd: &Cmd) -> Result<String> {
+    let out = git.run(cmd, false)?;
+    if !out.status.success() {
+        for row in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some((refspec, reason)) =
+                row.strip_prefix("!\t").and_then(|s| s.split_once('\t'))
+                && let Some((_, dest)) = refspec.split_once(':')
+                && cmd.last().split_once(':').is_some_and(|(_, d)| d == dest)
+            {
+                let rejection = if reason.starts_with("[rejected]") {
+                    PushRejection::Changed
+                } else if reason.starts_with("[remote rejected]") {
+                    PushRejection::Denied
+                } else {
+                    continue;
+                };
+                return Err(rejection.into());
+            }
+        }
+    }
+    command::check(cmd, &out)?;
+    Ok("push completed".into())
+}
+
+/// Ordinary sends and confirmed replacements have an exact lease. A
+/// separate read-only preview can request an independent server check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PushTip {
+    CheckRemote,
+    AtSend,
+}
+
+pub(super) fn prepare_push(
+    git: &Git,
+    op: &Operation,
+    s: &Snapshot,
+    tip: PushTip,
+) -> Result<Prepared> {
+    use Operation::*;
+    let (remote, target) = match op {
+        Publish(review) => (&review.target.remote, &review.target.branch),
+        Push { remote, branch }
+        | PushWithLease { remote, branch, .. }
+        | DeleteRemoteBranch { remote, branch, .. }
+        | PushTag {
+            remote,
+            tag: branch,
+            ..
+        } => (remote, branch),
+        _ => bail!("Expected a push operation."),
+    };
+    let (remote, target) = (remote.as_str(), target.as_str());
     git.branch_name(target)?;
     let url = endpoint(git, remote, true)?;
     let mirror = git.optional(&[
@@ -269,7 +341,20 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
             "Push settings or source changed. Review the destination again."
         );
     }
-    let old = remote_oid(git, &url, &dest)?;
+    // A force prompt is tied to the exact remote-tracking commit the
+    // user inspected. Never replace that expectation with a fresh fetch.
+    // Git compares the advertised tip to the lease during the actual send.
+    let old = match op {
+        PushWithLease { expected, .. } => Some(expected.clone()),
+        Publish(review) if tip == PushTip::AtSend => review.expected.clone(),
+        _ => remote_oid(git, &url, &dest)?,
+    };
+    if let Some(oid) = &old {
+        ensure!(
+            matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Fetch the destination before pushing."
+        );
+    }
     if let Operation::Publish(review) = op {
         ensure!(
             old == review.expected,
@@ -307,11 +392,14 @@ fn push(git: &Git, remote: &str, target: &str, op: &Operation, s: &Snapshot) -> 
                 _ => s.oid()?,
             };
             if let Some(expected) = old.as_deref() {
-                ensure!(expected != head, "The destination is already up to date.");
+                ensure!(
+                    tip == PushTip::AtSend || expected != head,
+                    "The destination is already up to date."
+                );
                 ensure!(
                     git.optional(&["merge-base", "--is-ancestor", expected, head])?
                         .is_some(),
-                    "The remote branch diverged or is ahead. Fetch and compare first."
+                    PushRejection::Diverged
                 );
             }
             ("Push", head.to_owned())
@@ -520,15 +608,11 @@ pub(super) fn prepare(git: &Git, op: &Operation, s: &Snapshot) -> Result<Prepare
             p.commands.push(command);
             p
         }
-        Publish(review) => push(git, &review.target.remote, &review.target.branch, op, s)?,
-        Push { remote, branch }
-        | PushWithLease { remote, branch, .. }
-        | DeleteRemoteBranch { remote, branch, .. }
-        | PushTag {
-            remote,
-            tag: branch,
-            ..
-        } => push(git, remote, branch, op, s)?,
+        Publish(_)
+        | Push { .. }
+        | PushWithLease { .. }
+        | DeleteRemoteBranch { .. }
+        | PushTag { .. } => prepare_push(git, op, s, PushTip::CheckRemote)?,
         LfsPull(remote) => {
             endpoint(git, remote, false)?;
             Prepared::new(

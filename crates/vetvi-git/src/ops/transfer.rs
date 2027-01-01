@@ -222,12 +222,20 @@ pub fn execute_push_confirmed(mut plan: Plan, control: Arc<TransferControl>) -> 
     let root = plan.git.root.clone();
     plan.git.control = Some(control.clone());
     let result = execute_confirmed(plan);
+    verify_interruption(&root, &control, result)
+}
+
+pub(super) fn verify_interruption(
+    root: &Path,
+    control: &TransferControl,
+    result: Result<String>,
+) -> Result<String> {
     if control.stopped()
         && let Err(e) = &result
         && let Some(check) = e.downcast_ref::<PushCheck>()
     {
         control.progress("Verifying interrupted push…".into());
-        let mut git = Git::new(&root)?;
+        let mut git = Git::new(root)?;
         git.control = Some(Arc::new(TransferControl::readback()));
         return match check.verify_git(&git) {
             Ok(report) => bail!("Push interrupted · {report}"),
