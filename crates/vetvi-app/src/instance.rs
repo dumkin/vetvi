@@ -59,12 +59,16 @@ pub fn acquire(profile: &Path, initial: Option<&Path>) -> Result<Option<Instance
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.busy_timeout(Duration::from_secs(2))?;
+    // Concurrent launches serialize the election and each enqueue. A sender
+    // can wait behind several disk flushes before it gets the write lock.
+    db.busy_timeout(Duration::from_secs(10))?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;")?;
 
     // Serializing election with insertion avoids a startup race where the
     // primary mistakes a concurrent sender's request for a stale one.
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .context("Cannot acquire the activation queue for startup.")?;
     match lock.try_lock() {
         Ok(()) => {
             tx.execute_batch(
@@ -88,6 +92,8 @@ pub fn acquire(profile: &Path, initial: Option<&Path>) -> Result<Option<Instance
         Err(TryLockError::Error(err)) => return Err(err.into()),
     }
 
+    // The elected listener can retry on the next wakeup.
+    db.busy_timeout(Duration::from_secs(2))?;
     let (sender, requests) = async_channel::bounded(CAPACITY);
     let handle = thread::Builder::new()
         .name("vetvi-instance".into())
