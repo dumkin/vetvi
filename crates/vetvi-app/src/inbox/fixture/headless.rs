@@ -1839,7 +1839,6 @@ fn close_reopen_and_merge_use_one_confirmation_bound_to_the_current_revision(
 fn publish_then_create_preserves_both_steps_after_a_host_rejection(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
     use crate::{
-        Op,
         checkout_ui::ops_support::{Fixture, git, isolated},
         inbox::Compose,
         ops, profile, read,
@@ -1905,7 +1904,10 @@ fn publish_then_create_preserves_both_steps_after_a_host_rejection(cx: &mut Test
     ui.read(|s| assert!(s.menu.is_some(), "{:?}", s.active_form().unwrap().error));
     ui.press("enter");
     ui.flush();
-    ui.click("review-push");
+    assert!(ui.cx.debug_bounds("create-ticket").is_none());
+    assert!(ui.cx.debug_bounds("create-published").is_some());
+    assert!(ui.cx.debug_bounds("review-push").is_some());
+    ui.click("push-create");
     ui.read(|s| {
         assert!(
             s.active_form()
@@ -1928,7 +1930,6 @@ fn publish_then_create_preserves_both_steps_after_a_host_rejection(cx: &mut Test
         expected: Some(old),
         set_upstream: false,
     };
-    let plan = ops::plan(&loc.root, Op::Publish(review.clone())).unwrap();
     ui.cx.update(|_, cx| {
         ui.app.update(cx, |s, cx| {
             s.hub
@@ -1936,7 +1937,7 @@ fn publish_then_create_preserves_both_steps_after_a_host_rejection(cx: &mut Test
                 .values_mut()
                 .next()
                 .unwrap()
-                .local_preview(review, plan);
+                .local_preview(review);
             cx.notify();
         })
     });
@@ -1966,6 +1967,7 @@ fn publish_then_create_preserves_both_steps_after_a_host_rejection(cx: &mut Test
         assert_eq!(f.title.read(cx).value().as_str(), "Publish the topic");
     });
     assert!(ui.cx.debug_bounds("review-push").is_none());
+    assert!(ui.cx.debug_bounds("create-published").is_none());
     ui.scenario.lock().unwrap().reject_create = false;
     ui.click("create-ticket");
     ui.read(|s| assert_eq!(s.hosted_item().unwrap().ticket.number(), 200));

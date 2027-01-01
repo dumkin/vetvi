@@ -12,6 +12,7 @@ pub enum Compose {
     PickBranch(u64, bool),
     Branch(u64, bool, String),
     ReviewPush(u64),
+    PushAndCreate(u64),
     Push(u64),
     Back(u64),
     Template(u64),
@@ -83,6 +84,7 @@ impl Vetvi {
                 return self.new_ticket(Kind::Request, Some(branch.clone()), w, cx);
             }
             Compose::ReviewPush(id)
+            | Compose::PushAndCreate(id)
             | Compose::Push(id)
             | Compose::Back(id)
             | Compose::Template(id)
@@ -108,7 +110,8 @@ impl Vetvi {
         match op {
             Compose::New(_) | Compose::FromBranch(..) => unreachable!(),
             Compose::Host(_) => cx.open_url(&key.0.project.new_request_link()),
-            Compose::ReviewPush(_) => self.prepare_publication(key, source, w, cx),
+            Compose::ReviewPush(_) => self.prepare_publication(key, source, false, w, cx),
+            Compose::PushAndCreate(_) => self.prepare_publication(key, source, true, w, cx),
             Compose::Back(_) => form.offer = None,
             Compose::Push(_) => self.publish_and_create(key, source, w, cx),
             Compose::Template(_) => self.request_templates(key, source, w, cx),

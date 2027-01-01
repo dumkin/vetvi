@@ -39,6 +39,7 @@ pub(super) fn editor(
     let project = &source.space.project;
     let item = project.provider().singular(kind).to_lowercase();
     let id = f.id;
+    let send = kind == Kind::Request && f.quick_publication(source, cx);
     let pane = col().flex_1().overflow_hidden().bg(rgb(c.bg)).child(
         line()
             .h(px(52.))
@@ -170,37 +171,59 @@ pub(super) fn editor(
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(c.muted))
-                    .child(format!(
-                        "{} · Create uses published branches only.",
-                        source.remote
-                    )),
+                    .child(if send {
+                        format!(
+                            "Push to {}/{} and open this request. Uncommitted changes stay local.",
+                            source.remote,
+                            f.source.read(cx).value().trim()
+                        )
+                    } else {
+                        format!("{} · Create uses published branches only.", source.remote)
+                    }),
             );
         if let Some(message) = &f.published {
             form = form.child(div().text_color(rgb(c.accent)).child(message.clone()));
         } else if let Some(local) = &f.local {
             if local.remote == source.remote {
-                form = form.child(
-                    line()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(txt(format!("Local · {}", local.branch))),
-                        )
-                        .child(
+                let different_destination = local.destination != f.source.read(cx).value().trim();
+                if send || different_destination {
+                    form = form.child(
+                        line()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(txt(format!(
+                                "Local · {} · {}",
+                                local.branch,
+                                short(&local.tip)
+                            ))))
+                            .child(
+                                control(
+                                    "review-push",
+                                    Do::Compose(Op::ReviewPush(id)),
+                                    "Review the exact push URL and source commit",
+                                    c,
+                                    cx,
+                                )
+                                .text_color(rgb(c.link))
+                                .child(icon("arrow-up"))
+                                .child("Review push…"),
+                            ),
+                    );
+                }
+                if send && local.expected.is_some() {
+                    form = form.child(
+                        line().child(
                             control(
-                                "review-push",
-                                Do::Compose(Op::ReviewPush(id)),
-                                "Review the exact push URL and source commit",
+                                "create-published",
+                                Do::Compose(Op::Create(id)),
+                                "Create from the remote branch without pushing local commits",
                                 c,
                                 cx,
                             )
                             .text_color(rgb(c.link))
-                            .child(icon("arrow-up"))
-                            .child("Review push…"),
+                            .child("Create without pushing"),
                         ),
-                );
+                    );
+                }
             } else {
                 form = form.child(div().text_color(rgb(c.gold)).child(format!(
                     "The local branch tracks {}. Create cross-project requests on the host.",
@@ -286,7 +309,9 @@ pub(super) fn editor(
             ),
         );
     }
-    let submit = if width < 435. {
+    let submit = if send {
+        "Push and create".to_owned()
+    } else if width < 435. {
         "Create".to_owned()
     } else {
         format!("Create {item}")
@@ -330,9 +355,21 @@ pub(super) fn editor(
             )
             .child(
                 control(
-                    "create-ticket",
-                    Do::Compose(Op::Create(id)),
-                    format!("Create {item} in {}", project.path()),
+                    if send { "push-create" } else { "create-ticket" },
+                    Do::Compose(if send {
+                        Op::PushAndCreate(id)
+                    } else {
+                        Op::Create(id)
+                    }),
+                    if send {
+                        format!(
+                            "Push to {}/{} and create {item}",
+                            source.remote,
+                            f.source.read(cx).value().trim()
+                        )
+                    } else {
+                        format!("Create {item} in {}", project.path())
+                    },
                     Paint {
                         hover: tint(c.accent, c.txt, 18),
                         ..c
@@ -342,7 +379,7 @@ pub(super) fn editor(
                 .bg(rgb(c.accent))
                 .text_color(rgb(c.bg))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(icon("plus"))
+                .child(icon(if send { "arrow-up" } else { "plus" }))
                 .child(submit),
             ),
     )

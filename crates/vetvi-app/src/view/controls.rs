@@ -300,7 +300,7 @@ pub(super) fn button_base(
             // A second click in the same place can land on Submit when
             // Finish review has just opened the editor.
             if event.click_count() > 1
-                && matches!(&a, Action::Inbox(op) if matches!(op.as_ref(), inbox::Action::Feedback(_) | inbox::Action::Compose(inbox::Compose::Create(_)) | inbox::Action::Manage(inbox::Manage::Submit(_))))
+                && matches!(&a, Action::Inbox(op) if matches!(op.as_ref(), inbox::Action::Feedback(_) | inbox::Action::Compose(inbox::Compose::Create(_) | inbox::Compose::PushAndCreate(_) | inbox::Compose::Push(_)) | inbox::Action::Manage(inbox::Manage::Submit(_))))
             {
                 return;
             }

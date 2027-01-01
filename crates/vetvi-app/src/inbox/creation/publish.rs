@@ -1,5 +1,5 @@
-//! An explicit two-step publication. Bind both the Git destination and the
-//! authenticated project to the preview. A failed POST never repeats a push.
+//! Bind a combined push and request to one project and one local commit.
+//! An optional preview uses the same checks. A failed POST never repeats a push.
 use super::*;
 use ops::{PushTarget, ReviewedPush};
 
@@ -7,25 +7,39 @@ pub struct Local {
     pub branch: String,
     pub destination: String,
     pub remote: String,
+    pub tip: String,
+    pub expected: Option<String>,
     repo: String,
 }
 
 pub struct Offer {
     pub review: ReviewedPush,
     pub base: String,
-    plan: ops::Plan,
 }
 
 type Key = (Space, Kind);
+
+impl Form {
+    /// A manually edited remote branch must never silently turn Create
+    /// into a push. A custom publication still has an explicit preview.
+    pub fn quick_publication(&self, source: &Source, cx: &App) -> bool {
+        self.published.is_none()
+            && self.offer.is_none()
+            && self.local.as_ref().is_some_and(|local| {
+                local.remote == source.remote
+                    && local.destination == self.source.read(cx).value().trim()
+                    && local.expected.as_ref() != Some(&local.tip)
+            })
+    }
+}
 
 // Only the offline UI harness has a local bare repository in place of
 // the authenticated server. Production always verifies the push URL.
 #[cfg(all(test, debug_assertions))]
 impl Form {
-    pub(crate) fn local_preview(&mut self, review: ReviewedPush, plan: ops::Plan) {
+    pub(crate) fn local_preview(&mut self, review: ReviewedPush) {
         self.offer = Some(Offer {
             review,
-            plan,
             base: "main".into(),
         });
     }
@@ -58,7 +72,13 @@ impl Vetvi {
             .map(|p| (p.remote.as_str(), p.branch.as_str()))
             .or(upstream);
         let (remote, destination) = hint.unwrap_or((&source.remote, name));
+        let expected = self.t.tracking_tip(&PushTarget {
+            remote: remote.into(),
+            branch: destination.into(),
+        });
         Some(Local {
+            tip: r.oid.clone(),
+            expected,
             branch: name.to_owned(),
             remote: remote.to_owned(),
             destination: destination.to_owned(),
@@ -77,7 +97,7 @@ impl Vetvi {
             "Open the trusted repository and sign in again."
         );
         anyhow::ensure!(
-            !self.busy && !self.writing() && self.t.pending_index.is_none(),
+            !self.busy && !self.writing() && !self.writes.full() && self.t.pending_index.is_none(),
             "Wait for the current operation to finish."
         );
         anyhow::ensure!(
@@ -91,6 +111,7 @@ impl Vetvi {
         &mut self,
         key: Key,
         source: Source,
+        send: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -134,12 +155,15 @@ impl Vetvi {
                 self.t.branch(),
                 self.t.head().context("Check out a local branch first.")?,
             );
-            let expected = self
-                .t
-                .refs
-                .iter()
-                .find(|r| r.full_name == target.tracking_ref())
-                .map(|r| r.oid.clone());
+            let expected = self.t.tracking_tip(&target);
+            if send {
+                anyhow::ensure!(
+                    form.quick_publication(&source, cx)
+                        && head.oid == local.tip
+                        && expected == local.expected,
+                    "The branch changed. Review the updated push before creating the request."
+                );
+            }
             anyhow::ensure!(
                 expected.as_deref() != Some(&head.oid),
                 "This commit is already published. Choose Create."
@@ -171,24 +195,30 @@ impl Vetvi {
         self.focus.focus(w, cx);
         let path = self.t.path.clone();
         let repo = self.t.key.clone();
+        let project = source.space.project.clone();
+        let remote = source.remote.clone();
         self.host_worker(
             w,
             cx,
             move || {
                 profile::verified(&path, &repo)?;
                 review.url = ops::push_endpoint(&path, &review.target)?;
-                let project = &source.space.project;
                 anyhow::ensure!(
-                    Remote::parse(&source.remote, &review.url)
+                    Remote::parse(&remote, &review.url)
                         .and_then(|r| r.project(project.server()))
                         .as_ref()
-                        == Some(project),
+                        == Some(&project),
                     "The push URL points to a different project. Create a fork request on the host."
                 );
-                let plan = ops::plan(&path, Op::Publish(review.clone()))?;
-                Ok(Offer { review, plan, base })
+                if remote == review.target.remote && review.source_branch == review.target.branch {
+                    review.set_upstream =
+                        ops::can_track_push(&path, &review.source_branch, &review.target)?;
+                }
+                Ok(Offer { review, base })
             },
-            move |s, result, _, _| {
+            move |s, result, w, cx| {
+                let visible = s.active_source() == Some(&source)
+                    && s.active_form().is_some_and(|f| f.pending == Some(nonce));
                 if let Some(form) = s
                     .hub
                     .forms
@@ -197,7 +227,12 @@ impl Vetvi {
                 {
                     form.pending = None;
                     match result {
-                        Ok(offer) => form.offer = Some(offer),
+                        Ok(offer) => {
+                            form.offer = Some(offer);
+                            if send && visible {
+                                s.publish_and_create(key, source, w, cx);
+                            }
+                        }
                         Err(e) => form.error = Some(format!("{e:#}")),
                     }
                 }
@@ -237,8 +272,14 @@ impl Vetvi {
             form.error = Some("Destination changed. Review the push again.".into());
             return;
         }
+        let op = Op::Publish(push.clone());
+        let Some(control) = self.push_control(&op, cx) else {
+            return;
+        };
+        let form = self.hub.forms.get_mut(&key).unwrap();
         form.pending = Some(nonce);
-        form.progress = "Pushing the reviewed commit…";
+        form.error = None;
+        form.progress = "Pushing the selected commit…";
         self.focus.focus(w, cx);
         let done = format!(
             "Published {} at {}. No further push is needed.",
@@ -246,9 +287,13 @@ impl Vetvi {
             short(&push.source)
         );
         self.write_task_outcome(
-            Op::Publish(push),
+            op,
             None,
-            move |_| ops::execute(offer.plan).map(|m| (ops::Attempt::Applied(m, None), ())),
+            move |loc| {
+                let loc = loc.context("Missing working tree.")?;
+                ops::publish_now(&loc.root, push, control)
+                    .map(|m| (ops::Attempt::Applied(m, None), ()))
+            },
             move |s, result, here, w, cx| {
                 let active = here
                     && s.active_source() == Some(&source)
