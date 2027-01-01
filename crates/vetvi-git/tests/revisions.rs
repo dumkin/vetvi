@@ -21,9 +21,13 @@ fn hosted_moves_require_the_same_blob_and_mode_from_the_merge_base() -> Result<(
     r.git(&["mv", "binary", "other.bin"]);
     r.git(&["mv", "script", "exec"]);
     r.git(&["update-index", "--chmod=+x", "exec"]);
+    // update-index leaves the worktree mode unchanged on Unix. Materialize
+    // the executable bit before switching away from the renamed file.
+    r.git(&["restore", "--worktree", "--", "exec"]);
     fs::write(r.root().join("other.bin"), b"one\0three")?;
     r.git(&["add", "other.bin"]);
     r.git(&["commit", "-m", "move files"]);
+    assert!(r.git(&["ls-tree", "HEAD", "exec"]).starts_with("100755 "));
     let head = r.git(&["rev-parse", "HEAD"]);
     r.git(&["switch", "main"]);
     r.commit("before name", "diverged", "other edit");

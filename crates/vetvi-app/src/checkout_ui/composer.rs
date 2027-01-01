@@ -35,7 +35,25 @@ fn hook_retries_keep_focus_content_index_and_exact_report(cx: &mut TestAppContex
     r.git(&["add", "one"]);
     let index = r.git(&["ls-files", "--stage"]);
     let hook = r.root().join(".git/hooks/commit-msg");
-    fs::write(&hook, "#!/bin/sh\nif test -e .git/allow; then exit 0; fi\necho run >> .git/logged\nprintf formatted > one\necho 'format issue sensitive-path' >&2\nexit 7\n").unwrap();
+    // Let the hook decide when to succeed. Creating a flag in .git just
+    // before submit can invalidate the write while Git is checking it.
+    fs::write(
+        &hook,
+        r#"#!/bin/sh
+echo run >> .git/hooks/attempts
+if test "$(wc -l < .git/hooks/attempts)" -eq 3; then exit 0; fi
+printf formatted > one
+echo 'format issue sensitive-path' >&2
+exit 7
+"#,
+    )
+    .unwrap();
+    let attempts = || {
+        fs::read_to_string(r.root().join(".git/hooks/attempts"))
+            .unwrap()
+            .lines()
+            .count()
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -94,13 +112,7 @@ fn hook_retries_keep_focus_content_index_and_exact_report(cx: &mut TestAppContex
             fs::read_to_string(r.root().join("one")).unwrap(),
             "formatted"
         );
-        assert_eq!(
-            fs::read_to_string(r.root().join(".git/logged"))
-                .unwrap()
-                .lines()
-                .count(),
-            attempt
-        );
+        assert_eq!(attempts(), attempt);
         click(&mut screen, "Show operation");
         screen.update(|_,cx|{
             let s=view.read(cx);
@@ -112,12 +124,15 @@ fn hook_retries_keep_focus_content_index_and_exact_report(cx: &mut TestAppContex
         });
         keys(&mut screen, "escape");
     }
-    fs::write(r.root().join(".git/allow"), "yes").unwrap();
     keys(&mut screen, SUBMIT);
     flush_selection(&mut screen);
+    screen.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(attempts(), 3, "{}", s.message);
+        assert!(s.draft_text(cx).is_empty(), "{}", s.message);
+    });
     assert_eq!(r.git(&["log", "-1", "--format=%B"]), text);
     assert_eq!(r.git(&["show", "HEAD:one"]), "staged");
-    screen.update(|_, cx| assert!(view.read(cx).draft_text(cx).is_empty()));
 }
 
 #[gpui::test]
