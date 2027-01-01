@@ -25,6 +25,13 @@ fn change(kind: Change, c: Paint) -> (&'static str, u32) {
 
 fn status(file: &File, c: Paint) -> Div {
     let mut stats = line().gap_1();
+    if file.unchanged_rename() {
+        return stats.child(
+            txt("Contents and mode unchanged")
+                .text_color(rgb(c.muted))
+                .text_size(px(12.)),
+        );
+    }
     if let Some(n) = file.additions
         && n > 0
     {

@@ -136,10 +136,40 @@ pub struct File {
     pub additions: Option<u64>,
     pub deletions: Option<u64>,
     pub generated: bool,
+    rename_blob: Option<String>,
     pub notice: Option<&'static str>,
 }
 
 impl File {
+    pub fn needs_rename_check(&self) -> bool {
+        self.rename_blob.is_some() && self.notice.is_some()
+    }
+
+    pub fn unchanged_rename(&self) -> bool {
+        self.rename_blob.is_some() && self.notice.is_none()
+    }
+
+    /// Zero line counts alone cannot distinguish an unchanged move from
+    /// a binary edit. Require an exact, mode-preserving local move too.
+    pub fn confirm_rename(&mut self, old: &[u8], new: &[u8], blob: &str) -> bool {
+        if self.needs_rename_check()
+            && self.rename_blob.as_deref() == Some(blob)
+            && self.old_path.as_bytes() == old
+            && self.new_path.as_bytes() == new
+        {
+            self.notice = None;
+            // An external acknowledgment and a verified move are distinct
+            // review states even when the server returned the same bytes.
+            self.id = Sha256::new()
+                .chain_update(b"verified move")
+                .chain_update(self.id)
+                .finalize()
+                .into();
+            return true;
+        }
+        false
+    }
+
     /// Stable identity across revisions. Display names may be escaped or
     /// shortened, so they are never safe keys for comparing two file lists.
     pub fn path_id(&self) -> [u8; 32] {
@@ -328,12 +358,29 @@ fn parse_file(provider: Provider, v: &Value, budget: &mut usize) -> Result<File>
     }
     let patch = v[patch].as_str().unwrap_or_default();
     let mut lines = Vec::new();
+    let rename_blob = (provider == Provider::GitHub
+        && change == Change::Renamed
+        && patch.is_empty()
+        && old_path != new_path
+        && v["too_large"] != true
+        && v["collapsed"] != true
+        && v["changes"] == 0
+        && v["additions"] == 0
+        && v["deletions"] == 0)
+        .then(|| crate::queue::oid(&v["sha"]))
+        .flatten();
     let mut notice = if v["too_large"] == true {
         Some("The host omitted this large patch.")
     } else if v["collapsed"] == true && patch.is_empty() {
         Some("The host collapsed this patch.")
     } else if patch.is_empty() {
-        Some("No text diff supplied. This can be a binary file or a move without edits.")
+        if change == Change::Renamed {
+            Some(
+                "The host supplied no patch for this move. Contents and permissions are unverified.",
+            )
+        } else {
+            Some("The host supplied no text diff. This file may be binary or empty.")
+        }
     } else if !parse_patch(patch, &mut lines, (*budget).min(LINES_PER_FILE)) {
         Some(INCOMPLETE)
     } else {
@@ -376,6 +423,7 @@ fn parse_file(provider: Provider, v: &Value, budget: &mut usize) -> Result<File>
         deletions,
         lines,
         generated: v["generated_file"] == true,
+        rename_blob,
         notice,
     })
 }

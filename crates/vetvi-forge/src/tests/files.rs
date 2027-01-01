@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn only_a_matched_rename_can_clear_a_missing_patch_warning() -> Result<()> {
+    let (script, session, project) = Script::session(Provider::GitHub);
+    let ticket = project.ticket(Kind::Request, 17).unwrap();
+    let blob = "b".repeat(40);
+    let value = json!({"filename":"new","previous_filename":"old","status":"renamed",
+        "changes":0,"additions":0,"deletions":0,"sha":blob});
+    let mut collapsed = value.clone();
+    collapsed["collapsed"] = json!(true);
+    let mut edited = value.clone();
+    edited["changes"] = json!(1);
+    script.reply(
+        json!([value, collapsed, edited, {"filename":"photo","status":"added",
+        "changes":0,"additions":0,"deletions":0,"sha":blob}]),
+    );
+    script.reply(detail(Provider::GitHub));
+    let mut files = session
+        .files(&ticket, &revision(Provider::GitHub), 1)?
+        .items;
+    let first = &mut files[0];
+    let id = first.id;
+    assert!(first.needs_rename_check());
+    assert!(!first.confirm_rename(b"other", b"new", &blob));
+    assert!(!first.confirm_rename(b"old", b"new", &"a".repeat(40)));
+    assert!(first.notice.is_some());
+    assert!(first.confirm_rename(b"old", b"new", &blob));
+    assert_ne!(id, first.id);
+    assert!(first.unchanged_rename() && first.notice.is_none());
+    for file in &mut files[1..] {
+        assert!(!file.confirm_rename(b"old", b"new", &blob));
+        assert!(file.notice.is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn relocation_requires_one_exact_original_context_even_for_a_rename() -> Result<()> {
     let (script, session, project) = Script::session(Provider::GitHub);
     let ticket = project.ticket(Kind::Request, 17).unwrap();

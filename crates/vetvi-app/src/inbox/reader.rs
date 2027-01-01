@@ -486,6 +486,11 @@ impl Vetvi {
         let Some(client) = self.read_client(&space) else {
             return;
         };
+        let local = (tab == Section::Files
+            && !self.preview
+            && self.hub.repo == self.t.key
+            && self.db.trusted(&self.t.path, &self.t.key))
+        .then(|| (self.t.path.clone(), self.t.key.clone()));
         let nonce = self.hub.stamp();
         let Some(r) = self.hosted_item_mut() else {
             return;
@@ -510,7 +515,28 @@ impl Vetvi {
                 };
                 Ok(match tab {
                     Section::Overview => Data::Conversation(client.conversation(ticket)?),
-                    Section::Files => Data::Files(client.files(ticket, revision()?, page)?),
+                    Section::Files => {
+                        let rev = revision()?;
+                        let mut files = client.files(ticket, rev, page)?;
+                        if files.items.iter().any(|f| f.needs_rename_check())
+                            && let Some((path, key)) = local
+                            && profile::verified(&path, &key).is_ok()
+                            && let Ok(moves) = read::unchanged_renames(&path, &rev.base, &rev.head)
+                        {
+                            for file in files.items.iter_mut().filter(|f| f.needs_rename_check()) {
+                                for entry in &moves {
+                                    if file.confirm_rename(
+                                        entry.old_path(),
+                                        &entry.raw_path,
+                                        &entry.new_oid,
+                                    ) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Data::Files(files)
+                    }
                     Section::Commits => Data::Commits(client.commits(ticket, revision()?, page)?),
                     Section::Checks => Data::Checks(client.checks(&detail)?),
                 })

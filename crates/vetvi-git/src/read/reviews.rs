@@ -571,6 +571,45 @@ fn compare(
     Ok(result)
 }
 
+/// Confirm metadata-only moves in a hosted patch from two local commits.
+/// Never pass paths from the provider to Git or read working tree files.
+/// Exact rename detection compares blob IDs without diff or textconv drivers.
+pub fn unchanged_renames(root: &Path, base: &str, head: &str) -> Result<Vec<Change>> {
+    ensure!(
+        oid(base) && oid(head) && base.len() == head.len(),
+        "Invalid revision"
+    );
+    let out = super::process::capture(
+        command(root)?.args([
+            "diff",
+            "--merge-base",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--find-renames=100%",
+            "--diff-filter=R",
+            base,
+            head,
+            "--",
+        ]),
+        None,
+        2 * 1024 * 1024,
+        &[0],
+    )?;
+    ensure!(!out.truncated, "Rename list is incomplete");
+    let mut changes = parse_changes(&out.bytes)?;
+    changes.retain(|c| {
+        c.status == 'R'
+            && c.old_oid == c.new_oid
+            && c.old_mode == c.new_mode
+            && matches!(c.old_mode.as_str(), "100644" | "100755" | "120000")
+    });
+    Ok(changes)
+}
+
 pub(super) fn parse_changes(bytes: &[u8]) -> Result<Vec<Change>> {
     let mut fields = bytes.split(|&b| b == 0).peekable();
     let changes = raw_changes(&mut fields)?;

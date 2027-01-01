@@ -6,6 +6,38 @@ use std::fs;
 use vetvi_git::read::{self, PushState, Review, WorktreeMode, review};
 
 #[test]
+fn hosted_moves_require_the_same_blob_and_mode_from_the_merge_base() -> Result<()> {
+    if !isolated(Some(
+        "hosted_moves_require_the_same_blob_and_mode_from_the_merge_base",
+    )) {
+        return Ok(());
+    }
+    let r = Fixture::new();
+    r.commit("before name", "original", "base");
+    r.commit("binary", "one\0two", "binary");
+    r.commit("script", "run me", "script");
+    r.git(&["switch", "-c", "topic"]);
+    r.git(&["mv", "before name", "new name"]);
+    r.git(&["mv", "binary", "other.bin"]);
+    r.git(&["mv", "script", "exec"]);
+    r.git(&["update-index", "--chmod=+x", "exec"]);
+    fs::write(r.root().join("other.bin"), b"one\0three")?;
+    r.git(&["add", "other.bin"]);
+    r.git(&["commit", "-m", "move files"]);
+    let head = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["switch", "main"]);
+    r.commit("before name", "diverged", "other edit");
+    let base = r.git(&["rev-parse", "HEAD"]);
+    let moves = read::unchanged_renames(r.root(), &base, &head)?;
+    assert_eq!(moves.len(), 1);
+    assert_eq!(moves[0].old_path(), b"before name");
+    assert_eq!(moves[0].raw_path, b"new name");
+    assert!(read::unchanged_renames(r.root(), "main", &head).is_err());
+    assert!(read::unchanged_renames(r.root(), &base, &"0".repeat(40)).is_err());
+    Ok(())
+}
+
+#[test]
 fn modify_delete_only_offers_a_source_that_exists() -> Result<()> {
     use vetvi_git::ops::{self, Operation, Resolution};
     if !isolated(Some("modify_delete_only_offers_a_source_that_exists")) {
