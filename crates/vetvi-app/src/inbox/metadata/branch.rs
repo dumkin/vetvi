@@ -144,7 +144,16 @@ impl Vetvi {
                 let message = ops::execute(plan)?;
                 Ok((ops::Attempt::Applied(message, None), ()))
             },
-            move |s, ok, _, _, _| {
+            move |s, ok, here, w, cx| {
+                // Creating and switching is a request to work on the branch.
+                // Don't navigate away from another item opened in the meantime.
+                let show_branch = here
+                    && !separate
+                    && s.inbox_kind() == Some(Kind::Issue)
+                    && s.active_form().is_none()
+                    && s.hosted_item().is_some_and(|r| {
+                        r.ticket == ticket && r.metadata.as_ref().is_some_and(|p| p.id == id)
+                    });
                 let linked = ok.is_some() && s.db.set(&slot, &ticket.number().to_string()).is_ok();
                 if let Some(r) = s
                     .hub
@@ -161,6 +170,9 @@ impl Vetvi {
                     }
                 }
                 if ok.is_some() {
+                    if show_branch {
+                        s.inbox_action(crate::inbox::Action::Close, w, cx);
+                    }
                     s.message = if linked {
                         format!(
                             "Created {name} · New requests will reference {}",

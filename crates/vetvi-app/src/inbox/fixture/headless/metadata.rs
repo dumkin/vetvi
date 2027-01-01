@@ -136,6 +136,7 @@ fn issue_branch_prefills_only_its_own_project(cx: &mut TestAppContext) {
     let issue = ui.read(|s| s.hosted_item().unwrap().ticket.clone());
     ui.click("issue-branch");
     ui.click("meta-save");
+    ui.read(|s| assert!(s.inbox_kind().is_none(), "Show the checked-out branch"));
     let branch = root.git(&["branch", "--show-current"]);
     ui.read(|s| {
         assert!(
@@ -190,6 +191,7 @@ fn issue_branch_prefills_only_its_own_project(cx: &mut TestAppContext) {
             .update(cx, |v, cx| v.set_value(folder.display().to_string(), w, cx));
     });
     ui.click("meta-save");
+    ui.read(|s| assert_eq!(s.inbox_kind(), Some(Kind::Issue)));
     assert!(
         folder.join(".git").is_file(),
         "{}",
