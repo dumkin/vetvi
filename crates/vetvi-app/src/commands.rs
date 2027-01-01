@@ -26,6 +26,7 @@ pub enum Action {
     MenuParent,
     Resume(String),
     Review(Review),
+    PushTo(ops::PushTarget, String, String),
     Run(&'static str),
     Pin(PathBuf),
     CloseOthers(PathBuf),
@@ -94,6 +95,7 @@ impl Action {
             Self::Plan(op) => !matches!(op, Op::Clone { .. } | Op::Init { .. }),
             Self::Stash(_, _, stash::Verb::Inspect) => false,
             Self::Checkout(_)
+            | Self::PushTo(..)
             | Self::EditReview(_)
             | Self::TagRemote(_)
             | Self::Stash(..)
@@ -855,7 +857,7 @@ impl Vetvi {
         self.prepare(op, w, cx);
         Ok(())
     }
-    fn prepare(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prepare(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         self.plan_action(op, false, w, cx);
     }
     pub(super) fn plan_action(
@@ -951,6 +953,41 @@ impl Vetvi {
             _ => None,
         };
         self.undo_notice = None;
+        self.push_feedback = None;
+        if matches!(
+            op,
+            Op::Publish(_)
+                | Op::PushWithLease { .. }
+                | Op::PushTag { .. }
+                | Op::DeleteRemoteBranch { .. }
+        ) && self.t.uncertain_push.is_some()
+        {
+            self.message = "Check the previous push result before pushing again.".into();
+            return;
+        }
+        if let Op::Publish(review) = &op {
+            if self.writes.full() {
+                self.message = "Two Git operations are running. Wait for one to finish.".into();
+                return;
+            }
+            let Some(control) = self.push_control(&op, cx) else {
+                return;
+            };
+            let request = review.clone();
+            self.dismiss(w, cx);
+            self.write_task(
+                op,
+                None,
+                move |loc| {
+                    let loc = loc.context("Missing working tree.")?;
+                    ops::publish_now(&loc.root, request, control)
+                        .map(|text| ops::Attempt::Applied(text, None))
+                },
+                w,
+                cx,
+            );
+            return;
+        }
         self.busy = true;
         self.message.clear();
         // file_op resolves the exact scope first. A limited patch can block
@@ -1247,7 +1284,40 @@ impl Vetvi {
         match r {
             Ok(output) => {
                 let undoable = !ops::undo_unavailable(&output);
-                self.message = if output.trim().is_empty() {
+                let sent = undoable
+                    && output.lines().next() == Some("push completed")
+                    && self.show_push_success(&op, cx);
+                // Nothing moved. Keep the visible graph, selection and preview
+                // unless another writer or the watcher invalidated them.
+                if sent
+                    && let Op::Publish(push) = &op
+                    && push.expected.as_ref() == Some(&push.source)
+                    && !push.set_upstream
+                    && push.source_branch == push.checkout.0
+                    && output
+                        .lines()
+                        .last()
+                        .and_then(|line| line.strip_prefix("HEAD "))
+                        == Some(push.source.as_str())
+                    && self.watcher.is_some()
+                    && self.pending_changes == watch::Changes::default()
+                    && !self.t.stale
+                    && !queued
+                {
+                    self.message.clear();
+                    self.t.undo_status = None;
+                    let path = self.t.path.clone();
+                    self.worker(
+                        w,
+                        cx,
+                        move || ops::undo_status(&path),
+                        |s, result, _, _| s.t.undo_status = result.ok(),
+                    );
+                    return;
+                }
+                self.message = if sent {
+                    String::new()
+                } else if output.trim().is_empty() {
                     "Operation completed".into()
                 } else {
                     output
@@ -1373,6 +1443,9 @@ impl Vetvi {
                     self.message.clear();
                 } else {
                     self.message = format!("{} · {e:#}", op.kind());
+                    if let Some(reason) = e.downcast_ref::<ops::PushRejection>() {
+                        self.remember_push_rejection(&op, *reason);
+                    }
                 }
                 if matches!(op, Op::SaveConflict { .. } | Op::Resolve { .. })
                     && self.resolution.is_some()
@@ -1707,6 +1780,13 @@ impl Vetvi {
                 self.start_resume(w, cx)
             }
             Action::Review(req) => self.review(req, w, cx),
+            Action::PushTo(target, branch, head) => {
+                if self.t.branch() == branch && self.t.head().as_ref() == Some(&head) {
+                    self.push_current(Some(target), w, cx);
+                } else {
+                    self.message = "The branch changed. Reopen Push options.".into();
+                }
+            }
             Action::Bind(label) => {
                 self.binding_error.clear();
                 self.dialog(Menu::Bind(label), w, cx);
@@ -3045,7 +3125,9 @@ impl Vetvi {
                     self.t.explorer.show_nested = !self.t.explorer.show_nested;
                 }
             }
-            "Before push" | "Push" => self.before_push(w, cx),
+            "Before push" => self.before_push(w, cx),
+            "Push" => self.push_current(None, w, cx),
+            "Push options" => self.push_options(w, cx),
             "Change push target" => self.choose_push_target(true, w, cx),
             "Compare tips" => {
                 if let Some(pair) = self.t.comparison.as_ref().and_then(|c| c.compare_tips()) {
@@ -3065,7 +3147,8 @@ impl Vetvi {
                     review.set_upstream = !review.set_upstream;
                 }
             }
-            "Check remote" => {
+            "Check remote" => self.check_review_destination(w, cx),
+            "Push reviewed changes" => {
                 if let Some(review) = self.t.push_review.clone()
                     && self.t.comparison.as_ref().is_some_and(|c| {
                         matches!(

@@ -116,6 +116,8 @@ impl Tab {
             "remote" => matches!(
                 command.id,
                 "remote.pull"
+                    | "remote.push"
+                    | "remote.send"
                     | "remote.check"
                     | "remote.lease"
                     | "remote.url"
@@ -159,6 +161,18 @@ impl Tab {
                 .item()
                 .and_then(|item| self.previous_path(item))
                 .is_some(),
+            "Push reviewed changes" => {
+                self.push_review.is_some()
+                    && self.comparison.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.push_state,
+                            Some(
+                                crate::read::PushState::FastForward
+                                    | crate::read::PushState::Unknown
+                            )
+                        )
+                    })
+            }
             "Check push result" | "Dismiss push warning" => self.uncertain_push.is_some(),
             "Compare tips" => self
                 .comparison
@@ -225,6 +239,8 @@ mod tests {
             "Merge",
             "Push tag",
             "Check remote",
+            "Push",
+            "Push reviewed changes",
             "Pull",
             "Stash",
             "Commit",
@@ -252,7 +268,7 @@ mod tests {
             "Compare trees",
             "Stashes",
             "Before push",
-            "Push",
+            "Push options",
         ] {
             assert!(
                 map::spec(title).is_some() && tab.operation_block(title).is_none(),

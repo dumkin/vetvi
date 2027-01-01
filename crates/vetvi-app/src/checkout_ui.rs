@@ -18,6 +18,7 @@ mod large;
 pub(crate) mod ops_support;
 mod precision;
 mod public_reviews;
+mod publish;
 pub(crate) mod reader;
 mod staging;
 mod transfers;

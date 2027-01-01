@@ -60,7 +60,24 @@ impl Tab {
                 );
             }
             if verified && !self.bare() && self.linked.is_none() && self.ongoing.is_none() {
+                if self.branch_name() == Some(r.name.as_str()) && r.kind == RefKind::Local {
+                    let label = self.push_default.as_ref().map_or_else(
+                        || format!("Push {}…", r.name),
+                        |target| format!("Push {} to {}", r.name, target.name()),
+                    );
+                    add(&label, Action::Run("Push"));
+                    add("Review before pushing…", Action::Run("Before push"));
+                }
                 if let Some(current) = self.branch_name().filter(|_| different_tip) {
+                    if r.kind == RefKind::Remote
+                        && let Some(op) =
+                            commands::ref_operation("Push with lease", r, &self.remotes)
+                    {
+                        add(
+                            &format!("Force push {current} to {}…", r.name),
+                            Action::Plan(op),
+                        );
+                    }
                     add(
                         &format!("Fast-forward {current} to {}", r.name),
                         Action::Plan(Op::FastForward(r.oid.clone())),

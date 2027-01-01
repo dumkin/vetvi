@@ -325,7 +325,7 @@ impl Vetvi {
             ("redo-2", "Redo", "Redo"),
             ("refresh-cw", "Fetch all", "Fetch all"),
             ("arrow-down-to-line", "Pull", "Pull"),
-            ("arrow-up-from-line", "Push", "Before push"),
+            ("arrow-up-from-line", "Push", "Push"),
             ("git-branch-plus", "Branch", "Create branch"),
             ("archive", "Stash", "Stash"),
             ("git-compare", "Compare", "Compare"),
@@ -354,7 +354,7 @@ impl Vetvi {
             } else if label == "Push"
                 && let Some(target) = &self.t.push_default
             {
-                format!("Review push to {}", target.name())
+                format!("Push to {}", target.name())
             } else {
                 cmd.to_string()
             };
@@ -417,6 +417,9 @@ impl Vetvi {
                 b = b.child(txt(stat.ahead.to_string()).text_color(rgb(c.accent)));
             }
             bar = bar.child(b);
+            if cmd == "Push" {
+                bar = bar.child(tool("chevron-down", "", "Push options", c, cx).px(px(2.)));
+            }
         }
         bar = bar
             .child(fill())
@@ -1030,16 +1033,31 @@ impl Vetvi {
                                         cx,
                                     ));
                                 }
-                                details = details.child(call(
-                                    if state == PushState::Unknown {
-                                        "Check new branch"
-                                    } else {
-                                        "Check remote"
-                                    },
-                                    "Check remote",
-                                    c,
-                                    cx,
-                                ));
+                                details = details.child(
+                                    line()
+                                        .gap_2()
+                                        .child(call(
+                                            if state == PushState::Unknown {
+                                                "Push new branch"
+                                            } else {
+                                                "Push"
+                                            },
+                                            "Push reviewed changes",
+                                            c,
+                                            cx,
+                                        ))
+                                        .child(btn("Check remote", "Check remote", c, cx)),
+                                );
+                            } else if matches!(state, PushState::Behind | PushState::Diverged)
+                                && review.source_branch == t.branch()
+                                && review.source == review.checkout.1
+                                && let Some(force) = t.force_to(&review.target)
+                            {
+                                details = details.child(
+                                    button("review-force-push", Action::Plan(force), c, cx)
+                                        .text_color(rgb(c.red))
+                                        .child("Force push with lease…"),
+                                );
                             }
                         }
                     }
@@ -2648,6 +2666,44 @@ impl Render for Vetvi {
                         .child(icon("triangle-alert"))
                         .child(txt(text)),
                 )
+                .when_some(self.push_recovery(), |row, (target, force)| {
+                    row.child(
+                        button(
+                            "push-fetch",
+                            Action::Plan(Op::Fetch(target.remote.clone())),
+                            c,
+                            cx,
+                        )
+                        .aria_label(format!("Fetch {}", target.remote))
+                        .h(px(23.))
+                        .text_color(rgb(c.link))
+                        .child("Fetch"),
+                    )
+                    .when_some(force, |row, op| {
+                        row.child(
+                            button(
+                                "push-compare",
+                                Action::Review(Review::Push {
+                                    source: format!("refs/heads/{}", self.t.branch()),
+                                    destination: target.tracking_ref(),
+                                }),
+                                c,
+                                cx,
+                            )
+                            .aria_label(format!("Compare with {}", target.name()))
+                            .h(px(23.))
+                            .text_color(rgb(c.link))
+                            .child("Compare"),
+                        )
+                        .child(
+                            button("push-force", Action::Plan(op), c, cx)
+                                .aria_label(format!("Force push to {}…", target.name()))
+                                .h(px(23.))
+                                .text_color(rgb(c.red))
+                                .child("Force push…"),
+                        )
+                    })
+                })
                 .when_some(self.failed_operation(), |row, link| {
                     row.child(
                         btn("Show operation", "Show operation", c, cx)
@@ -2665,14 +2721,25 @@ impl Render for Vetvi {
         if !inline_notice && !self.message.is_empty() {
             root = root.child(notice().flex_none());
         }
+        let transfer = self.current_transfer();
+        let pushed = self.push_success().filter(|_| {
+            !self.busy
+                && !self.writing()
+                && transfer.is_none()
+                && self.transfers.count() == 0
+                && self.copy_notice.is_none()
+                && self.undo_notice.is_none()
+                && self.t.health.issue().is_none()
+                && self.message.is_empty()
+        });
         let fetch_notice = self.transfers.headline(&self.t.path).filter(|_| {
-            self.transfers.count() == 0
+            pushed.is_none()
+                && self.transfers.count() == 0
                 && self.copy_notice.is_none()
                 && self.undo_notice.is_none()
                 && self.t.health.issue().is_none()
                 && !self.t.history.busy()
         });
-        let transfer = self.current_transfer();
         let status = if let Some(control) = &transfer {
             let phase = control.phase();
             if control.stopped() && !phase.starts_with("Verifying") {
@@ -2696,6 +2763,8 @@ impl Render for Vetvi {
             "Copied to clipboard".to_owned()
         } else if let Some(notice) = &self.undo_notice {
             notice.label.clone()
+        } else if let Some(label) = pushed {
+            label.to_owned()
         } else if self.settings.is_some() {
             "Settings".to_owned()
         } else if let Some(edit) = &self.edit_branch {
@@ -2776,13 +2845,16 @@ impl Render for Vetvi {
                     )
                 })
                 .when(!inline_notice && fetch_notice.is_none(), |v| {
-                    v.child(
+                    v.when(pushed.is_some(), |v| {
+                        v.child(div().text_color(rgb(c.green)).child(icon("check")))
+                    })
+                    .child(
                         txt(status.clone())
                             .id("workspace-status")
                             .role(Role::Status)
                             .aria_label(status)
                             .accessibility_id("workspace.status")
-                            .text_color(rgb(c.link)),
+                            .text_color(rgb(if pushed.is_some() { c.green } else { c.link })),
                     )
                 })
                 .when(transfer.as_ref().is_some_and(|c| !c.stopped()), |v| {

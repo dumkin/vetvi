@@ -120,6 +120,7 @@ fn group(action: &Action) -> usize {
         ) => 2,
         Action::Plan(
             Op::RemoveRemote(_)
+            | Op::PushWithLease { .. }
             | Op::DeleteRemoteBranch { .. }
             | Op::DeleteBranch(_)
             | Op::DeleteTag(_)
@@ -402,6 +403,9 @@ impl Vetvi {
                                         full.split_once("     ").unwrap_or((&full, ""));
                                     let action = &s.options[i].1;
                                     let (ico, fg) = match action {
+                                        Action::Plan(Op::PushWithLease { .. }) => ("triangle-alert", c.red),
+                                        Action::PushTo(..) => ("arrow-up-from-line", c.muted),
+                                        Action::Run("Before push") => ("git-compare", c.muted),
                                         Action::Syntax(name) => (
                                             if name == &s.t.syntax.forced {
                                                 "check"
@@ -416,6 +420,9 @@ impl Vetvi {
                                         && title != "Branch actions"
                                         && group(&s.options[hits[pos - 1]].1) != group(action);
                                     let consequence = match action {
+                                        Action::Plan(Op::PushWithLease { .. }) => Some(
+                                            "Replace remote history only if the remote tip still matches the fetched commit."
+                                        ),
                                         Action::Plan(Op::Reset { mode, .. }) => Some(match mode {
                                             ops::ResetMode::Soft => "Move the branch. Keep the index and working files unchanged.",
                                             ops::ResetMode::Mixed => "Replace the index. Staged-only edits may be lost. Keep files on disk.",
