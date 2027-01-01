@@ -41,7 +41,7 @@ Review the repository path, Git directory and shared directory before trusting a
 1. On the demo branch `feat/review`, use **Ctrl+B** to find local `main` and press **Enter**. This locates its tip while keeping the current working tree. Press **=** for the five commits since the common base.
 2. Press **Enter** to focus the file list and **Enter** again to open the selected patch. Use **[** and **]** to move between hunks. Press **Space** to mark the file reviewed and move to the next unreviewed file. Use **Resume review** in the command palette to return to the saved comparison.
 3. Press **Esc** once or click **×** beside the file tree to close the patch. Use **F6** to switch panes while the file is open. Use **V** to pin a commit, choose another and press **=** to compare those exact trees.
-4. Use **Before push** to check the outgoing commits and the selected destination. **Check remote** verifies the server tip. Use **W** to inspect working files separately. A partially staged file appears in both groups.
+4. Click **Push** to send the current branch. The arrow beside it opens **Push options** for another remote, a preview, or a force push. **Before push** is a local comparison. **Check remote** reads the server without sending anything. Use **W** to inspect working files separately. A partially staged file appears in both groups.
 
 ![Side-by-side diff with hunk actions and staged and unstaged files](docs/screenshots/review.png)
 
@@ -51,6 +51,8 @@ Review the repository path, Git directory and shared directory before trusting a
 2. Choose **Use signed-in gh account** or **Use signed-in glab account**, or paste a personal access token. Your Git credentials handle fetch and push separately. The CLI manages its own credentials. Vetvi uses the system credential store for saved tokens and identifies the account through the host API.
 3. Check the remote, host, project and username in the source picker. Select another project or account here when using a fork or mirror. Connected projects load their pull or merge requests and issues in the sidebar. Public browsing without an account is read-only.
 4. Choose a request, open **Files** and select a line. **Add to review** keeps a local comment for the summary. **Post now** sends one comment immediately. Use **Finish review** to check the destination and queued feedback before submitting. See [keyboard navigation](docs/shortcuts.md#review-a-pull-or-merge-request).
+
+To start work from an issue, select **Create branch**. A new request from that branch includes a link back to the issue. If you have local commits to send, **Push and create** publishes the branch and opens the request. If only request creation fails, fix the form and retry **Create**. The branch is already on the server.
 
 If the session expires, use **Sign in again**. For a permission error check project membership, token permissions and organization SSO. A private project can also return a not-found response. Check the selected remote and account before retrying. A rate limit may require waiting before another refresh.
 

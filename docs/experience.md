@@ -46,7 +46,7 @@ Put Back, Forward, repository and checked-out branch on the left. Group frequent
 | --- | --- |
 | Fetch | Offer a single unambiguous remote, a specific source or all. Keep pruning separate. |
 | Pull | Use the checked-out branch and confirmed upstream. On divergence, show both series and integration choices. |
-| Push | Open a local preview of an explicit pair. Offer a remote check and a separate send confirmation. |
+| Push | Send the current branch in one step. Ask for a destination only when ambiguous. Keep preview and force push in the adjacent menu. Confirm a force push once. |
 | Branch | Start at the selected commit or HEAD. Show the name and short ID. Offer switching and creating a worktree separately. |
 | Stash | Show the affected changes. Offer recent entries and their actions in the menu. |
 | Compare | With A pinned, choose B. Otherwise offer the current branch since a selected base without assuming a branch named main. |

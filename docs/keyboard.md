@@ -93,7 +93,7 @@ Provide palette and contextual routes including target selection, reordering, co
 | Compare | Pick a source, choose Compare with another revision and find a target. Resolve names and IDs beyond loaded pages. |
 | Index | W, group, file, then stage or unstage through the menu. For partial changes, open the diff, pick hunks or extend a line selection and act at that scope. |
 | Commit | W, Tab through summary and description, inspect staged files, then Commit or Ctrl/⌘+Enter in the editor. Enter inserts a newline in the description. Identify the replaced commit when toggling Amend. |
-| Remote | Choose fetch, pull or push preview and select the remote and branch. Keep previews local. Offer sanitized error details and copying. |
+| Remote | Choose **Push** in the command palette to send, **Push options** to select another remote, or **Before push** for a local preview. **Check remote** only reads the server. Offer sanitized error details and copying. |
 | Stash and tags | Create via palette. Inspect, apply, pop or drop a stash. Visit tag targets, send new tags and confirm local deletion. |
 | History | From a ref or commit, choose merge, rebase, cherry-pick or revert. Verify direction and consequences. Move linear rebase steps in both directions and change their actions. |
 | Conflicts | Operation status, conflict list, file, block, resolution and review. Offer Continue, Skip or Abort only where supported. |

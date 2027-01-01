@@ -34,9 +34,11 @@ On the repositories screen, type **/** to search. **P** pins the recent reposito
 
 Open **New** in the repository's request list or start from a local branch.
 Check the selected server, project, account, and branch names. **Create** uses
-published branches. For a local branch, **Review push** checks the destination
-and shows the exact commit before **Push and create**. Only a new branch or a
-fast-forward update is allowed. **From a fork** opens the host's creation page.
+published branches. When the selected local branch has unpublished commits,
+**Push and create** sends the branch and opens the request in one step.
+Choose **Review push** to inspect the exact destination and commit first.
+If the remote branch exists, **Create without pushing** leaves local commits
+out of the request. Only a new branch or a fast-forward update is allowed. **From a fork** opens the host's creation page.
 
 **Add template** appends a Markdown template from the last fetched target
 branch. Fetch first if it is out of date. See the [GitHub template locations](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository)
@@ -59,10 +61,11 @@ review the values shown on the card. **Keep edits over latest** brings in the
 untouched fields and keeps your edits for a separate save. Refresh after a
 revision change. Server rules and token permissions still apply.
 
-On an issue, **Create branch** proposes a name and a base commit. Switch to
-that branch or create a separate worktree. A new request from that branch
-starts with an editable reference to the issue for the same account, project,
-and repository. Existing drafts keep their text.
+On an issue, **Create branch** proposes a name and a base commit. Switching
+to the new branch returns you to the repository. Creating a separate worktree
+keeps the issue open. A new request from that branch starts with an editable
+reference to the issue for the same account, project, and repository.
+Existing drafts keep their text.
 
 ## Review a pull or merge request
 
@@ -284,7 +287,7 @@ rule**. If the file has since changed, review it manually.
 2. **X** or **Shift+X** acts on the entire open file. **Alt+H** or **Alt+U** acts on its hunk. Partial actions require a complete patch with whitespace visible. **Shift+S** and **Shift+U** act on all files. Use **Ctrl+Z** to review a supported undo and **Ctrl+Shift+Z** to review a redo.
    For an isolated one-line replacement, **Alt+J** stages both lines and **Alt+Shift+J** unstages the pair. Hover over either changed line to choose **−1 +1** for the replacement or **+1** or **−1** for just the line under the pointer. Adjacent multi-line edits keep the single-line control.
 3. **C** focuses the summary. **Enter** or **Tab** moves to the description. **Shift+Tab** goes back. **Ctrl+Shift+A** toggles amend and **Ctrl+Shift+J** toggles signing. Check the staged files and branch before pressing **Ctrl+Enter**. A normal unsigned commit on a branch can run immediately. If a preview appears, read the plan before confirming. **Esc** dismisses a preview. A command that has already started can still finish.
-4. **Ctrl+Shift+P** opens Before push. Confirm the branch and destination, especially when pull and push use different remotes. **Alt+Shift+P** changes the target. When a push is blocked, **Compare tips** opens a separate read-only diff from the locally known destination to the source. It uses the two commits from the preview. **Ctrl+Shift+Enter** checks the remote. If a push loses its reply, use **Check push result** before considering a retry.
+4. Click **Push** to send the current branch. Use the arrow beside it for **Push options**. If more than one destination is possible and Git has no default, select a target. **Ctrl+Shift+P** opens the optional **Before push** comparison. Check the branch and destination, especially when pull and push use different remotes. **Alt+Shift+P** changes the target. When a push is blocked, **Compare tips** opens a separate read-only diff from the locally known destination to the source. It uses the two commits from the preview. **Ctrl+Shift+Enter** checks the remote. If a push loses its reply, use **Check push result** before considering a retry.
 
 ### Commit messages and signatures
 

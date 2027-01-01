@@ -49,7 +49,7 @@ Identify the remote, full destination, last known and proposed tips, evidence so
 | Missing local tracking ref or insufficient data | Keep status unknown and offer an explicit remote check. |
 | Confirmed absent | Show new branch creation at S. Offer an explicit base for review and label the comparison accordingly. |
 
-Offer only ordinary push through the verified review plan. Changes to S or D invalidate the plan and require a fresh preview and confirmation. The series describes the ref update. Packet size and server acceptance remain unknown.
+**Push reviewed changes** sends just the reviewed branch update. A different source or destination tip invalidates the plan. Refresh the comparison before retrying. Packet size and server acceptance remain unknown.
 
 ## Files and reading code
 
