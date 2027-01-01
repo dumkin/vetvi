@@ -107,7 +107,7 @@ fn first_push_remote(git: &Git, branch: &str, hint: &str) -> Result<Option<Strin
         .or_else(|| field("remote.pushdefault"))
         .or_else(|| field(&format!("branch.{branch}.remote")))
         .or_else(|| (!hint.is_empty()).then_some(hint))
-        .unwrap_or_else(|| match names.as_slice() {
+        .unwrap_or(match names.as_slice() {
             [only] => only,
             _ => "origin",
         });
